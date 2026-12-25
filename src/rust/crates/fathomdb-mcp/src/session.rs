@@ -205,6 +205,10 @@ impl<V: Clone> Lru<V> {
         Some(value)
     }
 
+    fn peek(&self, key: &str) -> Option<V> {
+        self.entries.iter().find(|(existing, _)| existing == key).map(|(_, value)| value.clone())
+    }
+
     fn contains(&self, key: &str) -> bool {
         self.entries.iter().any(|(existing, _)| existing == key)
     }
@@ -542,6 +546,19 @@ impl Session {
             .or_insert_with(Tables::new)
             .graph_cursors
             .insert(handle, entry);
+    }
+
+    pub(crate) fn peek_graph_cursor(
+        &self,
+        store: &str,
+        scope_key: &str,
+        handle: &str,
+    ) -> Option<GraphCursorEntry> {
+        self.tables()
+            .buckets
+            .get(&(store.to_string(), scope_key.to_string()))?
+            .graph_cursors
+            .peek(handle)
     }
 
     pub(crate) fn graph_cursor(
@@ -993,8 +1010,13 @@ mod tests {
                 },
             );
         }
-        // Touch entry 0 to refresh its LRU recency before inserting entry HANDLES_PER_STORE;
-        // entry 1 (now least recently used) must be evicted while entry 0 stays resident.
+        // Peek entry 1 without promoting its recency, then touch entry 0 to refresh its LRU
+        // recency before inserting entry HANDLES_PER_STORE; entry 1 (still LRU despite peek)
+        // must be evicted while entry 0 stays resident.
+        let peeked = session
+            .peek_graph_cursor("s1", "alpha", &format!("g1-{:016x}", 1))
+            .expect("entry 1 must exist before overflow");
+        assert_eq!(peeked.raw_cursor, "fdbgc1.raw-1");
         let refreshed = session
             .graph_cursor("s1", "alpha", &format!("g1-{:016x}", 0))
             .expect("entry 0 must exist before overflow");

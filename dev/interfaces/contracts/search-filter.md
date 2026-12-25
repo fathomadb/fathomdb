@@ -318,11 +318,13 @@ Direct lexical routes (`search_text_only`, `search_projected_text`) and
 ## 9. `F3` expanded `PropertyPredicate` (`in` + bounded `and`/`or`) (0.8.39)
 
 Authority: [`ADR-0.8.39 #111`](../../adr/ADR-0.8.39-f3-property-predicate-in-and-bounded-or.md)
-(`seq-456`). Extends `PropertyPredicate` with zero DDL (`SCHEMA_VERSION = 41`)
-and zero new governed operations across Rust, Python, and TypeScript.
-`fathomdb-mcp` `search` and `expand` intentionally do **not** expose
-`property_predicates` in `0.8.39` (continuing to fail closed with
-`invalid_request/unknown_argument`).
+(`seq-456`, §4.4 amended by `seq-457` / Slice 64). Extends `PropertyPredicate`
+with zero DDL (`SCHEMA_VERSION = 41`) and zero new governed operations across
+Rust, Python, TypeScript, and `fathomdb-mcp`. In `0.8.39`, `fathomdb-mcp`
+`search` exposes bounded `property_predicates` and `expand` exposes bounded
+`edge_predicates` and `target_predicates` under the same structural limits,
+while `expand.property_predicates` remains rejected with
+`invalid_request/unknown_argument`.
 
 - **Closed four-form grammar:**
   - `Compare`: scalar comparison leaf (`eq | ne | lt | lte | gt | gte`; ordering

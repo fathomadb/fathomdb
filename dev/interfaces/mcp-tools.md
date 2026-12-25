@@ -267,7 +267,7 @@ arrays matching `fathomdb-engine/src/graph_expand/codec.rs` (`additionalProperti
 on every variant; `null` invalid; `[]` normalized as a no-op omitted from
 `CanonicalSearch` serialization to preserve `hints_off_baseline.jsonl`):
 
-- **Compare leaf:** `{"key": string, "op": "eq"|"ne"|"lt"|"lte"|"gt"|"gte", "value": string|int|float|bool}` (`Bool` rejects `lt/lte/gt/gte`; `u64 > i64::MAX` and non-finite floats fail closed).
+- **Compare leaf:** `{"key": string, "op": "eq"|"ne"|"lt"|"lte"|"gt"|"gte", "value": string|int|float|bool}` (`Bool` rejects `lt/lte/gt/gte`; `u64 > i64::MAX` and non-finite floats fail closed; note that JSON integers `< i64::MIN` are parsed as `f64` by `serde_json` prior to predicate validation).
 - **Membership leaf:** `{"key": string, "op": "in", "values": scalar[]}` (`1..=64` raw items checked before dedup; homogeneous variant tags keeping `Int` distinct from `Float`).
 - **Boolean group:** `{"op": "and"|"or", "predicates": predicate[]}` (`1..=8` raw branches checked before dedup; nesting depth `<= 2` with top-level implicit AND at depth `0`).
 - **Global bounds & canonicalization:** `<= 64` total leaf terms, `<= 512` raw bind values, non-empty keys `<= 65,536 B` without NUL or `\x1e`, string values without NUL or `\x1e`, `-0.0` canonicalized to `+0.0`, canonical `v2` sibling/value sorting and deduplication for deterministic `response_id`/`continuation`/cursor SHA-256 digests, and zero caller-data echo in error messages. Under `collapse`, engine `16,384 B` SQL/params and `49,152 B` preflight bounds and MCP `1 MiB` / `16 MiB` grouped continuation envelopes remain fail-closed without mutating session handles or evicting `frozen_context`.

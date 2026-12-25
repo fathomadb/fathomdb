@@ -51,10 +51,12 @@ def _sha256_or_none(path: Path) -> str | None:
 
 
 def _snapshot_db_digests(db_path: Path) -> dict[str, str | None]:
+    # SQLite WAL-mode readers legitimately create/update ephemeral `-shm`
+    # shared-memory read-marks; durable read-only invariance is asserted on
+    # the `.sqlite` DB file and `-wal` frame log (zero frames written).
     return {
         "db": _sha256_or_none(db_path),
         "wal": _sha256_or_none(Path(f"{db_path}-wal")),
-        "shm": _sha256_or_none(Path(f"{db_path}-shm")),
     }
 
 
@@ -73,10 +75,6 @@ def _assert_readonly_digests(
     elif before["wal"] != after["wal"]:
         raise AssertionError(
             f"read-only --with-fixture mutated WAL digest: before={before!r} after={after!r}"
-        )
-    if before["shm"] is not None and after["shm"] is None:
-        raise AssertionError(
-            f"read-only --with-fixture removed existing SHM: before={before!r} after={after!r}"
         )
 
 
@@ -280,21 +278,30 @@ def _run_fixture_stdio_session(
             for item in schema["property_keys"].get("items", [])
             if item.get("entity_class") == "node" and item.get("declared_filterable") is True
         ]
+        if not filterable_keys:
+            raise AssertionError(
+                "fixture must declare at least one filterable node property key for F3 search smoke; "
+                f"orient schema.property_keys={schema['property_keys']!r}"
+            )
 
-        # 2. F3 search: positive + invalid empty `in`
-        positive_preds = (
-            [
-                {
-                    "op": "or",
-                    "predicates": [
-                        {"key": filterable_keys[0], "op": "in", "values": ["__smoke_probe__", "gold"]},
-                        {"key": filterable_keys[0], "op": "ne", "value": "__smoke_absent__"},
-                    ],
-                }
-            ]
-            if filterable_keys
-            else []
-        )
+        # 2. F3 search: positive (non-empty F3 OR + IN + Compare) + invalid empty `in`
+        positive_preds = [
+            {
+                "op": "or",
+                "predicates": [
+                    {
+                        "key": filterable_keys[0],
+                        "op": "in",
+                        "values": ["__smoke_probe__", "gold"],
+                    },
+                    {
+                        "key": filterable_keys[0],
+                        "op": "ne",
+                        "value": "__smoke_absent__",
+                    },
+                ],
+            }
+        ]
         _, f3_ok = call_tool(
             "search",
             {
@@ -306,6 +313,9 @@ def _run_fixture_stdio_session(
         )
         if f3_ok.get("isError") is True:
             raise AssertionError(f"F3 positive search failed: {f3_ok!r}")
+        f3_body = f3_ok.get("structuredContent")
+        if not isinstance(f3_body, dict) or not isinstance(f3_body.get("results"), list):
+            raise AssertionError(f"F3 positive search returned malformed payload: {f3_ok!r}")
 
         _, f3_bad = call_tool(
             "search",
@@ -352,24 +362,53 @@ def _run_fixture_stdio_session(
                 if isinstance(ref, str) and ref.startswith("l:"):
                     chosen_seed = ref
                     break
-        if chosen_seed is not None:
-            _, exp_res = call_tool(
-                "expand",
-                {
-                    "store": store_name,
-                    "refs": [chosen_seed],
-                    "max_depth": 1,
-                    "limit": 10,
-                    "edge_predicates": [{"key": "weight", "op": "gte", "value": 0}],
-                    "target_predicates": [{"key": "tier", "op": "in", "values": ["gold", "silver"]}],
-                },
+        if chosen_seed is None:
+            raise AssertionError(
+                "fixture produced no l: seed reference for expand smoke; "
+                "pass --seed-ref or seed a matching record for --query"
             )
-            if exp_res.get("isError") is True:
-                raise AssertionError(f"expand with F3 predicates failed: {exp_res!r}")
+        _, exp_res = call_tool(
+            "expand",
+            {
+                "store": store_name,
+                "refs": [chosen_seed],
+                "max_depth": 1,
+                "limit": 10,
+                "edge_predicates": [{"key": "weight", "op": "gte", "value": 0}],
+                "target_predicates": [
+                    {"key": "tier", "op": "in", "values": ["gold", "silver"]}
+                ],
+            },
+        )
+        if exp_res.get("isError") is True:
+            raise AssertionError(f"expand with F3 predicates failed: {exp_res!r}")
+        exp_body = exp_res.get("structuredContent")
+        if (
+            not isinstance(exp_body, dict)
+            or not isinstance(exp_body.get("targets"), list)
+            or not isinstance(exp_body.get("complete"), bool)
+            or exp_body.get("state", {}).get("status") != "available"
+        ):
+            raise AssertionError(f"expand returned malformed payload: {exp_res!r}")
+        for target in exp_body["targets"]:
+            for required_key in (
+                "ref",
+                "kind",
+                "hop_count",
+                "terminal_edge_kind",
+                "body",
+                "body_cut",
+            ):
+                if required_key not in target:
+                    raise AssertionError(
+                        f"expand target missing {required_key!r}: {target!r}"
+                    )
 
         proc.stdin.close()
         stderr = proc.stderr.read()
         rc = proc.wait(timeout=30)
+        if "fdbgc1." in stderr:
+            raise AssertionError(f"raw fdbgc1. cursor leaked on stderr: {stderr!r}")
         if rc != 0:
             raise AssertionError(
                 f"fathomdb-mcp fixture session exited {rc}; stderr={stderr!r}"
@@ -387,7 +426,7 @@ def main() -> int:
         "--with-fixture",
         type=Path,
         default=None,
-        help="Optional real SQLite FathomDB fixture to verify orient(include_schema), F3 search/expand, timings_ms, and read-only SHA-256 invariance.",
+        help="Optional real SQLite FathomDB fixture (with at least one declared filterable node property) to verify orient(include_schema), F3 search/expand, timings_ms, and read-only DB/WAL digest invariance.",
     )
     parser.add_argument(
         "--store-name",

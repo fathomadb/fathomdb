@@ -12,7 +12,7 @@ use std::mem::size_of;
 
 use fathomdb_sdk::{PropertyComparisonOp, PropertyPredicate, PropertyValue};
 use schemars::JsonSchema;
-use serde::de::{self, Deserializer, MapAccess, Visitor};
+use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Serialize, Serializer};
 use sha2::{Digest, Sha256};
@@ -100,6 +100,11 @@ impl CanonicalComparisonOp {
 }
 
 /// Raw deserialized scalar value prior to semantic validation and canonicalization.
+///
+/// Note on JSON integer bounds: `serde_json` (without `arbitrary_precision`)
+/// deserializes JSON integers `> i64::MAX` via `visit_u64` — which we reject
+/// fail-closed rather than narrowing to `f64` — whereas JSON integers `< i64::MIN`
+/// are already parsed as `f64` by `serde_json` before reaching `visit_f64`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum RawPropertyValue {
     String(String),
@@ -108,26 +113,59 @@ pub enum RawPropertyValue {
     Bool(bool),
 }
 
-fn parse_raw_scalar_value(value: serde_json::Value) -> Result<RawPropertyValue, &'static str> {
-    match value {
-        serde_json::Value::String(s) => Ok(RawPropertyValue::String(s)),
-        serde_json::Value::Bool(b) => Ok(RawPropertyValue::Bool(b)),
-        serde_json::Value::Number(n) => {
-            if let Some(i) = n.as_i64() {
-                Ok(RawPropertyValue::Int(i))
-            } else if n.is_f64() {
-                match n.as_f64() {
-                    Some(f) if f.is_finite() => Ok(RawPropertyValue::Float(f)),
-                    _ => Err("property predicate float value must be finite"),
-                }
-            } else {
+impl<'de> Deserialize<'de> for RawPropertyValue {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct ScalarVisitor;
+
+        impl<'de> Visitor<'de> for ScalarVisitor {
+            type Value = RawPropertyValue;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a string, 64-bit signed integer, finite float, or boolean")
+            }
+
+            fn visit_bool<E>(self, v: bool) -> Result<Self::Value, E> {
+                Ok(RawPropertyValue::Bool(v))
+            }
+
+            fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> {
+                Ok(RawPropertyValue::Int(v))
+            }
+
+            fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
                 // Reject `u64 > i64::MAX` fail-closed instead of silently rounding to f64.
-                Err("property predicate integer is out of signed 64-bit range")
+                i64::try_from(v).map(RawPropertyValue::Int).map_err(|_| {
+                    E::custom("property predicate integer is out of signed 64-bit range")
+                })
+            }
+
+            fn visit_f64<E>(self, v: f64) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                if v.is_finite() {
+                    Ok(RawPropertyValue::Float(v))
+                } else {
+                    Err(E::custom("property predicate float value must be finite"))
+                }
+            }
+
+            fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(RawPropertyValue::String(v.to_owned()))
+            }
+
+            fn visit_string<E>(self, v: String) -> Result<Self::Value, E> {
+                Ok(RawPropertyValue::String(v))
             }
         }
-        serde_json::Value::Null | serde_json::Value::Array(_) | serde_json::Value::Object(_) => {
-            Err("property predicate scalar value must be a string, number, or boolean")
-        }
+
+        deserializer.deserialize_any(ScalarVisitor)
     }
 }
 
@@ -145,78 +183,116 @@ pub enum PropertyPredicateArg {
     Or(Vec<PropertyPredicateArg>),
 }
 
-fn parse_predicate_value(
-    value: serde_json::Value,
-    recursion_depth: usize,
-) -> Result<PropertyPredicateArg, &'static str> {
-    if recursion_depth > DESERIALIZE_MAX_DEPTH {
-        return Err("property predicate group exceeds maximum nesting depth");
-    }
-    let serde_json::Value::Object(mut obj) = value else {
-        return Err("property predicate must be a JSON object");
-    };
-    let Some(serde_json::Value::String(op_str)) = obj.remove("op") else {
-        return Err("property predicate requires a string op");
-    };
-    match op_str.as_str() {
-        "in" => {
-            let Some(serde_json::Value::String(key)) = obj.remove("key") else {
-                return Err("property `in` predicate requires a string key");
-            };
-            let Some(serde_json::Value::Array(raw_values)) = obj.remove("values") else {
-                return Err("property `in` predicate requires a values array");
-            };
-            if !obj.is_empty() {
-                return Err("unknown field in property `in` predicate");
-            }
-            let mut values = Vec::with_capacity(raw_values.len());
-            for item in raw_values {
-                values.push(parse_raw_scalar_value(item)?);
-            }
-            Ok(PropertyPredicateArg::In { key, values })
-        }
-        "and" | "or" => {
-            let Some(serde_json::Value::Array(raw_children)) = obj.remove("predicates") else {
-                return Err("property boolean group requires a predicates array");
-            };
-            if !obj.is_empty() {
-                return Err("unknown field in property boolean group");
-            }
-            let mut children = Vec::with_capacity(raw_children.len());
-            for child in raw_children {
-                children.push(parse_predicate_value(child, recursion_depth + 1)?);
-            }
-            if op_str == "and" {
-                Ok(PropertyPredicateArg::And(children))
-            } else {
-                Ok(PropertyPredicateArg::Or(children))
-            }
-        }
-        other => {
-            let Some(op) = CanonicalComparisonOp::parse(other) else {
-                return Err("unknown property predicate operator");
-            };
-            let Some(serde_json::Value::String(key)) = obj.remove("key") else {
-                return Err("property comparison predicate requires a string key");
-            };
-            let Some(raw_val) = obj.remove("value") else {
-                return Err("property comparison predicate requires a value");
-            };
-            if !obj.is_empty() {
-                return Err("unknown field in property comparison predicate");
-            }
-            let value = parse_raw_scalar_value(raw_val)?;
-            Ok(PropertyPredicateArg::Compare { key, op, value })
-        }
-    }
-}
+struct ScalarValuesSeed;
 
-impl<'de> Deserialize<'de> for PropertyPredicateArg {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+impl<'de> DeserializeSeed<'de> for ScalarValuesSeed {
+    type Value = Vec<RawPropertyValue>;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
     where
         D: Deserializer<'de>,
     {
-        struct PredicateVisitor;
+        struct ValuesVisitor;
+
+        impl<'de> Visitor<'de> for ValuesVisitor {
+            type Value = Vec<RawPropertyValue>;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a bounded array of scalar property values")
+            }
+
+            fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+            where
+                A: SeqAccess<'de>,
+            {
+                let cap = seq.size_hint().unwrap_or(0).min(MAX_IN_LIST_CARDINALITY);
+                let mut out = Vec::with_capacity(cap);
+                while let Some(item) = seq.next_element::<RawPropertyValue>()? {
+                    if out.len() >= MAX_IN_LIST_CARDINALITY {
+                        return Err(de::Error::custom(
+                            "property `in` predicate exceeds maximum cardinality of 64 items",
+                        ));
+                    }
+                    out.push(item);
+                }
+                Ok(out)
+            }
+        }
+
+        deserializer.deserialize_seq(ValuesVisitor)
+    }
+}
+
+struct PredicateListSeed {
+    depth: usize,
+}
+
+impl<'de> DeserializeSeed<'de> for PredicateListSeed {
+    type Value = Vec<PropertyPredicateArg>;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        if self.depth > DESERIALIZE_MAX_DEPTH {
+            return Err(de::Error::custom(
+                "property predicate group exceeds maximum nesting depth",
+            ));
+        }
+
+        struct ListVisitor {
+            depth: usize,
+        }
+
+        impl<'de> Visitor<'de> for ListVisitor {
+            type Value = Vec<PropertyPredicateArg>;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a bounded array of property predicates")
+            }
+
+            fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+            where
+                A: SeqAccess<'de>,
+            {
+                let cap = seq.size_hint().unwrap_or(0).min(MAX_GROUP_BRANCHES);
+                let mut out = Vec::with_capacity(cap);
+                while let Some(item) = seq.next_element_seed(PredicateSeed { depth: self.depth })? {
+                    if out.len() >= MAX_GROUP_BRANCHES {
+                        return Err(de::Error::custom(
+                            "property predicate boolean group exceeds maximum of 8 branches",
+                        ));
+                    }
+                    out.push(item);
+                }
+                Ok(out)
+            }
+        }
+
+        deserializer.deserialize_seq(ListVisitor { depth: self.depth })
+    }
+}
+
+struct PredicateSeed {
+    depth: usize,
+}
+
+impl<'de> DeserializeSeed<'de> for PredicateSeed {
+    type Value = PropertyPredicateArg;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        if self.depth > DESERIALIZE_MAX_DEPTH {
+            return Err(de::Error::custom(
+                "property predicate group exceeds maximum nesting depth",
+            ));
+        }
+
+        struct PredicateVisitor {
+            depth: usize,
+        }
 
         impl<'de> Visitor<'de> for PredicateVisitor {
             type Value = PropertyPredicateArg;
@@ -229,17 +305,115 @@ impl<'de> Deserialize<'de> for PropertyPredicateArg {
             where
                 A: MapAccess<'de>,
             {
-                let mut obj = serde_json::Map::new();
-                while let Some((k, v)) = map.next_entry::<String, serde_json::Value>()? {
-                    if obj.insert(k, v).is_some() {
-                        return Err(de::Error::custom("duplicate key in property predicate"));
+                let mut op: Option<String> = None;
+                let mut key: Option<String> = None;
+                let mut value: Option<RawPropertyValue> = None;
+                let mut values: Option<Vec<RawPropertyValue>> = None;
+                let mut predicates: Option<Vec<PropertyPredicateArg>> = None;
+
+                while let Some(field) = map.next_key::<Cow<'de, str>>()? {
+                    match field.as_ref() {
+                        "op" => {
+                            if op.is_some() {
+                                return Err(de::Error::duplicate_field("op"));
+                            }
+                            op = Some(map.next_value()?);
+                        }
+                        "key" => {
+                            if key.is_some() {
+                                return Err(de::Error::duplicate_field("key"));
+                            }
+                            key = Some(map.next_value()?);
+                        }
+                        "value" => {
+                            if value.is_some() {
+                                return Err(de::Error::duplicate_field("value"));
+                            }
+                            value = Some(map.next_value()?);
+                        }
+                        "values" => {
+                            if values.is_some() {
+                                return Err(de::Error::duplicate_field("values"));
+                            }
+                            values = Some(map.next_value_seed(ScalarValuesSeed)?);
+                        }
+                        "predicates" => {
+                            if predicates.is_some() {
+                                return Err(de::Error::duplicate_field("predicates"));
+                            }
+                            predicates =
+                                Some(map.next_value_seed(PredicateListSeed {
+                                    depth: self.depth + 1,
+                                })?);
+                        }
+                        _ => return Err(de::Error::custom("unknown field in property predicate")),
                     }
                 }
-                parse_predicate_value(serde_json::Value::Object(obj), 0).map_err(de::Error::custom)
+
+                let Some(op_str) = op else {
+                    return Err(de::Error::missing_field("op"));
+                };
+                match op_str.as_str() {
+                    "in" => {
+                        if value.is_some() || predicates.is_some() {
+                            return Err(de::Error::custom(
+                                "unexpected field in property `in` predicate",
+                            ));
+                        }
+                        let Some(key) = key else {
+                            return Err(de::Error::missing_field("key"));
+                        };
+                        let Some(values) = values else {
+                            return Err(de::Error::missing_field("values"));
+                        };
+                        Ok(PropertyPredicateArg::In { key, values })
+                    }
+                    "and" | "or" => {
+                        if key.is_some() || value.is_some() || values.is_some() {
+                            return Err(de::Error::custom(
+                                "unexpected field in property boolean group",
+                            ));
+                        }
+                        let Some(predicates) = predicates else {
+                            return Err(de::Error::missing_field("predicates"));
+                        };
+                        if op_str == "and" {
+                            Ok(PropertyPredicateArg::And(predicates))
+                        } else {
+                            Ok(PropertyPredicateArg::Or(predicates))
+                        }
+                    }
+                    other => {
+                        let Some(cmp_op) = CanonicalComparisonOp::parse(other) else {
+                            return Err(de::Error::custom("unknown property predicate operator"));
+                        };
+                        if values.is_some() || predicates.is_some() {
+                            return Err(de::Error::custom(
+                                "unexpected field in property comparison predicate",
+                            ));
+                        }
+                        let Some(key) = key else {
+                            return Err(de::Error::missing_field("key"));
+                        };
+                        let Some(value) = value else {
+                            return Err(de::Error::missing_field("value"));
+                        };
+                        Ok(PropertyPredicateArg::Compare { key, op: cmp_op, value })
+                    }
+                }
             }
         }
 
-        deserializer.deserialize_map(PredicateVisitor)
+        deserializer.deserialize_map(PredicateVisitor { depth: self.depth })
+    }
+}
+
+impl<'de> Deserialize<'de> for PropertyPredicateArg {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        PredicateSeed { depth: 0 }.deserialize(deserializer)
     }
 }
 
@@ -780,6 +954,26 @@ mod tests {
                 "expected deserialization failure for {case}"
             );
         }
+
+        // Duplicate keys must be rejected at EVERY nesting level (including inside `and`/`or`),
+        // not only at the top level.
+        for dup_json in [
+            r#"[{"key":"tier","key":"other","op":"eq","value":"gold"}]"#,
+            r#"[{"op":"or","predicates":[{"key":"tier","key":"other","op":"eq","value":"gold"}]}]"#,
+            r#"[{"op":"and","predicates":[{"op":"or","op":"and","predicates":[{"key":"a","op":"eq","value":1}]}]}]"#,
+        ] {
+            assert!(
+                serde_json::from_str::<Vec<PropertyPredicateArg>>(dup_json).is_err(),
+                "expected duplicate-key rejection for {dup_json}"
+            );
+        }
+
+        // Deeply nested groups fail during streaming descent at DESERIALIZE_MAX_DEPTH.
+        let mut deep = r#"{"key":"a","op":"eq","value":1}"#.to_string();
+        for _ in 0..=DESERIALIZE_MAX_DEPTH + 1 {
+            deep = format!(r#"{{"op":"and","predicates":[{deep}]}}"#);
+        }
+        assert!(serde_json::from_str::<PropertyPredicateArg>(&deep).is_err());
     }
 
     #[test]

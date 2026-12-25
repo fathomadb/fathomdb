@@ -3181,22 +3181,26 @@ pub(crate) async fn expand(ctx: &Ctx<'_>, arguments: Map<String, Value>) -> Outc
             if args.as_of.is_some() {
                 return Err(ToolError::bad_argument("as_of cannot accompany cursor on expand"));
             }
-            let entry = ctx
+            let peeked = ctx
                 .session
-                .graph_cursor(&store, &policy.scope_key, handle)
+                .peek_graph_cursor(&store, &policy.scope_key, handle)
                 .ok_or_else(ToolError::not_found)?;
-            if args.frozen_context != entry.frozen_handle {
+            if args.frozen_context != peeked.frozen_handle {
                 return Err(ToolError::bad_argument(
                     "frozen_context must match the frozen_context bound to cursor on expand",
                 ));
             }
-            if edge_predicates_sha256 != entry.edge_predicates_sha256
-                || target_predicates_sha256 != entry.target_predicates_sha256
+            if edge_predicates_sha256 != peeked.edge_predicates_sha256
+                || target_predicates_sha256 != peeked.target_predicates_sha256
             {
                 return Err(ToolError::bad_argument(
                     "edge_predicates and target_predicates must match the predicates bound to cursor on expand",
                 ));
             }
+            let entry = ctx
+                .session
+                .graph_cursor(&store, &policy.scope_key, handle)
+                .ok_or_else(ToolError::not_found)?;
             Some(entry)
         }
         None => None,

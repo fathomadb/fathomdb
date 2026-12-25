@@ -13,14 +13,41 @@ use std::path::Path;
 use common::{text_of, Fixture, Harness};
 use fathomdb_sdk::{
     graph, ActuationBatchV1, ActuationOperationV1, ActuationOutcomeV1, ArtifactRevisionId,
-    CanonicalHash, CollapseOptions, Engine, GraphExpandRequestV1, GraphReadContextV1, GraphSeedV1,
-    IdSpace, InitialState, OpenOptions, PreparedWrite, ProjectionRole, ProjectionSpec,
-    PropertyComparisonOp, PropertyEntityClass, PropertyPredicate, PropertyValue, ProvenancedEdgeV1,
-    ProvenancedNodeV1, ReadContextV1, ReadView, ScopePolicy, SearchFilter, SearchFilterArg,
-    SearchOptions, SourceId, SourceLocator, SourceRevisionId, SourceVersionId, TextSearchOptions,
-    TraversalDirection, WriteProvenanceV1,
+    CanonicalHash, CollapseOptions, Engine, EvidenceSearchRequestV1, GraphExpandRequestV1,
+    GraphReadContextV1, GraphSeedV1, IdSpace, InitialState, OpenOptions, PreparedWrite,
+    ProjectionRole, ProjectionSpec, PropertyComparisonOp, PropertyEntityClass, PropertyPredicate,
+    PropertyValue, ProvenancedEdgeV1, ProvenancedNodeV1, ReadContextV1, ReadView, ScopePolicy,
+    SearchFilter, SearchFilterArg, SearchHit, SearchOptions, SourceId, SourceLocator,
+    SourceRevisionId, SourceVersionId, TextSearchOptions, TraversalDirection, WriteProvenanceV1,
 };
-use serde_json::json;
+use serde_json::{json, Value};
+
+fn assert_hits_and_scores_match(mcp_resp: &Value, sdk_hits: &[SearchHit], label: &str) {
+    let mcp_results = mcp_resp["results"].as_array().expect("mcp results array");
+    let mcp_refs: Vec<String> =
+        mcp_results.iter().map(|h| h["ref"].as_str().expect("ref").to_string()).collect();
+    let sdk_refs: Vec<String> = sdk_hits.iter().map(|h| h.id.to_prefixed()).collect();
+    assert_eq!(mcp_refs, sdk_refs, "{label}: refs mismatch");
+    for (idx, (m, s)) in mcp_results.iter().zip(sdk_hits.iter()).enumerate() {
+        let m_score = m["score"].as_f64().expect("mcp score f64");
+        assert!(
+            (m_score - s.score).abs() <= 1e-9,
+            "{label}[{idx}]: score mismatch mcp={m_score} sdk={}",
+            s.score
+        );
+    }
+}
+
+fn assert_all_fetch_items_are_records(resp: &Value, expected_len: usize, label: &str) {
+    let items = resp["items"].as_array().expect("fetch items array");
+    assert_eq!(items.len(), expected_len, "{label}: unexpected item count: {resp}");
+    for (idx, item) in items.iter().enumerate() {
+        assert!(
+            item.get("record").is_some() && item.get("error").is_none(),
+            "{label}[{idx}]: expected record without error: {item}"
+        );
+    }
+}
 
 fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
@@ -250,7 +277,7 @@ async fn s64_search_f3_differential_sdk_parity_across_text_hybrid_grouped_and_fr
 
     let engine = Engine::open_readonly(&db_path, OpenOptions::default()).expect("open ro oracle");
 
-    // Text mode parity
+    // 1. Ungrouped text mode parity (refs + scores)
     let mcp_text = harness
         .ok(
             "search",
@@ -269,15 +296,13 @@ async fn s64_search_f3_differential_sdk_parity_across_text_hybrid_grouped_and_fr
     filter.property_predicates = sdk_preds.clone();
     text_opts.filter = Some(filter.clone());
     let sdk_text = engine.search_text_only("river delta", text_opts).expect("sdk text search");
-    let mcp_text_refs = common::refs(&mcp_text);
-    let sdk_text_refs: Vec<String> = sdk_text.results.iter().map(|h| h.id.to_prefixed()).collect();
-    assert_eq!(mcp_text_refs, sdk_text_refs, "text F3 MCP must match SDK exactly");
+    assert_hits_and_scores_match(&mcp_text, &sdk_text.results, "ungrouped text F3");
     assert_eq!(
-        mcp_text_refs.iter().cloned().collect::<BTreeSet<_>>(),
+        common::refs(&mcp_text).into_iter().collect::<BTreeSet<_>>(),
         BTreeSet::from(["l:n0".into(), "l:n1".into(), "l:n2".into(), "l:n3".into()])
     );
 
-    // Hybrid mode parity
+    // 2. Ungrouped hybrid mode parity (refs + scores)
     let mcp_hybrid = harness
         .ok(
             "search",
@@ -294,42 +319,9 @@ async fn s64_search_f3_differential_sdk_parity_across_text_hybrid_grouped_and_fr
     hyb_opts.limit = 10;
     hyb_opts.filter = Some(SearchFilterArg::Search(filter.clone()));
     let sdk_hybrid = engine.search("river delta", hyb_opts).expect("sdk hybrid search");
-    assert_eq!(
-        common::refs(&mcp_hybrid),
-        sdk_hybrid.results.iter().map(|h| h.id.to_prefixed()).collect::<Vec<_>>(),
-        "hybrid F3 MCP must match SDK exactly"
-    );
+    assert_hits_and_scores_match(&mcp_hybrid, &sdk_hybrid.results, "ungrouped hybrid F3");
 
-    // Grouped (`collapse`) parity
-    let mcp_grouped = harness
-        .ok(
-            "search",
-            json!({
-                "query": "river delta",
-                "mode": "text",
-                "as_of": pinned_as_of,
-                "collapse": {"collapse_by": "doc_id", "max_per_group": 1},
-                "property_predicates": mcp_preds
-            }),
-        )
-        .await;
-    let mut grp_opts = TextSearchOptions::default();
-    grp_opts.view = view;
-    grp_opts.limit = 100;
-    grp_opts.collapse =
-        Some(CollapseOptions::new("doc_id").unwrap().with_max_per_group(1).unwrap());
-    grp_opts.filter = Some(filter.clone());
-    let sdk_grouped = engine.search_text_only("river delta", grp_opts).expect("sdk grouped");
-    assert_eq!(
-        common::refs(&mcp_grouped),
-        sdk_grouped.results.iter().map(|h| h.id.to_prefixed()).collect::<Vec<_>>(),
-        "grouped F3 MCP must match SDK exactly"
-    );
-    // n0 and n1 share doc_id=d0 so max_per_group=1 collapses 4 matching rows to 3 groups!
-    assert_eq!(mcp_grouped["grouping"]["returned_groups"], 3);
-    assert_eq!(mcp_grouped["grouping"]["returned_rows"], 3);
-
-    // Frozen (`freeze: true`) + `evidence_refs` resolution parity (0x50 0x02 framing)
+    // 3. Ungrouped frozen (`freeze: true`) parity against `engine.search_with_evidence` + non-vacuous fetch
     let mcp_frozen = harness
         .ok(
             "search",
@@ -342,9 +334,16 @@ async fn s64_search_f3_differential_sdk_parity_across_text_hybrid_grouped_and_fr
             }),
         )
         .await;
-    assert_eq!(
-        common::refs(&mcp_frozen),
-        sdk_hybrid.results.iter().map(|h| h.id.to_prefixed()).collect::<Vec<_>>()
+    let sdk_rc = ReadContextV1::new(view, filter.clone()).expect("sdk read context");
+    let sdk_frozen_ctx = engine.freeze_read_context(&sdk_rc).expect("sdk freeze context");
+    let sdk_ev_req =
+        EvidenceSearchRequestV1::new("river delta".to_string(), sdk_frozen_ctx.clone())
+            .with_limit(10);
+    let sdk_frozen = engine.search_with_evidence(&sdk_ev_req).expect("sdk frozen evidence search");
+    assert_hits_and_scores_match(
+        &mcp_frozen,
+        &sdk_frozen.search_result.results,
+        "ungrouped frozen F3",
     );
     let frozen_handle = mcp_frozen["frozen_context"].as_str().expect("frozen_context").to_string();
     let ev_refs: Vec<String> = mcp_frozen["results"]
@@ -356,7 +355,99 @@ async fn s64_search_f3_differential_sdk_parity_across_text_hybrid_grouped_and_fr
     let fetched = harness
         .ok("fetch", json!({"frozen_context": frozen_handle, "evidence_refs": ev_refs}))
         .await;
-    assert_eq!(fetched["items"].as_array().unwrap().len(), 4);
+    assert_all_fetch_items_are_records(&fetched, 4, "ungrouped frozen evidence fetch");
+
+    // 4. Grouped (`collapse`) text parity (refs + scores)
+    let collapse_opts = CollapseOptions::new("doc_id").unwrap().with_max_per_group(1).unwrap();
+    let mcp_grouped_text = harness
+        .ok(
+            "search",
+            json!({
+                "query": "river delta",
+                "mode": "text",
+                "as_of": pinned_as_of,
+                "collapse": {"collapse_by": "doc_id", "max_per_group": 1},
+                "property_predicates": mcp_preds
+            }),
+        )
+        .await;
+    let mut grp_text_opts = TextSearchOptions::default();
+    grp_text_opts.view = view;
+    grp_text_opts.limit = 100;
+    grp_text_opts.collapse = Some(collapse_opts.clone());
+    grp_text_opts.filter = Some(filter.clone());
+    let sdk_grouped_text =
+        engine.search_text_only("river delta", grp_text_opts).expect("sdk grouped text");
+    assert_hits_and_scores_match(&mcp_grouped_text, &sdk_grouped_text.results, "grouped text F3");
+    // n0 and n1 share doc_id=d0 so max_per_group=1 collapses 4 matching rows to 3 groups!
+    assert_eq!(mcp_grouped_text["grouping"]["returned_groups"], 3);
+    assert_eq!(mcp_grouped_text["grouping"]["returned_rows"], 3);
+
+    // 5. Grouped (`collapse`) hybrid parity (refs + scores)
+    let mcp_grouped_hybrid = harness
+        .ok(
+            "search",
+            json!({
+                "query": "river delta",
+                "mode": "hybrid",
+                "as_of": pinned_as_of,
+                "collapse": {"collapse_by": "doc_id", "max_per_group": 1},
+                "property_predicates": mcp_preds
+            }),
+        )
+        .await;
+    let mut grp_hyb_opts = SearchOptions::default();
+    grp_hyb_opts.view = view;
+    grp_hyb_opts.limit = 100;
+    grp_hyb_opts.collapse = Some(collapse_opts.clone());
+    grp_hyb_opts.filter = Some(SearchFilterArg::Search(filter.clone()));
+    let sdk_grouped_hybrid =
+        engine.search("river delta", grp_hyb_opts).expect("sdk grouped hybrid");
+    assert_hits_and_scores_match(
+        &mcp_grouped_hybrid,
+        &sdk_grouped_hybrid.results,
+        "grouped hybrid F3",
+    );
+    assert_eq!(mcp_grouped_hybrid["grouping"]["returned_groups"], 3);
+    assert_eq!(mcp_grouped_hybrid["grouping"]["returned_rows"], 3);
+
+    // 6. Grouped (`collapse`) frozen (`freeze: true`) parity against `engine.search_with_evidence`
+    let mcp_grouped_frozen = harness
+        .ok(
+            "search",
+            json!({
+                "query": "river delta",
+                "mode": "hybrid",
+                "as_of": pinned_as_of,
+                "freeze": true,
+                "collapse": {"collapse_by": "doc_id", "max_per_group": 1},
+                "property_predicates": mcp_preds
+            }),
+        )
+        .await;
+    let mut sdk_grp_ev_req =
+        EvidenceSearchRequestV1::new("river delta".to_string(), sdk_frozen_ctx).with_limit(100);
+    sdk_grp_ev_req.collapse = Some(collapse_opts);
+    let sdk_grouped_frozen =
+        engine.search_with_evidence(&sdk_grp_ev_req).expect("sdk grouped frozen evidence");
+    assert_hits_and_scores_match(
+        &mcp_grouped_frozen,
+        &sdk_grouped_frozen.search_result.results,
+        "grouped frozen F3",
+    );
+    assert_eq!(mcp_grouped_frozen["grouping"]["returned_groups"], 3);
+    let grp_frozen_handle =
+        mcp_grouped_frozen["frozen_context"].as_str().expect("grouped frozen_context").to_string();
+    let grp_ev_refs: Vec<String> = mcp_grouped_frozen["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h["evidence_ref"].as_str().expect("grouped evidence_ref").to_string())
+        .collect();
+    let grp_fetched = harness
+        .ok("fetch", json!({"frozen_context": grp_frozen_handle, "evidence_refs": grp_ev_refs}))
+        .await;
+    assert_all_fetch_items_are_records(&grp_fetched, 3, "grouped frozen evidence fetch");
 
     // Int(1) vs Float(1.0): matches SDK numeric evaluation identically, keeps distinct canonical
     // response_ids (`Int(1)` vs `Float(1.0)`), and rejects mixed `[1, 1.0]` in `in`.
@@ -926,11 +1017,11 @@ async fn s64_expand_f3_predicates_pagination_and_cursor_binding() {
 
     assert_eq!(collected, expected_refs, "paginated F3 expand must match SDK order and full set");
 
-    // Resolve graph evidence refs under the minted frozen_context
+    // Resolve graph evidence refs under the minted frozen_context (non-vacuous record assertions)
     let resolved = harness
         .ok("fetch", json!({"frozen_context": &frozen_ctx, "graph_evidence_refs": ev_refs}))
         .await;
-    assert_eq!(resolved["items"].as_array().unwrap().len(), 2);
+    assert_all_fetch_items_are_records(&resolved, 2, "expand graph evidence fetch");
 
     harness.shutdown().await;
 }
@@ -1374,4 +1465,85 @@ async fn s64_input_schema_draft_2020_12_rejects_null_unknown_nested_keys_and_bad
     assert!(!orient_schema.is_valid(&json!({"include_schema": null})));
 
     harness.shutdown().await;
+}
+
+#[test]
+fn s64_stdio_smoke_script_with_real_fixture_and_fail_closed_checks() {
+    use std::process::Command;
+
+    let fixture = Fixture::new();
+    let db_path = fixture.path("smoke_f3.sqlite");
+    seed_f3_search_db(&db_path);
+    // Add a real edge from n0 -> n1 so expand returns a live neighbor under F3 predicates.
+    {
+        let engine = Engine::open(&db_path, OpenOptions::default()).unwrap();
+        let body = "river delta alpha benchmark record zero";
+        let hash = CanonicalHash::sha256(sha256_hex(body.as_bytes())).unwrap();
+        let receipt = engine
+            .actuate(
+                ActuationBatchV1::new(
+                    "seed-smoke-edge",
+                    vec![prop_edge_op(
+                        "smoke-e1",
+                        "links",
+                        "n0",
+                        "n1",
+                        "rev-n0",
+                        "sv-n0",
+                        &hash,
+                        BTreeMap::from([("weight".into(), PropertyValue::Int(5))]),
+                    )],
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(receipt.outcome, ActuationOutcomeV1::Committed);
+        engine.close().unwrap();
+    }
+
+    let smoke_script = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../../scripts/release/smoke/mcp-stdio-smoke.py");
+    assert!(smoke_script.is_file(), "smoke script missing at {}", smoke_script.display());
+    let bin = std::env::var("FATHOMDB_S64_SMOKE_BIN")
+        .ok()
+        .filter(|p| Path::new(p).is_file())
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_fathomdb-mcp").to_string());
+
+    // 1. Positive --with-fixture run exits 0 and reports with-fixture ok
+    let out = Command::new("python3")
+        .arg(&smoke_script)
+        .arg("--binary")
+        .arg(&bin)
+        .arg("--with-fixture")
+        .arg(&db_path)
+        .arg("--query")
+        .arg("river delta")
+        .arg("--seed-ref")
+        .arg("l:n0")
+        .output()
+        .expect("run mcp-stdio-smoke.py --with-fixture");
+    assert!(
+        out.status.success(),
+        "mcp-stdio-smoke.py --with-fixture failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("with-fixture"));
+
+    // 2. Fail-closed check: fixture with ZERO declared filterable keys MUST fail non-zero
+    let bare_path = fixture.store("bare.sqlite", vec![common::node("b0", "note", "river delta")]);
+    let fail_out = Command::new("python3")
+        .arg(&smoke_script)
+        .arg("--binary")
+        .arg(&bin)
+        .arg("--with-fixture")
+        .arg(&bare_path)
+        .arg("--query")
+        .arg("river delta")
+        .output()
+        .expect("run mcp-stdio-smoke.py on bare fixture");
+    assert!(
+        !fail_out.status.success(),
+        "mcp-stdio-smoke.py --with-fixture must fail closed when no filterable property keys exist"
+    );
 }

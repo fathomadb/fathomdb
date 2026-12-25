@@ -446,8 +446,16 @@ fn estimate_dom_nodes(
             nodes += 12;
         }
     }
-    if explanation.is_some() {
+    if let Some(expl) = explanation {
         nodes += 20;
+        if let ExplanationView::Detail { trace, .. } = expl {
+            if trace.timings_ms.is_some() {
+                nodes += 12;
+            }
+            if trace.graph_frontier.is_some() {
+                nodes += 6;
+            }
+        }
     }
     nodes
 }

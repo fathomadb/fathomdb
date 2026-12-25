@@ -1,9 +1,9 @@
 # Quickstart
 
 End-to-end walkthrough: install, open a fresh DB, write rows, search,
-inspect counters, close, exit cleanly. Python and TypeScript examples use the
-0.8.38 SDKs (newest published release: `0.8.38`). The Rust application SDK has its own
-[runnable example](../install/rust.md#install-the-application-sdk).
+inspect counters, close, exit cleanly. Python and TypeScript examples target
+the `0.8.39` SDKs (newest published release: `0.8.38`). The Rust application SDK
+has its own [runnable example](../install/rust.md#install-the-application-sdk).
 
 This page covers the same five operations in the same order as the
 post-publish smoke `scripts/release/smoke/smoke-pypi-wheel.sh`
@@ -121,9 +121,11 @@ for (const hit of result.results) {
 
 ## 5. Inspect counters
 
-`engine.counters()` returns a `CounterSnapshot` with six fields:
+`engine.counters()` returns a `CounterSnapshot` with seven fields:
 `queries`, `writes`, `write_rows`, `admin_ops`, `cache_hit`,
-`cache_miss`.
+`cache_miss`, and `errors_by_code` (`errorsByCode` in TypeScript). For deeper
+storage, WAL, model-residency, and 24-bucket latency-histogram telemetry, call
+`engine.metrics_snapshot()` / `engine.metricsSnapshot()`.
 
 Python:
 

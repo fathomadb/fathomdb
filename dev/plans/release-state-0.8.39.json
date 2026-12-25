@@ -1,5 +1,6 @@
 {
   "release": "0.8.39",
+  "public_docs_target_release": "0.8.39",
   "release_kind": "Active FathomDB 0.8.39 development ladder on dev/0.8.39 (Prework 0-9 + Gate 1 seq-456 complete; publication held).",
   "board": "dev/plans/runs/STATUS-0.8.39.md",
   "plan": "dev/plans/0.8.39/plan.md",

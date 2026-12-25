@@ -6,9 +6,9 @@ AArch64/glibc, macOS x64/arm64, and Windows x64. See the
 
 ## Where to go
 
-- [0.8.38 release notes](../release-notes/0.8.38.md) — release changes,
-  compatibility boundaries, and schema migration guidance (newest published
-  release: `0.8.38`).
+- [0.8.39 release notes](../release-notes/0.8.39.md) — release changes,
+  compatibility boundaries, and schema migration guidance (`0.8.39` prepared;
+  newest published release: `0.8.38`).
 
 - [Quickstart](quickstart.md) — install, open, write, search,
   counters, close, exit. ~5 minutes.
@@ -16,9 +16,9 @@ AArch64/glibc, macOS x64/arm64, and Windows x64. See the
 - [Install — TypeScript / Node.js](../install/typescript.md)
 - [Install — Rust](../install/rust.md)
 
-## Release 0.8.38 surface
+## Release 0.8.39 surface
 
-> **Release 0.8.38 (newest published release: `0.8.38`), pre-1.0 beta.**
+> **Release 0.8.39 (prepared; newest published release: `0.8.38`), pre-1.0 beta.**
 >
 > **Single-scope default:** By default a FathomDB database is **single-scope /
 > single-agent** (one agent per database, `scope = ""`, using the default
@@ -44,11 +44,14 @@ exposes lower-level inherent methods and re-exported types:
   opt-in group-aware bounded `collapse` under `grouped_v1`, compatible
   precomputed `query_vector` for provider-free opens, graph arm, and opt-in
   agent `hints`), `search_text_only`, `rerank`, `embed`.
-- **Reads** — `read.get`, `read.get_many`, `read.list`,
+- **Reads** — `read.get`, `read.get_many`, `read.list`, `read.catalog`
+  (bounded, snapshot-consistent, `open_readonly`-compatible store catalog),
   `read.collection`, `read.operational_collections`,
   `read.operational_collection`, `read.mutations`,
   `read.crossed_boundary_since`, `read.projections`, projection-generation and
-  mutation readiness, frozen canonical pagination, and operational-state reads.
+  mutation readiness, frozen canonical pagination, and operational-state reads
+  (with `F3` `PropertyPredicate` `in` + bounded `or`/`and` groups on `search`,
+  `read.canonical_page`, `read.list`, and `graph.expand`).
 - **Provenance and dependencies** — versioned source provenance, immutable
   source dependencies, keyed dependency-closure status, and bounded dependency
   tracing.
@@ -59,30 +62,35 @@ exposes lower-level inherent methods and re-exported types:
   (`resolve_evidence_many`, `1..=50` with per-slot outcomes) exact source
   evidence resolution, plus stateless exact evidence helpers (`pack_evidence`
   and `map_ce_winner_to_evidence`).
-- **Graph** — `graph.neighbors`, `graph.search_expand`, and the constrained
-  `graph.expand` API.
+- **Graph** — paginated `graph.neighbors` (`GraphNeighborsPageV1` with
+  authenticated `fdbgc1.` cursors), `graph.search_expand`, and the constrained
+  `graph.expand` API (schema version `2`, truthful `complete` +
+  `GraphTruncationReasonV1`, and `fdbgc1.` pagination).
 - **Lifecycle / erasure** — `transition`, `purge`, `erase_source`,
   `erase_sources`.
 - **Projections** — `configure_projections` (declarative registry) +
   `read.projections`.
 - **BYO-LLM** — `ingest_with_extractor`, `consolidate_with_provider`.
 - Engine-attached instrumentation: `open_report`, `drain`, `counters`,
-  `set_profiling`, `set_slow_threshold_ms`, host-logger / subscriber
-  attach.
+  `metrics_snapshot` / `metricsSnapshot` (pull-first lock-free counters,
+  24-bucket microsecond histograms, storage/WAL/model gauges, and
+  `dropped_events`), `set_profiling`, `set_slow_threshold_ms`, host-logger /
+  subscriber attach.
 - **Day-2 maintenance** — `backup` (`VACUUM INTO` hot backup returning
   `BackupReport`) and `compact` (`PRAGMA incremental_vacuum` returning
   `CompactReport`), plus opt-in open-time migration
   (`Engine.open(..., migrate=True, migrate_backup_dir=...)`).
-- Operator CLI: `fathomdb doctor` (integrity, resumable/unbounded data-plane
-  integrity, `compact`, `migration-history`, `verify-export`, safe-export,
-  verify-embedder, trace, dumps, `orphan-provenance`), `fathomdb export` /
+- Operator CLI: `fathomdb doctor` (`23` verbs: integrity, resumable/unbounded
+  data-plane integrity, `status`, `catalog`, `metrics`, `compact`,
+  `migration-history`, `verify-export`, safe-export, verify-embedder, trace,
+  dumps, `orphan-provenance`), `fathomdb export` /
   `fathomdb import` (`fathomdb.logical-export/v2`),
   `fathomdb recover --accept-data-loss` (truncate-wal, rebuild-vectors,
   rebuild-projections, complete-erasures, excise-source, excise-record), and
   `fathomdb migrate --backup-dir <dir> <db_path>` (offline Schema `37..=40 -> 41`
-  upgrades; `37..=39 -> 40` in `0.8.35`). The CLI is also packaged via
-  `fathomdb-cli` / `pip install 'fathomdb[cli]'` while keeping base `fathomdb`
-  script-free.
+  upgrades; `37..=39 -> 40` in `0.8.35`). The CLI ships via 5-target prebuilt
+  GitHub Release binaries, `crates.io` `fathomdb-cli`, and `pip install
+  'fathomdb[cli]'` while keeping base `fathomdb` script-free.
 - Local-first storage on SQLite (FTS5 + Path A packed-BLOB tables scanned via
   pure-Rust `fathomdb-vector-simd` in Schema **41**, with zero `sqlite-vec` in
   SDK/wheel/npm/MCP builds; `0.8.35` used Schema **40**, `0.8.32` used **39**). Default opens create a fresh database or accept an existing
@@ -127,7 +135,7 @@ surface. Rust users can also consume the lower-level `fathomdb` facade crate. Th
   production engine admission selects the pinned built-in default or none.
 - **No default automatic upgrades on `Engine.open`.** By default, a non-empty
   database must already have the compiled schema version (**41** Path A in
-  `0.8.36`–`0.8.38`; **40** in `0.8.35`; `39` in `0.8.32`); upgrade committed
+  `0.8.36`–`0.8.39`; **40** in `0.8.35`; `39` in `0.8.32`); upgrade committed
   pre-Schema-`41` (`37..=40`) `vec0` stores to Schema `41` offline with
   `fathomdb migrate --backup-dir <dir> <db_path>` (under `ADR-0.8.36` `H2`,
   opt-in SDK `Engine.open(..., migrate=True, migrate_backup_dir=...)` refuses

@@ -11,10 +11,12 @@ dependency/source investigation, retained history and actual frozen graph eviden
 (adopted in Inspector 0.2.0).
 Slice 60 adds bounded A/B observation comparison and complete person investigation,
 and `0.8.34` adds whole-database hot backup and streaming logical export v2.
-The source package targets FathomDB `0.8.38` (compiled Schema `41`, validated
+The source package targets FathomDB `0.8.39` (compiled Schema `41`, validated
 from `fathomdb_schema::TABLE_MANIFEST` plus the Path A packed-vector shape
-guard, with `0.8.38` `Engine::open_readonly` live-writer and `0555`/snapshot
-coexistence and WAL health telemetry) on native Ubuntu 24.04 (`glibc 2.39`) with outside-`body` node/edge
+guard, with `Engine::open_readonly` live-writer and `0555`/snapshot coexistence,
+WAL health telemetry, `1F` graph pagination with opaque `g<32-hex>` handles,
+Lexical/Serving `F3` predicates & `timings_ms`/`graph_frontier`, and read-only
+`"metrics"` op + zero-CDN Telemetry view under Landlock/seccomp confinement) on native Ubuntu 24.04 (`glibc 2.39`) with outside-`body` node/edge
 `properties` inspection, an active-`scope` switcher and per-view scope filters
 strictly subordinate to `D-01` nondisclosure, historical `as_of` stored and
 native graph exploration, whole-database **Backup DB** and **Export Archive (v2)**
@@ -28,7 +30,7 @@ local candidate distributions promote to ignored `dist/inspector/0.3.0/`
 (`dist/inspector/0.2.1/` and `dist/inspector/0.2.0/` remain separate). No
 human-validation claim is made.
 
-This branch targets the `0.8.38` Engine/schema (compiled format `41`).
+This branch targets the `0.8.39` Engine/schema (compiled format `41`).
 Inspector admits Schema `41` stores and cleanly refuses Schema `40`
 (`0.8.35`) and older or missing-layout stores without mutating files.
 

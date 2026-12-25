@@ -61,7 +61,7 @@ try {
 | `KindNotVectorIndexedError`        | Vector op attempted on a kind that has no vector projection                   | —                                                                        | add vector projection in schema |
 | `SchedulerError`                   | Projection scheduler fault or incomplete provider-only drain at close        | —                                                                        | inspect pending work or wait for the provider to return, then close again |
 | `OpStoreError`                     | Op-store (write log) fault                                                    | —                                                                        | run `doctor check-integrity --full` |
-| `WriteValidationError`             | A caller-supplied **shape** or strict write invariant failed validation: a missing/empty/reserved `source_id`, an edge referencing a missing/superseded/inactive endpoint node, an unsatisfiable `valid_from >= valid_until` window, a non-integer temporal bound, invalid inline `properties`, a conflicting operational-collection `kind` re-registration, or a projection spec carrying `fts`/`vector` without the `searchable` role | — (message-less; see below) | fix the batch or spec before calling |
+| `WriteValidationError`             | A caller-supplied **shape** or strict write invariant failed validation: a missing/empty/reserved `source_id`, an edge referencing a missing/superseded/inactive endpoint node, an unsatisfiable `valid_from >= valid_until` window, a non-integer temporal bound, invalid inline `properties`, a conflicting operational-collection `kind` re-registration, or a projection spec carrying `fts`/`vector` without the `searchable` role | `field` (`str \| None` / `string \| null`), `reason` (`str` / `string`) — static zero-echo diagnostics (`0.8.39`, `ADR #110`) | fix the batch or spec before calling |
 | `SchemaValidationError`            | Admin schema configuration failed validation                                  | —                                                                        | fix the schema |
 | `OverloadedError`                  | Direct embed queue full/expired before start, or module model work overlaps explicit release     | —                                                                        | slow producers; for module release, wait for admitted calls and retry |
 | `ClosingError`                     | Operation issued while engine is closing                                      | —                                                                        | do not reuse a closed engine |
@@ -115,6 +115,25 @@ matching Rust `fathomdb_sdk::ErrorKind::ALL`, adding `ReadOnlyError` /
 from `0.8.34` and `ScopeViolationError` / `DatabaseNotFoundError` from
 `0.8.32`).
 
+## Programmatic error classification (`0.8.39`, `ADR #110`)
+
+Every governed error carries a closed four-variant category and a retryability
+helper (`transient` and `capacity` return `true`; `caller` and `fatal` return
+`false`):
+
+| Surface | Category accessor | Retryable helper | Categories |
+| --- | --- | --- | --- |
+| Rust (`fathomdb-sdk`) | `err.category() -> ErrorCategory` | `err.is_retryable() -> bool` | `Transient`, `Caller`, `Capacity`, `Fatal` |
+| Rust (`fathomdb-engine`) | `err.category_label() -> &'static str` | `err.is_retryable() -> bool` | `"transient"`, `"caller"`, `"capacity"`, `"fatal"` |
+| Python (`fathomdb`) | `err.category -> ErrorCategory` (property) | `err.is_retryable() -> bool` | `TRANSIENT`, `CALLER`, `CAPACITY`, `FATAL` (`str` enum) |
+| TypeScript (`fathomdb`) | `err.category: ErrorCategory` (getter) | `err.isRetryable(): boolean` | `"transient"`, `"caller"`, `"capacity"`, `"fatal"` |
+
+Reason-refined errors (`FrozenReadError` with `reason == "state_drifted"`,
+`MaintenanceError` with `reason in ("maintenance_busy", "capacity")`, and
+`ErasureIncompleteError` with `stage in ("wal_checkpoint", "telemetry_redaction")`)
+classify dynamically from their structured `reason`/`stage` rather than a
+static class lookup alone.
+
 ## Caller scope isolation and D-01 nondisclosure (0.8.32)
 
 `ScopeViolationError` (`FDB_SCOPE_VIOLATION` in TypeScript, `ErrorKind::ScopeViolation`
@@ -138,21 +157,28 @@ never announce their existence:
 - Replaying a `FrozenReadContextV1` across different read/write `ScopePolicy`
   handles fails with `FrozenReadError`.
 
-## `WriteValidationError` carries no payload (breaking in 0.8.20)
+## `WriteValidationError` static zero-echo diagnostics (`0.8.39`, `ADR #110`)
 
-`WriteValidationError` is a **message-less** class: Python raises it with the
-fixed string `"write validation error"`, TypeScript with the envelope
-`FDB_WRITE_VALIDATION` / `data: null`.
+`WriteValidationError` never echoes caller-supplied text, IDs, properties, or
+bounds. Since `0.8.39` (`ADR #110`), it carries two **static, compile-time**
+diagnostic fields alongside its fixed message (`"write validation error"`):
 
-Two refusals moved onto it in 0.8.20 and no longer name the offending value:
+- `field`: optional static field name (`Option<&'static str>` in Rust,
+  `str | None` in Python, `string | null` in TypeScript).
+- `reason`: static machine-readable reason code (`&'static str` in Rust,
+  `str` in Python, `string` in TypeScript; default `"invalid_write"`).
+
+Two refusals moved onto `WriteValidationError` in `0.8.20` and never echo the
+offending values:
 
 - an unsatisfiable node validity window (`valid_from >= valid_until`) —
   previously `InvalidArgumentError` **carrying both bounds**;
 - a projection spec that declares an `fts` / `vector` sub-object without the
   `searchable` role.
 
-If you parsed the bounds out of the message, validate the pair before calling
-instead. `InvalidArgumentError` is unchanged for every other use.
+Validate bounds before calling rather than parsing error messages; dispatch on
+`field` and `reason` for structured diagnostics. `InvalidArgumentError` is
+unchanged for every other use.
 
 ## Catching erasure failures
 

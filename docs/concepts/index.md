@@ -1,6 +1,6 @@
 # Concepts
 
-Mental model for FathomDB **0.8.38** (newest published release: `0.8.38`). Detailed treatment lives in internal
+Mental model for FathomDB **0.8.39** (prepared on `dev/0.8.39`; newest published release: `0.8.38`). Detailed treatment lives in internal
 design docs under
 [`dev/design/`](https://github.com/fathomadb/fathomdb/tree/main/dev/design);
 this page is the consumer-facing overview.
@@ -15,7 +15,7 @@ open → write / search / admin.configure / instrumentation → close → proces
    at `path`. The handle owns the primary SQLite connection, the reader pool with
    thread-affine workers, the scheduler, the op-store, and the
    embedder pool. A missing or zero-length database is initialized at schema
-   **41** in `0.8.36`–`0.8.38` (`40` in `0.8.34`/`0.8.35`; `39` in `0.8.32`) with
+   **41** in `0.8.36`–`0.8.39` (`40` in `0.8.34`/`0.8.35`; `39` in `0.8.32`) with
    `PRAGMA auto_vacuum = INCREMENTAL` (existing Schema 37–40 databases upgraded
    in place retain `PRAGMA auto_vacuum = NONE` until rebuilt via
    `fathomdb export` / `import`). By default (`CurrentOnly`), a non-empty
@@ -65,21 +65,22 @@ The **core** five, present in every binding:
 - `admin.configure(engine, name=..., body=...)` — apply a schema /
   embedder / projection configuration.
 
-Around them sit the rest of the governed surface: the `read.*` and
-`graph.*` namespaces, the lifecycle/erasure verbs (`transition`,
-`purge`, `erase_source`), the projection registry
-(`configure_projections`, `read.projections`), the retrieval
-primitives (`search_text_only`, `rerank`, `embed`) and the BYO-LLM
-verbs (`ingest_with_extractor`, `consolidate_with_provider`). The
-membership is pinned by
-`src/conformance/governed-surface-allowlist.json`. Python and TypeScript
-conformance suites and the Rust SDK operation map check
-that membership; the lower-level Rust facade has a separate contract.
+Around them sit the rest of the governed surface (`66` live operations, `110`
+allowlist members): the `read.*` (including bounded `read.catalog`) and
+`graph.*` (including paginated `graph.neighbors` and `graph.expand`) namespaces,
+the lifecycle/erasure verbs (`transition`, `purge`, `erase_source`,
+`erase_sources`), the projection registry (`configure_projections`,
+`read.projections`), the retrieval primitives (`search_text_only`, `rerank`,
+`embed`), pull-first `metrics_snapshot` / `metricsSnapshot`, and the BYO-LLM
+verbs (`ingest_with_extractor`, `consolidate_with_provider`). The membership is
+pinned by `src/conformance/governed-surface-allowlist.json`. Python and
+TypeScript conformance suites and the Rust SDK operation map check that
+membership; the lower-level Rust facade has a separate contract (`78` exported
+types).
 
 Engine-attached instrumentation (`open_report`, `drain`, `counters`,
-`set_profiling`, `set_slow_threshold_ms`, subscriber attach) is not
-an additional top-level verb; it is a method namespace on the
-`Engine` handle.
+`metrics_snapshot`, `set_profiling`, `set_slow_threshold_ms`, subscriber
+attach) is exposed on the `Engine` handle.
 
 ## 0.8.25 data-plane model
 
@@ -207,10 +208,13 @@ owed work completes. There is no deadline guarantee. See
 The CLI exposes five roots:
 
 - `fathomdb doctor <verb>` — read-only, maintenance, or artifact-producing
-  diagnostics (`20` verbs): `check-integrity`, `data-plane-integrity`
+  diagnostics (`23` verbs): `check-integrity`, `data-plane-integrity`
   (bounded `--resume <CURSOR>` or full-store offline `--unbounded`),
   `safe-export`, `verify-export`, `compact` (`PRAGMA incremental_vacuum` +
-  passive WAL checkpoint), `migration-history`, `verify-embedder`, `trace`,
+  passive WAL checkpoint), `status` (strictly SQLite-lock-free WAL/sidecar
+  lstat check), `catalog` (read-only bounded store catalog via
+  `Engine::open_readonly`), `metrics` (read-only `metrics_snapshot()` via
+  `Engine::open_readonly`), `migration-history`, `verify-embedder`, `trace`,
   `dump-schema`, `dump-row-counts`, `dump-profile`, `dump-mutations`,
   `orphan-provenance`, `warm-cache`, `recompute-mean`, `gpu`, `reranker-gpu`,
   `platform`, `cuda-allocator`, and `cuda-libraries`.

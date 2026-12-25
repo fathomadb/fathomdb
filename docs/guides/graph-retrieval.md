@@ -7,10 +7,10 @@ not infer entities, resolve entity names, or create semantic edges. A separate
 
 | Need | Operation | Seeds and output |
 | --- | --- | --- |
-| Neighbors of a known logical node | `graph.neighbors` | Explicit logical identity, bounded traversal |
+| Neighbors of a known logical node | `graph.neighbors` | Explicit logical identity, bounded paginated traversal (`GraphNeighborsPageV1`, `fdbgc1.` cursors in `0.8.39`) |
 | Hybrid ranked hits plus their graph neighborhood | `graph.search_expand` / `graph.searchExpand` | Initial ranked search hits followed by legacy convenience expansion |
 | A graph contribution to hybrid ranking | `engine.search` with the graph arm enabled | Graph-FTS (default), opt-in fused/reranked top-k, or combined graph branch contributes to RRF; it is a ranking option |
-| Explicit work bounds, degradation and optional exact graph evidence | `graph.expand` | Query-derived lexical seeds or ordered explicit logical seeds, then a separately bounded walk with optional inline property predicates |
+| Explicit work bounds, degradation, pagination and optional exact graph evidence | `graph.expand` | Query-derived lexical seeds or ordered explicit logical seeds, then a separately bounded walk (`schema_version = 2`, truthful `complete` + `truncation_reason`, `fdbgc1.` pagination, and `F3` inline property predicates) |
 
 ## Bounded `graph.expand`
 
@@ -25,11 +25,14 @@ No embedder, vector search, cross-encoder, fused-hit search or entity-resolution
 step participates in this query-seed path.
 
 Explicit logical seeds preserve caller order. The walk applies its direction,
-kind, inline property predicates (implicit `AND`, up to 32 predicates each,
-evaluated strictly against inline `properties` with no `body` fallback),
-validity, eligibility, and work bounds separately. Read returned work counts
-and degradation codes; a bounded result is not a claim that the whole graph was
-visited. Node-attribute eligibility is enforced before seed selection and
+kind, inline `F3` property predicates (implicit `AND`, up to 32 predicates each,
+supporting `eq`/`ne`/`lt`/`lte`/`gt`/`gte`, homogeneous scalar `in`, and bounded
+`and`/`or` groups, evaluated strictly against inline `properties` with no `body`
+fallback), validity, eligibility, and work bounds separately. Read returned
+`complete`, `truncation_reason` (`result_limit`, `work_limit`, or `cte_cap`
+when depth `2..=3` saturates `cte_cap = 2500`), `next_cursor` (authenticated
+`fdbgc1.` cursor up to `2,048 B`), work counts, and degradation codes; a
+bounded result is not a claim that the whole graph was visited. Node-attribute eligibility is enforced before seed selection and
 expansion: an ineligible intermediate node cannot bridge to an otherwise
 eligible target. `target_kinds` / `targetKinds` and `target_predicates` /
 `targetPredicates` instead select emitted targets;

@@ -1,18 +1,21 @@
 # TypeScript API
 
 Package: `fathomdb`. Authoritative spec:
-[`dev/interfaces/typescript.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.38/dev/interfaces/typescript.md).
+[`dev/interfaces/typescript.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.39/dev/interfaces/typescript.md).
 
-> **Release 0.8.38, pre-1.0 beta.**
-> Published on npm (newest published release: `0.8.38`).
+> **Release 0.8.39 (prepared; newest published release: `0.8.38`), pre-1.0 beta.**
+> Release `0.8.39` is prepared awaiting publication authorization (newest
+> published release: `0.8.38` on npm). Requires Node **24 LTS** or **26 LTS**
+> (`engines.node = ">=24 <25 || >=26 <27"`).
 
 The TypeScript, Python, and Rust SDKs share the governed operation surface
 and error categories. Language calling conventions differ. See
 [SDK parity](../positions/sdk-parity.md).
 
 Governed Engine operations are Promise-returning. Process-start runtime
-configuration and instrumentation snapshots/setters are synchronous. The TS↔Python parity
-matrix is in [`dev/notes/12-TX-parity-matrix.md`](https://github.com/fathomadb/fathomdb/blob/main/dev/notes/12-TX-parity-matrix.md).
+configuration and instrumentation snapshots/setters are synchronous. See the
+[SDK operation map](../generated/sdk-operation-map.md) for the current
+cross-language governed operation index.
 
 ## Representative top-level imports
 
@@ -99,16 +102,27 @@ Open or create a FathomDB database at `path`.
     omitting or passing an empty path rejects before touching the store).
   - `engineConfig` (`EngineConfig`) — engine knobs in camelCase, including
     optional `scopePolicy?: ScopePolicy` (defaults to `ScopePolicy.unscoped()`
-    for single-scope/single-agent databases) and optional
+    for single-scope/single-agent databases), optional
     `syncMode?: "normal" | "full"` (defaults to `"normal"` / `PRAGMA
     synchronous = NORMAL` checkpoint-bounded atomic prefix recovery; opt-in
     `"full"` sets `PRAGMA synchronous = FULL` per-commit WAL `fsync` on both
     writer and projection/runtime connections; invalid values reject with
-    `TypeError` before touching any database or lock file). See
-    [config](config.md).
+    `TypeError` before touching any database or lock file), and optional
+    `walReplicationMode?: "standard" | "external_litestream"` (defaults to
+    `"standard"` with coordinated post-`drain()` / bulk-ingest WAL checkpoints;
+    `"external_litestream"` disables autonomous checkpoints for Stage 1
+    external WAL replication). See [config](config.md).
   - `scopePolicy` (`ScopePolicy`) — top-level shorthand for
     `engineConfig.scopePolicy` (mutually exclusive with `engineConfig.scopePolicy`;
     passing both throws `TypeError`).
+
+`Engine` implements `AsyncDisposable` (`[Symbol.asyncDispose]()` calls
+`close()`) and supports optional `drain(timeoutMs?)` (`0.8.39`). For concurrent
+cross-process readers alongside an active writer, use
+`Engine.openReadonly(path, options?)` (`<db>.rlock` + `0555` `immutable=1`
+fallback; any mutating verb rejects with `ReadOnlyError`). Lightweight
+WAL/policy health is available via `engine.status()` (SQLite-lock-free), and
+full pull-first telemetry via `engine.metricsSnapshot()`.
 
 Rejects with a `FathomDbError` subclass on failure:
 `DatabaseLockedError`, `DatabaseNotFoundError`, `CorruptionError`,
@@ -661,16 +675,21 @@ drive directly from the `canonical_property_values_*_idx` covering indexes.
 ```ts
 interface Predicate {
   type: "eq" | "gt" | "gte" | "lt" | "lte";
-  path: string;     // must be from the allowlist: $.status, $.priority, $.tags, $.kind, $.created_at
+  path: string;     // must be from the allowlist: $.status, $.priority, $.tags, $.kind, $.created_at, $.action_kind
   value: string | number | boolean;
 }
 ```
 
 `path` must be from the engine allowlist: `$.status`, `$.priority`,
-`$.tags`, `$.kind`, `$.created_at`. A non-allowlisted path throws
+`$.tags`, `$.kind`, `$.created_at`, `$.action_kind`. A non-allowlisted path throws
 `InvalidFilterError` (never a panic). Values are **always bound as
 parameterized SQL** — never interpolated (injection-safe per ADR D-F4).
 An empty or omitted `predicates` is the unfiltered path.
+
+For bounded, snapshot-consistent store metadata discovery (`kinds`, `edgeKinds`,
+`propertyKeys`, `operationalCollections`, `projections`, `embedder`, and
+`namespaceCounts`), use `read.catalog(engine): Promise<CatalogV1>` (`0.8.39`,
+`openReadonly`-compatible).
 
 ```ts
 import { Engine, read } from "fathomdb";
@@ -1000,11 +1019,15 @@ interface SearchExpandResult {
 
 ## Errors
 
-`fathomdb` exports `FathomDbError` (the catch-all base) plus **48**
-concrete leaf classes below it (`49` shared error classes total), including
-`ScopeViolationError` (`code = "FDB_SCOPE_VIOLATION"`) and
-`DatabaseNotFoundError` (`code = "FDB_DATABASE_NOT_FOUND"`). See
-[errors reference](errors.md).
+`fathomdb` exports `FathomDbError` (the catch-all base) plus **49**
+concrete leaf classes below it (`50` shared error classes total), including
+`ReadOnlyError` (`code = "FDB_READ_ONLY"`, `0.8.38`), `ScopeViolationError`
+(`code = "FDB_SCOPE_VIOLATION"`), and `DatabaseNotFoundError`
+(`code = "FDB_DATABASE_NOT_FOUND"`). Every `FathomDbError` exposes a `category`
+getter (`ErrorCategory`: `"transient" | "caller" | "capacity" | "fatal"`) and
+`isRetryable(): boolean`, and `WriteValidationError` carries static zero-echo
+`field: string | null` and `reason: string` properties (`0.8.39`, `ADR #110`).
+See [errors reference](errors.md).
 
 The lifecycle / erasure verbs reject with `IllegalTransitionError`,
 `NotLifecycleAddressableError`, `ErasureIncompleteError` and
@@ -1151,8 +1174,8 @@ reject with `WriteValidationError` and cross-scope evidence tokens reject with
 - [Config knobs](config.md)
 - [Errors](errors.md)
 - [Erasure](../operations/erasure.md)
-- Locked spec: [`dev/interfaces/typescript.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.38/dev/interfaces/typescript.md)
-- TS↔Python parity matrix: [`dev/notes/12-TX-parity-matrix.md`](https://github.com/fathomadb/fathomdb/blob/main/dev/notes/12-TX-parity-matrix.md)
+- Locked spec: [`dev/interfaces/typescript.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.39/dev/interfaces/typescript.md)
+- Governed operation map: [SDK operation map](../generated/sdk-operation-map.md)
 
 ## 0.8.37 retrieval, evidence helpers, bounded grouping, and precomputed query vectors
 
@@ -1257,3 +1280,31 @@ to `Engine.searchTextOnly` or `Engine.searchProjectedText` rejects with
   `SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE = 0`, reconciles fail-closed with
   `ExplicitMaintenance` GDPR physical erasure, and exposes lightweight
   `stat("-wal")` health telemetry via `engine.status()`).
+
+## 0.8.39 observability, `read.catalog()`, `F3` predicates & `1F` graph pagination
+
+- **Governed `engine.metricsSnapshot()` & error ergonomics (`ADR #110`, `66`
+  governed operations / `110` allowlist members):** Adds
+  `engine.metricsSnapshot(): Promise<MetricsSnapshot>` (composing
+  SQLite-lock-free `EngineStatus` with storage/WAL/freelist/model gauges,
+  24-bucket `HistogramSnapshot` distributions with top-level helper
+  `histogramPercentileUpperUs(snapshot, p): number | null`, and non-blocking
+  `droppedEvents`), restores `CounterSnapshot.errorsByCode`, adds opt-in
+  `QueryTrace.timingsMs` (`QueryTimings`) and `GraphFrontierStats`, adds
+  `FathomDbError.category` (`ErrorCategory`) / `isRetryable()`, static
+  zero-echo `WriteValidationError.{field, reason}`, `Symbol.asyncDispose`, and
+  optional `drain(timeoutMs?)`.
+- **Governed `read.catalog(engine)` (`ADR #112`) & `F3` predicates
+  (`ADR #111`):** Adds `read.catalog(engine): Promise<CatalogV1>` (bounded,
+  snapshot-consistent, `openReadonly`-compatible, `D01` scope-isolated).
+  Extends `PropertyPredicate` with closed homogeneous scalar `in` (`1..=64`
+  items) and bounded `and`/`or` groups (`1..=8` branches) across `search`,
+  `read.canonicalPage`, `read.list`, and `graph.expand`, with additive
+  `0x50 0x02` `FrozenReadContextV1` framing and Path A pushdown.
+- **`1F` graph pagination (`ADR #113`):** Replaces bare-list `graph.neighbors`
+  in place with `GraphNeighborsPageV1` (`schemaVersion`, `nodes`, `complete`,
+  `truncationReason`, `nextCursor`), adds closed `truncationReason`
+  (`"result_limit" | "work_limit" | "cte_cap"`), bumps root
+  `GraphExpandResultV1` schema version to `2`, detects `cte_cap = 2500`
+  truncation at depth `2..=3`, and supports bounded authenticated `fdbgc1.`
+  (`<= 2,048 B`) cursor pagination across `graph.neighbors` and `graph.expand`.

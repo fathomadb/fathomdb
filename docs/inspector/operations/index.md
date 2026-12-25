@@ -1,7 +1,7 @@
 # Inspector operating boundaries
 
 The local Inspector application opens a FathomDB Engine via
-`Engine::open_readonly` (targeting 0.8.38 / Schema 41 Path A) to inspect one
+`Engine::open_readonly` (targeting 0.8.39 / Schema 41 Path A) to inspect one
 existing Schema 41 database (Schema 40 / `0.8.35` and older databases refuse
 cleanly), coexisting live alongside an active writer via shared `<db>.rlock` or
 on `0555` read-only directories via `immutable=1` without starting writer

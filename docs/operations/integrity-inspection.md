@@ -7,11 +7,12 @@ authority.
 ## Before you run it
 
 1. Install the exact CLI version paired with the store and confirm
-   `fathomdb --version`. For `0.8.38` (newest published
-   release: `0.8.38`), use
-   `cargo install fathomdb-cli --version '=0.8.38' --locked` or install the
-   lockstep `fathomdb-cli` PyPI binary wheel via `pip install 'fathomdb[cli]==0.8.38'`
-   (`pip install fathomdb-cli==0.8.38`).
+   `fathomdb --version`. For target release `0.8.39` (newest published
+   release: `0.8.38`), download the 5-target prebuilt GitHub Release archive
+   (`fathomdb-0.8.39-<target>.{tar.gz,zip}` + `.sha256`), use
+   `cargo install fathomdb-cli --version '=0.8.39' --locked`, or install the
+   lockstep `fathomdb-cli` PyPI binary wheel via `pip install 'fathomdb[cli]==0.8.39'`
+   (`pip install fathomdb-cli==0.8.39`).
 2. Stop every FathomDB writer and reader process using the database. The product
    `.lock` (and `.rlock` exclusive coordination in `0.8.38`) must be acquirable
    without contention (exits `71` when held). Raw external SQLite writers do

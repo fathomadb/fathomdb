@@ -1,14 +1,17 @@
 # FathomDB Inspector
 
-**Inspector targets FathomDB 0.8.38 (Schema 41 Path A, refusing Schema 40 and
-older, with `Engine::open_readonly` live-writer and `0555`/snapshot coexistence
-and WAL health telemetry).**
+**Inspector targets FathomDB 0.8.39 (Schema 41 Path A, refusing Schema 40 and
+older, with `Engine::open_readonly` live-writer and `0555`/snapshot coexistence,
+`1F` graph pagination, Lexical/Serving `F3` predicates & stage timings, and
+read-only Telemetry view).**
 Record/tree, outside-`body` node/edge `properties`, active-`scope` switching
 and per-view scope filters strictly subordinate to `D-01` nondisclosure,
-record-keyed lexical, Path A stored-vector/L2 (zero `sqlite-vec` linkage),
-cache-only CPU hybrid, current and historical `as_of` directed graph,
-provenance, retained history, WAL health telemetry, and two-observation
-comparison are implemented for FathomDB 0.8.38 (Schema 41, `40`-table
+record-keyed lexical (with `F3` `property_predicates`), Path A stored-vector/L2
+(zero `sqlite-vec` linkage), cache-only CPU hybrid (with `timings_ms` and
+`graph_frontier`), current and historical `as_of` directed graph (with `1F`
+opaque cursor pagination and `edge_predicates`/`target_predicates`), provenance,
+retained history, read-only Telemetry/WAL health (`metrics_snapshot()`), and
+two-observation comparison are implemented for FathomDB 0.8.39 (Schema 41, `40`-table
 `TABLE_MANIFEST`-backed Path A admission) and qualified natively on Ubuntu
 24.04 (`glibc 2.39`) with Chromium and bundled SQLite (`D4 = B`). Release archives
 (`fathomdb-inspector-0.3.0-linux-x86_64.tar.gz` and
@@ -34,7 +37,7 @@ A generic SQLite table browser does not cover this purpose.
 - Perform explicit whole-database **Backup DB** (`VACUUM INTO` hot snapshot with streaming `64 KiB` SHA-256 + `.sha256` sidecar and `PRAGMA integrity_check`) and **Export Archive (v2)** (`fathomdb.logical-export/v2` directory or POSIX USTAR `.tar`, optional `include_vectors`, and `--show-erased`-gated `include_audit`) from the Database inventory view under strict destination, symlink, `D-01`, and `HITL-3` queued-erasure guards.
 
 Initial support is one existing local database at the selected build's current
-schema (Schema 41 for FathomDB 0.8.38; Schema 40 and older refuse cleanly).
+schema (Schema 41 for FathomDB 0.8.39; Schema 40 and older refuse cleanly).
 Inspector opens databases mutation-free via `Engine::open_readonly` (shared
 `<db>.rlock` alongside a live writer, or `immutable=1` in `0555` read-only
 directories) with zero raw-FD header probing, live **Backup DB** snapshots,

@@ -16,19 +16,21 @@ releases.
 
 ## Install
 
-Install `0.8.38` (newest published release: `0.8.38`, published `2026-12-22`,
-commit `ecea52b20`; Schema `41`, Path A packed-BLOB vectors):
+Install target release `0.8.39` once published (newest published release:
+`0.8.38`; Schema `41`, Path A packed-BLOB vectors) from 5-target prebuilt
+GitHub Release binaries (`fathomdb-0.8.39-<target>.{tar.gz,zip}` + `.sha256`,
+built with `--features default-embedder`), from crates.io, or via PyPI:
 
 ```bash
-cargo install fathomdb-cli --version '=0.8.38' --locked
+cargo install fathomdb-cli --version '=0.8.39' --locked
 fathomdb --version
 ```
 
 That installs a binary named `fathomdb`. `fathomdb-cli` is also packaged as a
-lockstep PyPI binary wheel installable via `pip install 'fathomdb[cli]==0.8.38'`
+lockstep PyPI binary wheel installable via `pip install 'fathomdb[cli]==0.8.39'`
 while keeping the base `fathomdb` SDK wheel free of console scripts.
 
-`0.8.38` targets Schema **`41`** (Path A packed-BLOB vectors), upgrading
+`0.8.39` targets Schema **`41`** (Path A packed-BLOB vectors), upgrading
 `37..=40 -> 41` offline via `fathomdb migrate` and using `--rebuild-vectors`
 (replacing `0.8.35`'s Schema `40` and `--rebuild-vec0`).
 
@@ -125,8 +127,10 @@ unchanged.
 
 ## Machine-readable output
 
-`--json` is available on every verb and is the normative output contract; the human-readable form is
-for humans.
+`--json` is available on every verb and is the normative output contract; the
+human-readable form is for humans. In `0.8.39`, structured JSON errors include
+additive `"category"`, `"is_retryable"`, and static zero-echo `WriteValidation`
+`"field"` / `"reason"` keys while preserving all exit codes (`0/64/65/66/70/71`).
 
 ## Exit codes
 

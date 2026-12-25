@@ -4,24 +4,25 @@ FathomDB is a local-first retrieval and graph-oriented data system
 designed for application and agent workloads. This site is the public
 documentation source for users, operators, and SDK consumers.
 
-> **Release 0.8.38, pre-1.0 beta.**
-> The surface may change between micro releases. `0.8.38` is the current
-> published release (newest published release: `0.8.38`) across crates.io
-> (including `fathomdb-vector-simd` and `fathomdb-mcp`), PyPI (`fathomdb`,
-> `fathomdb-cli`, and `fathomdb-mcp`), npm, GitHub Releases (with 5-target
-> `fathomdb-mcp` archives and FathomDB Inspector `0.3.0`), and first-party
-> GitHub Pages (`0.8.38+tegra` wheel and Node addon). Release `0.8.38` retains
-> Schema **41** (pure-Rust SIMD Path A packed-BLOB vector engine), and adds
-> cross-process `Engine::open_readonly` / `openReadonly` with dual-lockfile
-> (`<db>.lock` + `<db>.rlock`) coexistence (`64` governed SDK operations, `50`
-> shared error classes including `ReadOnly`), live out-of-process CLI
-> `doctor safe-export` and read-only `fathomdb-mcp` (`SC-10`/`SC-11`), Stage 1
-> single-writer replication (`Engine::backup` snapshots and opt-in
-> `WalReplicationMode::ExternalLitestream` reconciled with `ExplicitMaintenance`
-> GDPR erasure), coordinated post-`drain()` and bulk-ingest WAL checkpoints,
-> and `fathomdb-inspector` `0.8.38` parity alongside audited cross-platform
-> [benchmarks](benchmarks/index.md). See [Install](install/python.md) and the
-> [CHANGELOG](https://github.com/fathomadb/fathomdb/blob/release/0.8.38/CHANGELOG.md).
+> **Release 0.8.39, pre-1.0 beta.**
+> The surface may change between micro releases. `0.8.39` is prepared on
+> `dev/0.8.39` awaiting publication authorization (newest published release:
+> `0.8.38`; targets crates.io including `fathomdb-vector-simd` and
+> `fathomdb-mcp`, PyPI `fathomdb` / `fathomdb-cli` / `fathomdb-mcp`, npm,
+> GitHub Releases with 5-target prebuilt `fathomdb` CLI and `fathomdb-mcp`
+> archives plus FathomDB Inspector `0.3.0`, and first-party GitHub Pages for
+> Jetson Tegra). Release `0.8.39` retains Schema **41** (pure-Rust SIMD Path A
+> packed-BLOB vector engine), expands the governed SDK surface to `66`
+> operations (`110` allowlist members, `50` shared error classes), and adds
+> low-latency observability + `metrics_snapshot()` / `is_retryable()` /
+> zero-echo `WriteValidationError` (`ADR #110`), bounded `read.catalog()`
+> (`ADR #112`), `F3` `PropertyPredicate` `in` + bounded `or`/`and` groups
+> (`ADR #111`), `1F` truthful graph truncation + authenticated `fdbgc1.`
+> pagination (`ADR #113`), Node `24 LTS + 26 LTS` + 5-target prebuilt CLI
+> binaries (`ADR #114`), fail-closed opt-in Candle CPU batch pacing
+> (`enabled = false` default, `PART A: DEFERRED`, `ADR #115`), and CLI/MCP/
+> Inspector `0.8.39` parity. See [Install](install/python.md) and the
+> [CHANGELOG](https://github.com/fathomadb/fathomdb/blob/release/0.8.39/CHANGELOG.md).
 
 Native Python and Node artifacts cover Linux x86_64/glibc, Linux
 AArch64/glibc, macOS x64/arm64, and Windows x64. See the
@@ -59,7 +60,8 @@ AArch64/glibc, macOS x64/arm64, and Windows x64. See the
 - [Positions](positions/index.md) — consumer-relevant technical
   positions (SDK parity, recovery surface, tokenizer policy,
   embedder identity).
-- [0.8.38 release notes](release-notes/0.8.38.md),
+- [0.8.39 release notes](release-notes/0.8.39.md),
+  [0.8.38 release notes](release-notes/0.8.38.md),
   [0.8.37 release notes](release-notes/0.8.37.md),
   [0.8.36 release notes](release-notes/0.8.36.md),
   [0.8.35 release notes](release-notes/0.8.35.md),
@@ -67,8 +69,10 @@ AArch64/glibc, macOS x64/arm64, and Windows x64. See the
   [0.8.32 release notes](release-notes/0.8.32.md),
   [0.8.31 release notes](release-notes/0.8.31.md), and earlier
   [0.8.30 release notes](release-notes/0.8.30.md).
-- [Benchmarks](benchmarks/index.md) — audited Tracks 1–4 and TC5 results.
-- [Release changelog](https://github.com/fathomadb/fathomdb/blob/release/0.8.38/CHANGELOG.md) — 0.8.38 changes.
+- [Benchmarks](benchmarks/index.md) — `0.8.35` Tracks 1–4 and TC5 results
+  (with pre-`0.8.38` Track 1/2 `Grounded`/`Attribution` columns qualified as
+  legacy-unqualified and Track 3 under hold pending validated replacement runs).
+- [Release changelog](https://github.com/fathomadb/fathomdb/blob/release/0.8.39/CHANGELOG.md) — 0.8.39 changes.
   Earlier detailed changes are recorded in the repo
   [CHANGELOG](https://github.com/fathomadb/fathomdb/blob/main/CHANGELOG.md).
 

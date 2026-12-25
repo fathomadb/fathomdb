@@ -110,10 +110,13 @@ When resolving evidence (`search_with_evidence`, `resolve_evidence`,
 underlying canonical source:
 
 - **Artifact-scoped selectors:** `kind`, `source_type` / `sourceType`, and
-  `property_predicates` / `propertyPredicates` constrain the returned artifact
-  only (they remain authenticated inside the frozen context digest, but the
-  canonical raw source node does not need to carry derived-artifact properties
-  such as extracted `confidence`).
+  `property_predicates` / `propertyPredicates` (including `0.8.39` `F3`
+  `in`/`and`/`or` predicates encoded via additive `0x50 0x02`
+  `FrozenReadContextV1` framing within the `1,024 B` token cap, and bound into
+  `fdbgev1.` graph evidence references alongside `1F` pagination cursors)
+  constrain the returned artifact only (they remain authenticated inside the
+  frozen context digest, but the canonical raw source node does not need to
+  carry derived-artifact properties such as extracted `confidence`).
 - **Source-enforced guards:** Access-bearing `attributes`, `created_after` /
   `createdAfter`, `status`, `ReadView` validity and lifecycle, dependency
   closures, and Schema 39 `ScopePolicy` remain strictly enforced on both the

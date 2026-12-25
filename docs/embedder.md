@@ -6,8 +6,8 @@ fresh engine has no embedder configured and vector writes fail with
 `EmbedderNotConfiguredError` until you enable the pinned default provider.
 Caller-supplied engine providers are unsupported before 1.x in all SDKs.
 
-> Release 0.8.38, including its matching Tegra Pages route (newest published
-> release: `0.8.38`).
+> Release 0.8.39 (prepared on `dev/0.8.39`, including its matching Tegra Pages
+> route once published; newest published release: `0.8.38`).
 > Vector fidelity measures agreement with the same model's exact-f32 neighbors,
 > not answer relevance. See [qualification limits](#caveats-and-limitations).
 
@@ -58,7 +58,7 @@ The published Python wheel already includes the default embedder; there is no
 `default-embedder` extra to install. Install the package normally:
 
 ```bash
-python -m pip install fathomdb==0.8.38
+python -m pip install fathomdb==0.8.39
 ```
 
 ### TypeScript
@@ -563,6 +563,13 @@ See [errors](reference/errors.md) for typed failures and operational limits.
   refresh.
 - **Caller-supplied engine embedders** are unsupported before 1.x across Rust,
   Python and TypeScript; production selects the built-in default or none.
+- **CPU batch pacing (`ADR #115`, `0.8.39`):** Exact-token-length-bucketed
+  Candle CPU micro-batching and foreground-priority yielding are implemented as
+  a **fail-closed opt-in** (`enabled = false` default; `batch = 1` FIFO
+  unchanged). Default promotion remains **deferred (`PART A: DEFERRED`)** and
+  `1H-3` (`int8` ORT) remains unparked because genuine `scale-10k.json` is
+  absent on the qualification host and 4-core-pinned `representative10k`
+  exceeds the `300 s` budget.
 
 ## Upgrading an existing workspace
 

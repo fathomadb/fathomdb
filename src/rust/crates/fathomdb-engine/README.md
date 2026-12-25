@@ -32,7 +32,7 @@ process model layered on top:
 - **Records have a lifecycle.** `transition` and `purge` move and hard-erase governed nodes;
   `ReadView` selects existence and world-time validity for the read verbs.
 
-Public open in `0.8.38` creates missing/empty databases at schema **41**
+Public open in `0.8.39` creates missing/empty databases at schema **41**
 (Path A packed-BLOB vectors; `40` in `0.8.34`/`0.8.35`, `39` in `0.8.32`) with
 `PRAGMA auto_vacuum = INCREMENTAL` and defaults to accepting only committed
 Schema **41** for nonempty stores (no default automatic migration; symlink and
@@ -69,7 +69,8 @@ cargo add fathomdb-engine
 
 | Feature | Effect |
 | --- | --- |
-| `operator` | Un-gates the operator / migration / export-import / recovery seam (`rebuild_*`, `excise_source`, `dump_*`, `trace_source_ref`, `truncate_wal`, `verify_embedder`, `check_integrity`, `safe_export`, `verify_export_file`, `compact_offline`, `export_logical_archive_v2`, `import_logical_archive_v2`, `migrate_to_current`, `plan_migration_chain`, `read_migration_history`, `restore_migration_backup`, `recompute_mean`). A gate, not a behaviour switch. |
+| `operator` | Un-gates the operator / migration / export-import / recovery seam (`rebuild_*`, `excise_source`, `dump_*`, `trace_source_ref`, `truncate_wal`, `verify_embedder`, `check_integrity`, `safe_export`, `verify_export_file`, `compact_offline`, `export_logical_archive_v2`, `import_logical_archive_v2`, `migrate_to_current`, `plan_migration_chain`, `read_migration_history`, `restore_migration_backup`, `recompute_mean`, `inspect_data_plane_integrity`). A gate, not a behaviour switch. |
+| `tracing-spans` | Opt-in internal `tracing::debug_span!` instrumentation (default-off; zero extra dependencies). |
 | `default-embedder` | Lets the engine materialise its pinned default embedder at open time. Weights are fetched on first use and cached under `~/.cache/fathomdb/embedders/`. Without the feature, asking for the default embedder returns a typed error rather than touching the network. |
 | `default-reranker` | Enables the built-in cross-encoder reranker. |
 | `embed-cuda` / `embed-metal` | GPU acceleration for embedding (opt in at build time, select at runtime with `FATHOMDB_EMBED_DEVICE`). |

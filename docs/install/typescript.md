@@ -4,19 +4,22 @@ The `fathomdb` npm package is a [napi-rs](https://napi.rs/) binding
 over the native Rust runtime. The package selects a
 platform-tagged `.node` binary at load time.
 
-> **Release 0.8.38, pre-1.0 beta.**
-> The native release ships Linux x86_64/glibc, Linux AArch64/glibc, macOS
-> x64/arm64, and Windows x64 native packages (newest published release: `0.8.38`); other hosts must build
+> **Release 0.8.39 (prepared; newest published release: `0.8.38`), pre-1.0 beta.**
+> The native release targets Linux x86_64/glibc, Linux AArch64/glibc, macOS
+> x64/arm64, and Windows x64 (`0.8.39` is prepared awaiting publication
+> authorization; newest published release: `0.8.38`); other hosts must build
 > from source. FathomDB is pre-1.0 and the surface is **beta**.
 >
 > See [SDK parity](../positions/sdk-parity.md) for language conventions.
 
 ## Requirements
 
-- Node **25.x** or **26.x** (`engines.node = ">=25 <27"`).
-  Development uses Node 26.13.1/npm 11.20.0; held release and Tegra producers
-  use Node 25.9.0/npm 11.12.1. npm OIDC promotion uses npm 11.21.0 separately.
-- The `0.8.38` npm package supports Linux
+- Node **24 LTS** (`24.x`) or **26 LTS** (`26.x`)
+  (`engines.node = ">=24 <25 || >=26 <27"`).
+  CI, release, Tegra, and npm OIDC promotion lanes standardize on **npm 11.21.0**
+  with Node **24.19.0** (LTS) and **26.13.1** (LTS); EOL Node `25.x` is
+  retired.
+- The `0.8.39` npm package supports Linux
   `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu`, macOS
   `x86_64-apple-darwin` and `aarch64-apple-darwin`, and Windows
   `x86_64-pc-windows-msvc`. Other hosts must build from source.
@@ -40,24 +43,26 @@ platform-tagged `.node` binary at load time.
 
 ## Install the package
 
-Use the exact pin below for `0.8.38` (newest published release: `0.8.38`):
+Use the exact pin below for target release `0.8.39` once published (newest
+published release: `0.8.38`):
 
 ```bash
-npm install --save-exact fathomdb@0.8.38
+npm install --save-exact fathomdb@0.8.39
 ```
 
 On Linux AArch64 this installs the CPU-only `fathomdb-linux-arm64-gnu` package,
 including on a Jetson. For CUDA on classic Jetson Orin, install the
-version-matched `0.8.38` Tegra addon from Pages as shown below.
+version-matched `0.8.39` Tegra addon from Pages once published as shown below.
 
 ## Classic Jetson Orin with CUDA
 
-The following procedure installs the **0.8.38 main package
-and 0.8.38 Tegra addon together**. The retained manifest lists each verified
-exact version; an absent entry means that route is not yet available. On a confirmed classic Jetson Orin, mismatched
-versions are refused before native loading. With no Tegra addon installed,
-the loader uses the generic CPU package. CUDA 13 artifact delivery is deferred
-beyond 0.8.38 (`0.8.38` retains the CUDA 12.6 + classic Jetson Orin stack).
+The following procedure installs the **0.8.39 main package
+and 0.8.39 Tegra addon together** once published. The retained manifest lists
+each verified exact version; an absent entry means that route is not yet
+available. On a confirmed classic Jetson Orin, mismatched versions are refused
+before native loading. With no Tegra addon installed, the loader uses the
+generic CPU package. CUDA 13 artifact delivery is deferred beyond `0.8.39`
+(`0.8.39` retains the CUDA 12.6 + classic Jetson Orin stack).
 
 A CUDA-capable Node addon for **classic Jetson Orin** (JetPack 6 / L4T R36,
 CUDA 12.6) uses the separately named package
@@ -70,9 +75,9 @@ of the npm registry:
 https://fathomadb.github.io/fathomdb/tegra/packages/fathomdb-linux-arm64-gnu-tegra-<version>.tgz
 ```
 
-The [retained artifact manifest](https://github.com/fathomadb/fathomdb/blob/release/0.8.38/scripts/release/tegra-pages-retained.json)
+The [retained artifact manifest](https://github.com/fathomadb/fathomdb/blob/release/0.8.39/scripts/release/tegra-pages-retained.json)
 records exact URLs and SHA-256 digests. The install below requires its
-`node-tarball` entry for 0.8.38; it stops if the entry is absent or the bytes
+`node-tarball` entry for `0.8.39`; it stops if the entry is absent or the bytes
 do not match.
 
 Use it only on a confirmed classic Jetson Orin: the loader requires a Tegra
@@ -90,15 +95,15 @@ node --input-type=commonjs - <<'NODE'
 const fs = require('node:fs');
 const crypto = require('node:crypto');
 (async () => {
-  const manifestUrl = 'https://raw.githubusercontent.com/fathomadb/fathomdb/release/0.8.38/scripts/release/tegra-pages-retained.json';
+  const manifestUrl = 'https://raw.githubusercontent.com/fathomadb/fathomdb/release/0.8.39/scripts/release/tegra-pages-retained.json';
   const response = await fetch(manifestUrl);
   if (!response.ok) throw new Error(`Manifest fetch failed: ${response.status}`);
   const manifest = await response.json();
-  const entry = manifest.artifacts.find(item => item.kind === 'node-tarball' && item.version === '0.8.38');
-  const name = 'fathomdb-linux-arm64-gnu-tegra-0.8.38.tgz';
+  const entry = manifest.artifacts.find(item => item.kind === 'node-tarball' && item.version === '0.8.39');
+  const name = 'fathomdb-linux-arm64-gnu-tegra-0.8.39.tgz';
   const url = `https://fathomadb.github.io/fathomdb/tegra/packages/${name}`;
   if (!entry || entry.filename !== name || entry.url !== url || !/^[0-9a-f]{64}$/.test(entry.sha256)) {
-    throw new Error('Matching 0.8.38 Tegra artifact is missing from the retained manifest');
+    throw new Error('Matching 0.8.39 Tegra artifact is missing from the retained manifest');
   }
   const tarball = await fetch(url);
   if (!tarball.ok) throw new Error(`Tarball fetch failed: ${tarball.status}`);
@@ -110,12 +115,12 @@ const crypto = require('node:crypto');
   console.log('Tegra tarball SHA-256 verified');
 })().catch(error => { console.error(error.message); process.exitCode = 1; });
 NODE
-npm install --save-exact --package-lock-only --ignore-scripts fathomdb@0.8.38
-npm install --save-optional --package-lock-only --ignore-scripts https://fathomadb.github.io/fathomdb/tegra/packages/fathomdb-linux-arm64-gnu-tegra-0.8.38.tgz
+npm install --save-exact --package-lock-only --ignore-scripts fathomdb@0.8.39
+npm install --save-optional --package-lock-only --ignore-scripts https://fathomadb.github.io/fathomdb/tegra/packages/fathomdb-linux-arm64-gnu-tegra-0.8.39.tgz
 node --input-type=commonjs - <<'NODE'
 const fs = require('node:fs');
 const crypto = require('node:crypto');
-const name = 'fathomdb-linux-arm64-gnu-tegra-0.8.38.tgz';
+const name = 'fathomdb-linux-arm64-gnu-tegra-0.8.39.tgz';
 const lock = JSON.parse(fs.readFileSync('package-lock.json', 'utf8'));
 const installed = lock.packages?.['node_modules/fathomdb-linux-arm64-gnu-tegra']?.integrity;
 const checked = 'sha512-' + crypto.createHash('sha512').update(fs.readFileSync(name)).digest('base64');
@@ -146,10 +151,10 @@ loads the generic CPU binary instead.
 ```json
 {
   "dependencies": {
-    "fathomdb": "0.8.38"
+    "fathomdb": "0.8.39"
   },
   "optionalDependencies": {
-    "fathomdb-linux-arm64-gnu-tegra": "https://fathomadb.github.io/fathomdb/tegra/packages/fathomdb-linux-arm64-gnu-tegra-0.8.38.tgz"
+    "fathomdb-linux-arm64-gnu-tegra": "https://fathomadb.github.io/fathomdb/tegra/packages/fathomdb-linux-arm64-gnu-tegra-0.8.39.tgz"
   }
 }
 ```
@@ -180,7 +185,7 @@ How it behaves:
 ## Build from source
 
 ```bash
-git clone --branch release/0.8.38 https://github.com/fathomadb/fathomdb
+git clone --branch release/0.8.39 https://github.com/fathomadb/fathomdb
 cd fathomdb/src/ts
 npm install
 npm run build

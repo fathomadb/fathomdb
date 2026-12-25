@@ -161,12 +161,16 @@ never announce their existence:
 
 `WriteValidationError` never echoes caller-supplied text, IDs, properties, or
 bounds. Since `0.8.39` (`ADR #110`), it carries two **static, compile-time**
-diagnostic fields alongside its fixed message (`"write validation error"`):
+(`&'static str`) diagnostic fields formatted into a fixed zero-echo message
+template (`"write validation error: {field}: {reason}"` when `field` is present,
+or `"write validation error: {reason}"` when `field` is `None`):
 
 - `field`: optional static field name (`Option<&'static str>` in Rust,
   `str | None` in Python, `string | null` in TypeScript).
 - `reason`: static machine-readable reason code (`&'static str` in Rust,
   `str` in Python, `string` in TypeScript; default `"invalid_write"`).
+- In `fathomdb-sdk`, these fields live on
+  `Error::Engine(EngineError::WriteValidation { field, reason })`.
 
 Two refusals moved onto `WriteValidationError` in `0.8.20` and never echo the
 offending values:

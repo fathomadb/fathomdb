@@ -88,13 +88,14 @@ engine.close()
   `engine.search_with_evidence`, `engine.resolve_evidence`, bounded batch
   `engine.resolve_evidence_many` (`1..=50` refs with per-slot partial-result outcomes), and
   standalone `pack_evidence` / `map_ce_winner_to_evidence` helpers.
-- **Reads** — the `fathomdb.read` module: `read.get`, `read.get_many`, `read.list`,
-  `read.catalog` (bounded, snapshot-consistent store catalog),
-  `read.collection`, `read.operational_collections`, `read.operational_collection`,
+- **Reads** — the `fathomdb.read` module: `read.get`, `read.get_many`,
+  `read.list` and `read.canonical_page` (supporting `F3` `PropertyPredicate`
+  `in` + bounded `and`/`or` groups), `read.catalog` (bounded,
+  snapshot-consistent store catalog; no predicate filter), `read.collection`,
+  `read.operational_collections`, `read.operational_collection`,
   `read.mutations`, `read.visibility_state`, `read.projections`,
   `read.crossed_boundary_since`. Each takes a `ReadView` selecting existence
-  state and world-time validity where applicable, with `F3` `PropertyPredicate`
-  `in` + bounded `and`/`or` groups.
+  state and world-time validity where applicable.
 - **Graph** — paginated `fathomdb.graph.neighbors` (`GraphNeighborsPageV1` with
   authenticated `fdbgc1.` cursors), `fathomdb.graph.search_expand` for bounded
   BFS expansion from search hits, and `fathomdb.graph.expand` (schema version

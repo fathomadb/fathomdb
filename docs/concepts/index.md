@@ -211,10 +211,10 @@ The CLI exposes five roots:
   diagnostics (`23` verbs): `check-integrity`, `data-plane-integrity`
   (bounded `--resume <CURSOR>` or full-store offline `--unbounded`),
   `safe-export`, `verify-export`, `compact` (`PRAGMA incremental_vacuum` +
-  passive WAL checkpoint), `status` (strictly SQLite-lock-free WAL/sidecar
-  lstat check), `catalog` (read-only bounded store catalog via
-  `Engine::open_readonly`), `metrics` (read-only `metrics_snapshot()` via
-  `Engine::open_readonly`), `migration-history`, `verify-embedder`, `trace`,
+  passive WAL checkpoint), `status` (opens via `Engine::open_readonly` on
+  `<db>.rlock` while keeping WAL/sidecar lstat strictly SQLite-lock-free),
+  `catalog` (read-only bounded store catalog via `Engine::open_readonly`),
+  `metrics` (read-only `metrics_snapshot()` via `Engine::open_readonly`), `migration-history`, `verify-embedder`, `trace`,
   `dump-schema`, `dump-row-counts`, `dump-profile`, `dump-mutations`,
   `orphan-provenance`, `warm-cache`, `recompute-mean`, `gpu`, `reranker-gpu`,
   `platform`, `cuda-allocator`, and `cuda-libraries`.

@@ -96,12 +96,13 @@ Every write field accepts both the camelCase and the snake_case spelling.
   `engine.searchWithEvidence`, `engine.resolveEvidence`, bounded batch
   `engine.resolveEvidenceMany` (`1..=50` refs with per-slot partial-result outcomes), and
   standalone `packEvidence` / `mapCeWinnerToEvidence` helpers.
-- **Reads** — the `read` namespace: `read.get`, `read.getMany`, `read.list`,
-  `read.catalog` (bounded, snapshot-consistent store catalog), `read.collection`,
+- **Reads** — the `read` namespace: `read.get`, `read.getMany`, `read.list`
+  and `read.canonicalPage` (supporting `F3` `PropertyPredicate` `in` + bounded
+  `and`/`or` groups), `read.catalog` (bounded, snapshot-consistent store
+  catalog; no predicate filter), `read.collection`,
   `read.operationalCollections`, `read.operationalCollection`,
   `read.visibilityState`, `read.crossedBoundarySince`, each taking a `ReadView`
-  that selects existence state and world-time validity where applicable, with
-  `F3` `PropertyPredicate` `in` + bounded `and`/`or` groups.
+  that selects existence state and world-time validity where applicable.
 - **Graph** — paginated `graph.neighbors` (`GraphNeighborsPageV1` with
   authenticated `fdbgc1.` cursors), `graph.searchExpand` for BFS expansion from
   search hits, and `graph.expand` (schema version `2`, truthful `complete` +

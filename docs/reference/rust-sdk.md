@@ -469,7 +469,8 @@ only (not cryptographic provenance). `TextSearchOptions`,
   `QueryTrace.timings_ms` (`QueryTimings`) and `GraphFrontierStats`;
   `Error::category(&self) -> ErrorCategory` (`Transient | Caller | Capacity |
   Fatal`) and `Error::is_retryable(&self) -> bool`; and static zero-echo
-  `WriteValidation` `field`/`reason` diagnostics.
+  `WriteValidation` `field`/`reason` diagnostics on
+  `Error::Engine(EngineError::WriteValidation { field, reason })`.
 - **Governed `read::catalog(&engine)` (`ADR #112`) & `F3` predicates
   (`ADR #111`):** Adds `read::catalog(&engine) -> Result<CatalogV1>` running
   on a single deferred reader transaction compatible with `Engine::open_readonly`

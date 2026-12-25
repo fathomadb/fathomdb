@@ -99,7 +99,7 @@ store with `allow_writes: true` + writable `scope`) expose **9 tools**.
 | `list_stores` | Read + Write | List addressable store names and readiness (never filesystem paths). |
 | `use_store` | Read + Write | Set session default store. |
 | `orient` | Read + Write | Report projections (keyed by `(entity_class, name)`), projection status, embedding readiness, `vector_coverage`, and bounded `read.catalog()` store kinds/counts (plus opt-in `include_schema: true` for `edge_kinds` / `property_keys`). |
-| `search` | Read + Write | Lexical or hybrid search with closed filters, bounded `F3` `property_predicates` (`in`, `and`, `or`), continuations, explanations, opt-in `include_timings: true` (`timings_ms`, `graph_frontier`), highlights, optional `collapse` bounded grouping (`grouped_v1`), optional `query_vector` provider-free hybrid search, and optional `freeze` / `frozen_context` exact evidence. |
+| `search` | Read + Write | Lexical or hybrid search with closed filters, bounded `F3` `property_predicates` (`in`, `and`, `or`), continuations, explanations, opt-in `include_timings: true` (requires `explain: true` and `mode: "hybrid"`; surfaces `timings_ms` and `graph_frontier`), highlights, optional `collapse` bounded grouping (`grouped_v1`), optional `query_vector` provider-free hybrid search, and optional `freeze` / `frozen_context` exact evidence. |
 | `fetch` | Read + Write | Logical-ref retrieval (`l:<id>`) or exact frozen-evidence resolution (`frozen_context` + `evidence_refs` / `graph_evidence_refs`). |
 | `expand` | Read + Write | Bounded graph expansion with optional `frozen_context`, `include_evidence_refs`, bounded `F3` `edge_predicates`/`target_predicates`, truthful `complete` + closed `truncation_reason`, and opaque `g<epoch>-<16hex>` cursor pagination (never exposing raw `fdbgc1.` bytes). |
 | `feedback` | Read + Write | Record agent relevance labels against a cached hybrid `response_id`. |
@@ -160,8 +160,12 @@ Store-bound responses populate `state` from `read::visibility_state` (`EP-01`):
 - **Opt-in timings & zero-echo error metadata:** `search` accepts
   `include_timings: bool = false` to populate `explanation.trace.timings_ms`
   and `explanation.trace.graph_frontier` (`0 B` default delta when omitted).
-  `ToolError` attaches static zero-echo SDK error metadata (`category`,
-  `is_retryable`, and static `WriteValidation` `field`/`reason` detail).
+  Passing `include_timings: true` requires **both** `explain: true` and
+  `mode: "hybrid"` (otherwise failing closed with `invalid_request/bad_argument`
+  via `ToolError::bad_argument`). On SDK-originated errors, `ToolError`
+  flattens static zero-echo metadata JSON keys `detail` (`error.kind().name()`),
+  `category`, `is_retryable`, and (for `WriteValidation` only) nested
+  `validation: { field?, reason }`.
 
 ## Error classes
 

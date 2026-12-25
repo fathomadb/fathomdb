@@ -19,7 +19,7 @@ targets those three interpreters explicitly.
 
 The `0.8.39` package supports Node **24 LTS** (`24.x`) and **26 LTS** (`26.x`)
 and declares `engines.node = ">=24 <25 || >=26 <27"` (`ADR #114`).
-Target-native installed qualification covers all five generic native targets
+Target-native installed qualification targets all five generic native targets
 plus classic Jetson Orin Tegra CUDA. CI, release, Tegra, and npm OIDC promotion
 lanes standardize on **npm 11.21.0** with Node **24.19.0** and **26.13.1**; EOL
 Node `25.x` is retired.

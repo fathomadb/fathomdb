@@ -68,10 +68,10 @@ reviewed recovery procedure if a finding requires mutation.
 
 ## Upgrading a Schema 37–40 database before inspection
 
-In `0.8.36`–`0.8.38` (Schema 41 Path A; `0.8.34`/`0.8.35` used Schema 40, `0.8.32` used
+In `0.8.36`–`0.8.39` (Schema 41 Path A; `0.8.34`/`0.8.35` used Schema 40, `0.8.32` used
 Schema 39), `fathomdb doctor data-plane-integrity` and default `Engine::open`
 both require `user_version == 41`. To upgrade an existing quiescent Schema
-37–40 store before inspecting or opening it under `0.8.38`, run the offline
+37–40 store before inspecting or opening it under `0.8.39`, run the offline
 migrate command:
 
 ```bash

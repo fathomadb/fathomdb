@@ -1,7 +1,7 @@
 # Postgres + `pgvector` Exit and Multi-Database Combine Recipes
 
 > [!NOTE]
-> **Requires FathomDB 0.8.34+ (Schema 40+; Schema 41 Path A in 0.8.36–0.8.38)** and the streaming
+> **Requires FathomDB 0.8.34+ (Schema 40+; Schema 41 Path A in 0.8.36–0.8.39)** and the streaming
 > `fathomdb.logical-export/v2` directory format (`fathomdb export` / `fathomdb import`).
 
 This runbook documents two operator workflows built on the streaming
@@ -13,7 +13,7 @@ This runbook documents two operator workflows built on the streaming
    PostgreSQL without buffering whole tables into Python memory.
 2. **Multi-database combine:** streaming two verified
    `fathomdb.logical-export/v2` directory archives into one unified current-schema
-   store (`Schema 41` under `0.8.36`–`0.8.38`; `Schema 40` under `0.8.34`/`0.8.35`) with explicit conflict policies, global cursor and mutation
+   store (`Schema 41` under `0.8.36`–`0.8.39`; `Schema 40` under `0.8.34`/`0.8.35`) with explicit conflict policies, global cursor and mutation
    re-indexing, `physical_erasure_policy` verification, and completed-closure
    erasure-resurrection blocking.
 

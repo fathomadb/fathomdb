@@ -90,9 +90,11 @@ extra tools:
    `384`-d default BGE cohort for provider-free hybrid search, incompatible
    with `mode: "text"` and `continuation`). In `0.8.39`, `search` also accepts
    bounded `F3` `property_predicates` (`in`, `and`, `or`) across all 6 search
-   routes and opt-in `include_timings: true` (`TraceOut.timings_ms` and
-   `graph_frontier`, `0 B` default delta), while `orient` adopts `read.catalog()`
-   with opt-in `include_schema: true`. CE observation/window controls
+   routes and opt-in `include_timings: true` (requiring both `explain: true` and
+   `mode: "hybrid"`, failing closed with `invalid_request/bad_argument`
+   otherwise; surfaces `TraceOut.timings_ms` and `graph_frontier`, `0 B` default
+   delta), while `orient` adopts `read.catalog()` with opt-in
+   `include_schema: true`. CE observation/window controls
    (`ce_observations: true`, `ce_windows`) fail closed with
    `invalid_request/bad_argument`, and `pack_evidence` /
    `map_ce_winner_to_evidence` remain SDK-only.

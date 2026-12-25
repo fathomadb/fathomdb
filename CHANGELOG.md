@@ -14,8 +14,9 @@ AC-050c) gates merges against this invariant.
 
 Prepared on `dev/0.8.39`, awaiting qualification and owner publication
 authorization (Schema **41** unchanged, Axis W `0.8.39`, Axis E
-`fathomdb-embedder-api` unchanged at `0.8.0`, `fathomdb-inspector` unchanged at
-`0.3.0`; newest published release: `0.8.38`). Registry publication across
+`fathomdb-embedder-api` unchanged at `0.8.0`, `fathomdb-inspector` version
+unchanged at `0.3.0` and updated in place for `0.8.39` parity; newest published
+release: `0.8.38`). Registry publication across
 `crates.io`, PyPI, npm, GitHub Releases, and Jetson Tegra Pages remains pending.
 
 ### Added
@@ -100,10 +101,13 @@ authorization (Schema **41** unchanged, Axis W `0.8.39`, Axis E
 
 - **Security & CI Hardening (Slice 10):**
   Resolved deferred Rust and JS advisories (`serde_json 1.0.157`, `url 2.5.9`,
-  `webpki-roots 1.0.12`, `rustix 1.1.7`, `rmcp = "=3.9.0"` + manifest feature
-  guard, `dompurify 3.5.2`), hardened `security-audit.yml` (`if: always()`) and
-  `ci.yml` rerun artifact naming, wired `--release` `perf_gates` into
-  `check.sh`, and added dual-partition disk/hygiene checks to `preflight.sh`.
+  `rustix 1.1.6` in root `Cargo.lock` and `rustix 1.1.7` in
+  `experiments/sdk_drivers/rust/Cargo.lock`, `webpki-roots 1.0.12` retaining
+  `0.26.11` in root `Cargo.lock`, `rmcp = "=3.9.0"` + manifest feature guard,
+  `dompurify 3.5.2` in `dev/tools/mermaid/package-lock.json`), hardened
+  `security-audit.yml` (`if: always()`) and `ci.yml` rerun artifact naming,
+  wired `--release` `perf_gates` into `check.sh`, and added dual-partition
+  disk/hygiene checks to `preflight.sh`.
 - **8-Item Cross-Release Remediation (Slice 20):**
   Fixed packed-vector active-mask popcount validation (`EXT-P2-03`), borrowed
   pre-allocation FTS5 `highlight()` budget enforcement (`EXT-P2-06`),
@@ -111,12 +115,20 @@ authorization (Schema **41** unchanged, Axis W `0.8.39`, Axis E
   cumulative benchmark spending authority (`EXT-P1-03`), effective `cache_state`
   derivation (`FOLLOWUP-02`), pre-filter cross-adapter scope observation
   (`FOLLOWUP-03`), and public benchmark Grounded/Attribution qualifications
-  (`FOLLOWUP-01`) while retaining the Track 3 hold (`EXT-P1-02`, `$0.00` spend).
+  (`FOLLOWUP-01`) while keeping both `EXT-P1-02` (Track 3) and `FOLLOWUP-01`
+  (Track 1/2) live replacement campaigns `PARTIALLY_REMEDIATED` / held
+  (`$0.00` spend).
 - **Almost-Escape-Hunt Hardening (Slice 75):**
   Fixed `frozen_read_state_drifted_count` / `errors_by_code` omission across 9
   drifted read/graph/search/evidence/trace engine surfaces (`DEF-S75-01`),
   hardened parallel CUDA CPU-pool thread-teardown checks (`DEF-S75-02`), and
   completed `1,143,859` crash-free `libFuzzer` runs across 5 targets.
+
+### Removed
+
+- **`fathomdb_mcp::output::Unavailable` (Slice 64):** Removed the placeholder
+  `orient` stub type, replaced by catalog-backed `CatalogKindsOut` and
+  `CatalogCountsOut` (via governed `read.catalog()`).
 
 ## 0.8.38 — 2026-12-22
 

@@ -83,6 +83,6 @@ Executed [`dev/design/cuda-version-support-review.md`](../../design/cuda-version
 ## 6. Immediate Next Slice
 
 <!-- BEGIN GENERATED release-state:0.8.39:plan-immediate-next -->
-**IMMEDIATE NEXT: Slice 64** (`MCP-F3-PREDICATES-AND-PARITY`) — Amend ADR #111 s4.4 per seq-457 to expose bounded F3 predicates on MCP search & expand (validation, ledger byte accounting, continuation hash, fail-closed collapse ceiling), opt-in TraceOut timings_ms/graph_frontier, static WriteValidation ToolError diagnostics, field_census/mcp-tools updates, and mcp-stdio-smoke --with-fixture
+**IMMEDIATE NEXT: Slice 68** (`INSPECTOR-0839-PARITY`) — Bring fathomdb-inspector up to 0.8.39 engine parity: 1F graph cursor/truncation_reason/next_cursor UI & edge/target predicates, lexical/serving F3 property_predicates & timings_ms/graph_frontier, read-only metrics op & telemetry UI panel under deny_dense_writes/Landlock/CSP, and inspector-browser-smoke CI tests
 
-**Remaining ladder:** 64 → 68 → 72 → 75 → 80.<!-- END GENERATED release-state:0.8.39:plan-immediate-next -->
+**Remaining ladder:** 68 → 72 → 75 → 80.<!-- END GENERATED release-state:0.8.39:plan-immediate-next -->

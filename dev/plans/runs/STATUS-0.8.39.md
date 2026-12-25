@@ -4,7 +4,7 @@ Baseline `origin/main` commit `f5edfd54879199138d5c419c513d983e0263022e`. Profil
 
 ## Current state
 
-<!-- BEGIN GENERATED release-state:0.8.39:status-current-state -->**Next is Slice 64 (MCP-F3-PREDICATES-AND-PARITY), NOT_STARTED.** Completed on local `dev/0.8.39` per release state: 10 (`5993806ba`) · 20 (`69c378556`) · 30 (`dfa54ea1c`) · 40 (`a50e955a4`) · 50 (`8cdfd90b7`) · 52 (`5ee58f9ed`) · 53 (`0f3d678e1`) · 60 (`ce1818601`) — state-owned, not an `origin/main` claim.<!-- END GENERATED release-state:0.8.39:status-current-state -->
+<!-- BEGIN GENERATED release-state:0.8.39:status-current-state -->**Next is Slice 68 (INSPECTOR-0839-PARITY), NOT_STARTED.** Completed on local `dev/0.8.39` per release state: 10 (`5993806ba`) · 20 (`69c378556`) · 30 (`dfa54ea1c`) · 40 (`a50e955a4`) · 50 (`8cdfd90b7`) · 52 (`5ee58f9ed`) · 53 (`0f3d678e1`) · 60 (`ce1818601`) · 64 (`6f027200e`) — state-owned, not an `origin/main` claim.<!-- END GENERATED release-state:0.8.39:status-current-state -->
 
 - **Prework (`Slices 0–9`) & Gate 1 (`seq-456`):** Complete and independently reviewed (`APPROVE` after `FIX-1`, [`review-gate-1.md`](../0.8.39/prework/review-gate-1.md)). All five Gate 1 decisions are **RULED** in [`gate-1-rulings.md`](../0.8.39/prework/gate-1-rulings.md), backed by empirical Spikes `3a` & `3b` ([`spike-3a-candle-cpu-batching.md`](../0.8.39/research/spike-3a-candle-cpu-batching.md), [`spike-3b-jetson-node-lts.md`](../0.8.39/research/spike-3b-jetson-node-lts.md)) and the per-release CUDA version review ([`cuda-version-adoption.md`](../0.8.39/research/cuda-version-adoption.md)).
 - **Schema version:** `41` unchanged (owner-ratified `seq-456`; zero DDL/migrations).
@@ -13,7 +13,7 @@ Baseline `origin/main` commit `f5edfd54879199138d5c419c513d983e0263022e`. Profil
 
 ## Next action
 
-<!-- BEGIN GENERATED release-state:0.8.39:status-next-action -->**Commission Slice 64 (MCP-F3-PREDICATES-AND-PARITY)** — Amend ADR #111 s4.4 per seq-457 to expose bounded F3 predicates on MCP search & expand (validation, ledger byte accounting, continuation hash, fail-closed collapse ceiling), opt-in TraceOut timings_ms/graph_frontier, static WriteValidation ToolError diagnostics, field_census/mcp-tools updates, and mcp-stdio-smoke --with-fixture. **Remaining ladder:** 64 → 68 → 72 → 75 → 80.<!-- END GENERATED release-state:0.8.39:status-next-action -->
+<!-- BEGIN GENERATED release-state:0.8.39:status-next-action -->**Commission Slice 68 (INSPECTOR-0839-PARITY)** — Bring fathomdb-inspector up to 0.8.39 engine parity: 1F graph cursor/truncation_reason/next_cursor UI & edge/target predicates, lexical/serving F3 property_predicates & timings_ms/graph_frontier, read-only metrics op & telemetry UI panel under deny_dense_writes/Landlock/CSP, and inspector-browser-smoke CI tests. **Remaining ladder:** 68 → 72 → 75 → 80.<!-- END GENERATED release-state:0.8.39:status-next-action -->
 
 ## Implementation ladder
 

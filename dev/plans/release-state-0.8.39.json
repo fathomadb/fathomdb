@@ -193,10 +193,12 @@
         50,
         53
       ],
-      "status": "NOT_STARTED",
+      "status": "LANDED",
+      "sha": "6f027200e",
       "design_refs": [
         "dev/plans/0.8.39/plan.md",
         "dev/plans/0.8.39/slice-64/plan.md",
+        "dev/plans/0.8.39/slice-64/status.md",
         "dev/plans/0.8.39/research/non-engine-parity-audit.md"
       ]
     },
@@ -275,16 +277,16 @@
     50,
     52,
     53,
-    60
+    60,
+    64
   ],
   "remaining_ladder": [
-    64,
     68,
     72,
     75,
     80
   ],
-  "next_slice": 64,
+  "next_slice": 68,
   "decisions": {
     "ruled": [
       {

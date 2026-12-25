@@ -1097,13 +1097,13 @@ mod tests {
     static CPU_POOL_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[cfg(target_os = "linux")]
-    fn current_process_thread_count() -> usize {
-        let status = std::fs::read_to_string("/proc/self/status").expect("read /proc/self/status");
-        status
-            .lines()
-            .find_map(|line| line.strip_prefix("Threads:"))
-            .and_then(|v| v.trim().parse::<usize>().ok())
-            .expect("parse Threads from /proc/self/status")
+    fn current_cpu_pool_thread_count() -> usize {
+        std::fs::read_dir("/proc/self/task")
+            .expect("read /proc/self/task")
+            .filter_map(|entry| entry.ok())
+            .filter_map(|entry| std::fs::read_to_string(entry.path().join("comm")).ok())
+            .filter(|comm| comm.trim().starts_with("fathomdb-cpu-"))
+            .count()
     }
 
     fn load_cached_cpu_embedder_for_test() -> CandleBgeEmbedder {
@@ -1227,15 +1227,16 @@ mod tests {
     #[test]
     fn cpu_pool_drops_threads_cleanly_on_embedder_drop() {
         let _guard = CPU_POOL_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-        let baseline = current_process_thread_count();
+        let baseline = current_cpu_pool_thread_count();
         let embedder = load_cached_cpu_embedder_for_test();
         let pool_threads = embedder.cpu_rayon_threads().expect("CPU pool configured");
         assert!(pool_threads >= 1);
         let _ = embedder.token_lengths_batch(&["warmup thread pool"]).unwrap();
-        let while_alive = current_process_thread_count();
-        assert!(
-            while_alive >= baseline + pool_threads,
-            "expected at least {} threads while pool alive, got {} (baseline={})",
+        let while_alive = current_cpu_pool_thread_count();
+        assert_eq!(
+            while_alive,
+            baseline + pool_threads,
+            "expected exactly {} fathomdb-cpu-* threads while pool alive, got {} (baseline={})",
             baseline + pool_threads,
             while_alive,
             baseline
@@ -1243,13 +1244,13 @@ mod tests {
         drop(embedder);
 
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        let mut observed = current_process_thread_count();
+        let mut observed = current_cpu_pool_thread_count();
         while observed > baseline && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(20));
-            observed = current_process_thread_count();
+            observed = current_cpu_pool_thread_count();
         }
-        assert!(
-            observed <= baseline,
+        assert_eq!(
+            observed, baseline,
             "private CPU rayon pool threads must tear down cleanly: baseline={baseline}, after_drop={observed}"
         );
     }

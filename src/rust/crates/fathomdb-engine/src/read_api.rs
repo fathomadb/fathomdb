@@ -423,9 +423,13 @@ impl Engine {
     ) -> Result<T, EngineError> {
         match receive.recv().map_err(|_| EngineError::Storage)? {
             Ok(value) => Ok(value),
-            Err(PageReaderError::Engine(error)) => Err(error),
+            Err(PageReaderError::Engine(error)) => {
+                self.counters.record_engine_error(&error);
+                Err(error)
+            }
             Err(PageReaderError::Sqlite(error)) => {
                 self.emit_sqlite_internal_error(&error);
+                self.counters.record_engine_error(&EngineError::Storage);
                 Err(EngineError::Storage)
             }
         }

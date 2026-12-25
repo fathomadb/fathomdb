@@ -1148,3 +1148,113 @@ fn worker_loop(shared: Arc<Shared>) {
     state.live_workers -= 1;
     shared.changed.notify_all();
 }
+
+#[cfg(test)]
+#[test]
+fn slice75_whitebox_active_lane_counts_anti_starvation_and_cancel_drop_invariants() {
+    use fathomdb_embedder_api::EmbedderIdentity;
+    use std::sync::atomic::AtomicUsize;
+
+    struct DelayEmbedder {
+        sleep: Duration,
+        proj_calls: Arc<AtomicUsize>,
+        fg_calls: Arc<AtomicUsize>,
+    }
+
+    impl Embedder for DelayEmbedder {
+        fn identity(&self) -> EmbedderIdentity {
+            EmbedderIdentity { name: "slice75-whitebox".into(), revision: "1".into(), dimension: 2 }
+        }
+
+        fn embed(&self, text: &str) -> Result<Vector, EmbedderError> {
+            thread::sleep(self.sleep);
+            if text.starts_with("proj:") {
+                self.proj_calls.fetch_add(1, Ordering::Relaxed);
+            } else {
+                self.fg_calls.fetch_add(1, Ordering::Relaxed);
+            }
+            Ok(vec![1.0, 0.0])
+        }
+
+        fn embed_batch(&self, texts: &[&str]) -> Result<Vec<Vector>, EmbedderError> {
+            thread::sleep(self.sleep);
+            self.proj_calls.fetch_add(texts.len(), Ordering::Relaxed);
+            Ok(vec![vec![1.0, 0.0]; texts.len()])
+        }
+    }
+
+    let proj_calls = Arc::new(AtomicUsize::new(0));
+    let fg_calls = Arc::new(AtomicUsize::new(0));
+    let embedder: Arc<dyn Embedder> = Arc::new(DelayEmbedder {
+        sleep: Duration::from_millis(2),
+        proj_calls: Arc::clone(&proj_calls),
+        fg_calls: Arc::clone(&fg_calls),
+    });
+    let pacing = CpuDispatchPacing {
+        priority_fg: true,
+        yield_proj_to_fg: true,
+        max_active_proj: 1,
+        max_consecutive_fg: 2,
+        proj_queue_capacity: 4,
+    };
+    let dispatcher =
+        EmbedDispatcher::new_with_pacing(Some(embedder), 2, Duration::from_secs(5), pacing)
+            .expect("construct paced dispatcher");
+
+    // Saturate with continuous foreground flood while queuing projection jobs and dropping
+    // half of the queued handles mid-flight to stress active_fg/active_proj slot accounting.
+    let mut proj_handles = Vec::new();
+    for i in 0..4 {
+        proj_handles.push(dispatcher.submit_projection(format!("proj:{i}")).expect("admit proj"));
+    }
+    let mut fg_handles = Vec::new();
+    for i in 0..16 {
+        let h = dispatcher.submit_text(format!("fg:{i}"));
+        let (afg, aproj, total) = dispatcher.active_lane_counts_for_test();
+        assert_eq!(
+            afg + aproj,
+            total,
+            "active_fg ({afg}) + active_proj ({aproj}) must equal active.len() ({total})"
+        );
+        assert!(aproj <= 1, "max_active_proj=1 violated: active_proj={aproj}");
+        if let Ok(handle) = h {
+            if i % 3 == 0 {
+                // Explicit cancel/drop mid-flight.
+                drop(handle);
+            } else {
+                fg_handles.push(handle);
+            }
+        }
+    }
+
+    let mut bg_completed = 0usize;
+    for h in proj_handles {
+        if matches!(h.wait(), Ok(EmbedOutput::Projection(_))) {
+            bg_completed += 1;
+        }
+    }
+    for h in fg_handles {
+        let _ = h.wait();
+    }
+    assert!(
+        bg_completed > 0,
+        "max_consecutive_fg=2 must prevent projection starvation under foreground flood"
+    );
+    assert!(proj_calls.load(Ordering::Relaxed) > 0);
+    assert!(fg_calls.load(Ordering::Relaxed) > 0);
+
+    // Wait briefly for any cancelled in-flight job to wind down, then assert zero leaked slots.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while dispatcher.active_lane_counts_for_test() != (0, 0, 0) && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        dispatcher.active_lane_counts_for_test(),
+        (0, 0, 0),
+        "active_fg/active_proj/active.len() must return to (0, 0, 0) after quiescence"
+    );
+    assert_eq!(dispatcher.snapshot().active, 0);
+
+    dispatcher.close();
+    assert!(dispatcher.join_until(Instant::now() + Duration::from_secs(2)));
+}

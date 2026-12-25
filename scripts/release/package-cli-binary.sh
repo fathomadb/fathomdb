@@ -194,6 +194,8 @@ try:
         tmp_sha_path = Path(tmp_sha_fh.name)
         tmp_sha_fh.write(f"{digest}  {archive_path.name}\n".encode("utf-8"))
 
+    os.chmod(tmp_archive_path, 0o644)
+    os.chmod(tmp_sha_path, 0o644)
     os.replace(tmp_archive_path, archive_path)
     tmp_archive_path = None
     archive_installed = True

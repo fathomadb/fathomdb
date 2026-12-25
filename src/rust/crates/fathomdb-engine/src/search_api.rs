@@ -433,7 +433,12 @@ impl Engine {
                 &scope,
                 surface,
             )
-            .map_err(|_| EngineError::Evidence(EvidenceErrorV1::unavailable()))?;
+            .map_err(|error| {
+                if error.reason == crate::frozen_read::FrozenReadErrorReason::StateDrifted {
+                    self.counters.record_frozen_read_state_drifted();
+                }
+                EngineError::Evidence(EvidenceErrorV1::unavailable())
+            })?;
             binding
         };
         if let Some(collapse) = &request.collapse {

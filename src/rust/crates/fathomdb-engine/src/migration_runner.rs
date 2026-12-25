@@ -5238,4 +5238,96 @@ mod tests {
             .unwrap();
         assert!(attr_chunks > 0, "filterable attr 'tag' must be preserved after migration");
     }
+
+    #[test]
+    fn slice75_p75_0_ext_p2_02_high_cardinality_2048_partitions_hot_cold_eviction_roundtrip() {
+        // P75-0 (EXT-P2-02): Stress MigrationPartitionBufferPool with P = 2,048 partitions under a
+        // tight byte cap, interleaving hot & cold partition updates and verifying O(log P) wall
+        // time (< 2 s even under taskset -c 0,1), strict peak_bytes <= cap, and 100% byte-exact
+        // payload preservation across forced evictions.
+        let byte_cap = 256 * 1024; // 256 KiB tight cap forcing many evictions
+        let partitions = 2_048usize;
+        let total_updates = 6_144usize;
+        let mut pool = MigrationPartitionBufferPool::new(128, byte_cap);
+        let mut expected: std::collections::HashMap<i64, (String, String, Vec<f32>, String)> =
+            std::collections::HashMap::with_capacity(total_updates);
+        let mut observed: std::collections::HashMap<i64, (String, String, Vec<f32>, String)> =
+            std::collections::HashMap::with_capacity(total_updates);
+
+        let started = std::time::Instant::now();
+        for i in 0..total_updates {
+            let rowid = (i + 1) as i64;
+            // Interleave 2,048 cold partitions with 32 hot partitions receiving frequent updates.
+            let p_idx = if i % 3 == 0 { i % 32 } else { i % partitions };
+            let scope = format!("s{p_idx}");
+            let kind = format!("k{}", p_idx % 8);
+            let mut vec = vec![0.0f32; 32];
+            vec[i % 32] = (i as f32) * 0.125 + 1.0;
+            let attr_val = format!("\u{1}val-{i}");
+            expected.insert(rowid, (scope.clone(), kind.clone(), vec.clone(), attr_val.clone()));
+
+            pool.push(
+                (scope, kind, "article".to_string()),
+                OwnedMigratedRow {
+                    rowid,
+                    vector: vec,
+                    created_at: 1_700_000_000 + rowid,
+                    status: "active".to_string(),
+                    lifecycle: 0,
+                    valid_from: i64::MIN,
+                    valid_until: i64::MAX,
+                    attrs: vec![("tag".to_string(), attr_val)],
+                },
+                |s, k, _st, buf| {
+                    for row in buf.drain(..) {
+                        let attr = row
+                            .attrs
+                            .into_iter()
+                            .find(|(ak, _)| ak == "tag")
+                            .map(|(_, av)| av)
+                            .unwrap_or_default();
+                        let prev = observed
+                            .insert(row.rowid, (s.to_string(), k.to_string(), row.vector, attr));
+                        assert!(prev.is_none(), "duplicate flush for rowid={}", row.rowid);
+                    }
+                    Ok(())
+                },
+            )
+            .expect("pool push");
+        }
+        let peak_bytes = pool.peak_bytes;
+        let eviction_flushes = pool.eviction_flushes;
+        pool.flush_all(|s, k, _st, buf| {
+            for row in buf.drain(..) {
+                let attr = row
+                    .attrs
+                    .into_iter()
+                    .find(|(ak, _)| ak == "tag")
+                    .map(|(_, av)| av)
+                    .unwrap_or_default();
+                let prev =
+                    observed.insert(row.rowid, (s.to_string(), k.to_string(), row.vector, attr));
+                assert!(prev.is_none(), "duplicate final flush for rowid={}", row.rowid);
+            }
+            Ok(())
+        })
+        .expect("pool flush_all");
+        let elapsed = started.elapsed();
+
+        assert!(
+            peak_bytes <= byte_cap,
+            "EXT-P2-02: peak buffered bytes ({peak_bytes}) exceeded cap ({byte_cap})",
+        );
+        assert!(
+            eviction_flushes > 0,
+            "EXT-P2-02: expected forced eviction flushes under tight cap"
+        );
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "EXT-P2-02: P={partitions} eviction loop took {:?} (>= 2s quadratic regression?)",
+            elapsed
+        );
+        assert_eq!(observed.len(), expected.len(), "row count mismatch after eviction flushes");
+        assert_eq!(observed, expected, "evicted partition payloads did not round-trip identically");
+    }
 }

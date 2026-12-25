@@ -62,6 +62,10 @@ features = ["default-embedder", "operator", "test-hooks"]
 
 [[entry]]
 crate = "fathomdb-engine"
+features = ["default-embedder", "operator", "test-hooks", "tracing-spans"]
+
+[[entry]]
+crate = "fathomdb-engine"
 features = ["default-embedder", "test-hooks"]
 
 [[entry]]

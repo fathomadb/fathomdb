@@ -631,14 +631,35 @@ def main() -> None:
     promote_gh = promote_jobs.get("github-release")
     if promote_gh is None:
         fail("promote-npm-release.yml lacks github-release job")
-    cli_dl_match = re.search(
-        r"uses: actions/download-artifact@[^\n]+\n(.*?pattern: cli-release-\*)",
-        promote_gh,
-        re.DOTALL,
-    )
-    if cli_dl_match is None:
-        fail("promote-npm-release.yml github-release must download cli-release-* artifacts")
-    cli_dl_step = cli_dl_match.group(1)
+    steps_match = re.search(r"^(\s*)steps:\s*$", promote_gh, re.MULTILINE)
+    if steps_match is None:
+        fail("promote-npm-release.yml github-release lacks steps:")
+    steps_body = promote_gh[steps_match.end() :]
+    step_indent_match = re.search(r"^( +)-\s", steps_body, re.MULTILINE)
+    if step_indent_match is None:
+        fail("promote-npm-release.yml github-release has no YAML step entries")
+    step_indent = step_indent_match.group(1)
+    step_starts = [
+        m.start()
+        for m in re.finditer(rf"^{re.escape(step_indent)}-\s", steps_body, re.MULTILINE)
+    ]
+    promote_steps = [
+        steps_body[start : step_starts[idx + 1] if idx + 1 < len(step_starts) else len(steps_body)]
+        for idx, start in enumerate(step_starts)
+    ]
+    cli_dl_steps = [
+        step
+        for step in promote_steps
+        if re.search(r"(?:^|\n)\s*(?:-\s+)?uses:\s*actions/download-artifact@", step)
+        and re.search(r"(?:^|\n)\s+pattern:\s*cli-release-\*\s*(?:#.*)?(?:\n|$)", step)
+    ]
+    if len(cli_dl_steps) != 1:
+        fail("promote-npm-release.yml github-release must download cli-release-* artifacts in one step")
+    cli_dl_step = cli_dl_steps[0]
+    cli_dl_if_match = re.search(r"(?:^|\n)\s*(?:-\s+)?if:\s*([^\n]+)", cli_dl_step)
+    if cli_dl_if_match is None:
+        fail("promote-npm-release.yml cli-release-* download step must guard historical releases with if:")
+    cli_dl_if = cli_dl_if_match.group(1)
     for hist_tag in (
         "0.8.30",
         "0.8.31",
@@ -650,7 +671,7 @@ def main() -> None:
         "0.8.37",
         "0.8.38",
     ):
-        if f"inputs.release_version != '{hist_tag}'" not in cli_dl_step:
+        if f"inputs.release_version != '{hist_tag}'" not in cli_dl_if:
             fail(
                 "promote-npm-release.yml cli-release-* download must exclude historical "
                 f"release {hist_tag!r}"

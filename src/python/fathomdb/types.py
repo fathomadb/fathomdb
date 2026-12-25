@@ -140,7 +140,7 @@ def _encode_native_property_predicate(pred: object, _depth: int = 0) -> Any:
         if isinstance(vals, (str, bytes, bytearray, dict)):
             raise InvalidFilterError("property `in` predicate values must be a sequence of scalars")
         if isinstance(vals, (list, tuple)):
-            raw_vals = list(vals)
+            raw_vals = list(vals[:65])
         else:
             import itertools
 
@@ -157,7 +157,7 @@ def _encode_native_property_predicate(pred: object, _depth: int = 0) -> Any:
         if isinstance(children, (str, bytes, bytearray, dict)):
             raise InvalidFilterError("property predicate group 'predicates' must be a sequence")
         if isinstance(children, (list, tuple)):
-            raw_children = list(children)
+            raw_children = list(children[:9])
         else:
             import itertools
 

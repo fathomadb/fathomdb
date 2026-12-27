@@ -4,10 +4,10 @@ The `fathomdb` Python SDK is a [PyO3](https://pyo3.rs/) binding over the
 native Rust runtime. Wheels are platform-tagged (no source build
 required on supported platforms).
 
-> **Release 0.8.39 (prepared; newest published release: `0.8.38`), pre-1.0 beta.**
-> Wheels target Linux x86_64/glibc, Linux AArch64/glibc, macOS x64/arm64, and
-> Windows x64 (`0.8.39` is prepared awaiting publication authorization; newest
-> published release: `0.8.38`). Other hosts must use the from-source path below.
+> **Release 0.8.39, pre-1.0 beta.**
+> Wheels ship for Linux x86_64/glibc, Linux AArch64/glibc, macOS x64/arm64, and
+> Windows x64 (newest published release: `0.8.39`). Other hosts must use the
+> from-source path below.
 > FathomDB is pre-1.0 and the surface is **beta**.
 
 ## Requirements
@@ -38,8 +38,8 @@ required on supported platforms).
 
 ## Install the wheel
 
-Use the exact-version install below in a virtual environment for target release
-`0.8.39` once published (newest published release: `0.8.38`):
+Use the exact-version install below in a virtual environment for your
+application (`0.8.39`, newest published release):
 
 ```bash
 pip install fathomdb==0.8.39
@@ -100,15 +100,16 @@ See the [contributor setup](../contributing/index.md#verify-the-change).
 
 ## Jetson / Tegra CUDA
 
-The `0.8.39+tegra` wheel targets CUDA on classic Jetson Orin via first-party
-GitHub Pages once published (newest published release: `0.8.38`), separately
-from PyPI; verify its retained digest in the manifest before installation.
+The `0.8.39+tegra` wheel supplies CUDA on classic Jetson Orin. It is
+distributed through first-party GitHub Pages (newest published release:
+`0.8.39`), separately from PyPI; verify its retained digest in the manifest
+before installation.
 The generic `0.8.39` AArch64 wheel remains CPU-only, including on Jetson.
 CUDA 13 artifact delivery is deferred beyond `0.8.39` (`0.8.39` retains the
 CUDA 12.6 + classic Jetson Orin stack).
 
 On a confirmed classic Jetson Orin (L4T R36 / JetPack 6, CUDA 12.6), install
-the exact `0.8.39` Tegra build from the first-party index once published.
+the exact `0.8.39` Tegra build from the first-party index.
 Confirm its `0.8.39+tegra` wheel entry and SHA-256 in the
 [retained artifact manifest](https://github.com/fathomadb/fathomdb/blob/release/0.8.39/scripts/release/tegra-pages-retained.json)
 before installation:

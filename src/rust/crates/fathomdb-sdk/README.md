@@ -16,8 +16,8 @@ If you are writing a Rust application against FathomDB, depend on this crate.
 
 ## Status: pre-1.0, beta
 
-Release **0.8.39** is prepared awaiting publication authorization (newest
-published release: `0.8.38`). It retains store format **41** (Path A
+Release **0.8.39** is the current published release (`2026-12-26`, tag `v0.8.39`,
+commit `15f0e9fdd`; newest published release: `0.8.39`). It retains store format **41** (Path A
 packed-BLOB Rust SIMD vector storage with zero `sqlite-vec` in SDK builds),
 expands the governed SDK surface to **`66` operations (`110` allowlist members,
 `50` shared error classes)**, and adds low-latency observability

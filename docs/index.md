@@ -5,13 +5,13 @@ designed for application and agent workloads. This site is the public
 documentation source for users, operators, and SDK consumers.
 
 > **Release 0.8.39, pre-1.0 beta.**
-> The surface may change between micro releases. `0.8.39` is prepared on
-> `dev/0.8.39` awaiting publication authorization (newest published release:
-> `0.8.38`; targets crates.io including `fathomdb-vector-simd` and
-> `fathomdb-mcp`, PyPI `fathomdb` / `fathomdb-cli` / `fathomdb-mcp`, npm,
-> GitHub Releases with 5-target prebuilt `fathomdb` CLI and `fathomdb-mcp`
-> archives plus FathomDB Inspector `0.3.0`, and first-party GitHub Pages for
-> Jetson Tegra). Release `0.8.39` retains Schema **41** (pure-Rust SIMD Path A
+> The surface may change between micro releases. `0.8.39` is the current
+> published release (newest published release: `0.8.39`) across crates.io
+> (including `fathomdb-vector-simd` and `fathomdb-mcp`), PyPI (`fathomdb`,
+> `fathomdb-cli`, and `fathomdb-mcp`), npm, GitHub Releases (with 5-target
+> prebuilt `fathomdb` CLI and `fathomdb-mcp` archives plus FathomDB Inspector
+> `0.3.0`), and first-party GitHub Pages (`0.8.39+tegra` wheel and Node addon).
+> Release `0.8.39` retains Schema **41** (pure-Rust SIMD Path A
 > packed-BLOB vector engine), expands the governed SDK surface to `66`
 > operations (`110` allowlist members, `50` shared error classes), and adds
 > low-latency observability + `metrics_snapshot()` / `is_retryable()` /

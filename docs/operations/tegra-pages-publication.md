@@ -4,9 +4,9 @@ Tegra CUDA wheels (`fathomdb==<version>+tegra`) and matching
 `fathomdb-linux-arm64-gnu-tegra` Node tarballs publish through first-party
 GitHub Pages for classic Jetson Orin via `jetson-tegra-cuda-evidence.yml`
 (same-run build, driverless ARM, Pages, public readback, and installed-consumer
-jobs). Retained verified pairs (`0.8.26` through `0.8.38`, with newest retained
-wheel `0.8.38+tegra` and matching `0.8.38` Node tarball verified in
-[Run 51075630661](https://github.com/fathomadb/fathomdb/actions/runs/51075630661))
+jobs). Retained verified pairs (`0.8.26` through `0.8.39`, with `fathomdb==0.8.39+tegra`
+and `fathomdb-linux-arm64-gnu-tegra-0.8.39.tgz` verified in
+[Run 52112056465](https://github.com/fathomadb/fathomdb/actions/runs/52112056465))
 remain listed in `scripts/release/tegra-pages-retained.json`; each future
 release's Tegra artifacts are added to the retained manifest only after its
 final exact-SHA `release/<version>` run completes public readback and installed

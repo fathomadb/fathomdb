@@ -10,14 +10,20 @@ AC-050c) gates merges against this invariant.
 
 ## Unreleased
 
-## 0.8.39 — Unreleased (prepared)
+## 0.8.39 — 2026-12-26
 
-Prepared on `dev/0.8.39`, awaiting qualification and owner publication
-authorization (Schema **41** unchanged, Axis W `0.8.39`, Axis E
-`fathomdb-embedder-api` unchanged at `0.8.0`, `fathomdb-inspector` version
-unchanged at `0.3.0` and updated in place for `0.8.39` parity; newest published
-release: `0.8.38`). Registry publication across
-`crates.io`, PyPI, npm, GitHub Releases, and Jetson Tegra Pages remains pending.
+Published `2026-12-26` (tag `v0.8.39`, commit `15f0e9fdd`, release run
+`51884856121`, Tegra run `52112056465`; Schema **41** unchanged, Axis W
+`0.8.39`, Axis E `fathomdb-embedder-api` unchanged at `0.8.0`,
+`fathomdb-inspector` version unchanged at `0.3.0` and updated in place for
+`0.8.39` parity; newest published release: `0.8.39`) across `crates.io`, PyPI
+(`fathomdb`, `fathomdb-cli`, `fathomdb-mcp`), npm (`latest`), GitHub Releases
+(`37` assets including 5-target prebuilt `fathomdb` CLI archives + `.sha256`
+checksums, `fathomdb-inspector`, wheels, and MCP binaries), and Jetson Tegra
+Pages (`fathomdb-0.8.39+tegra-cp310-abi3-linux_aarch64.whl` SHA-256
+`fe2f49a12173c55f4e1a5ca9636f144e9ab6787349c5e55a1ba742b9d957d197`;
+`fathomdb-linux-arm64-gnu-tegra-0.8.39.tgz` SHA-256
+`8790b128c79ada0dc01c986cbfe0cc26e81fd7d51850c84900cf3af62074cade`).
 
 ### Added
 
@@ -92,10 +98,11 @@ release: `0.8.38`). Registry publication across
   (`schema_version`, `nodes`, `complete`, `truncation_reason`, `next_cursor`)
   and bumped root `GraphExpandResultV1` wire `schema_version` to `2`.
 - **Documentation & Governance Sync (Slice 80):**
-  Updated Axis W to `0.8.39` (keeping Axis E `0.8.0`, Inspector `0.3.0`,
-  Schema `41`, and pre-publish `newest published release: 0.8.38` boundaries),
-  regenerated `docs/generated/{sdk-operation-map,contributor-map}.md` (`66`
-  governed ops), and synced public references, guides, and shipped READMEs.
+  Updated Axis W to `0.8.39` (keeping Axis E `0.8.0`, Inspector `0.3.0`, and
+  Schema `41`), regenerated `docs/generated/{sdk-operation-map,contributor-map}.md`
+  (`66` governed ops), synced public references, guides, and shipped READMEs,
+  and updated `newest published release: 0.8.39` banners and retained Tegra
+  digests after authorized publication.
 
 ### Fixed
 

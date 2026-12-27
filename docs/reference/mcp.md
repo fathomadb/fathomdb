@@ -1,9 +1,8 @@
 # MCP Server Reference (`fathomdb-mcp`)
 
-> **Release 0.8.39 (prepared; newest published release: `0.8.38`), pre-1.0 beta.**
-> Target distribution across crates.io, PyPI (`fathomdb[mcp]`), and 5-target
-> GitHub Releases (`0.8.39` is prepared awaiting publication authorization;
-> newest published release: `0.8.38`). `fathomdb-mcp` opens
+> **Release 0.8.39, pre-1.0 beta.**
+> Published across crates.io, PyPI (`fathomdb[mcp]`), and 5-target GitHub
+> Releases (newest published release: `0.8.39`). `fathomdb-mcp` opens
 > stores strictly `CurrentOnly` (no automatic migration; upgrade legacy
 > pre-Schema-`41` stores offline via `fathomdb migrate`), using live
 > cross-process `Engine::open_readonly` (`<db>.rlock`) by default for read-only

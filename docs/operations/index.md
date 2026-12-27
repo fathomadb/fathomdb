@@ -1,6 +1,6 @@
 # Operations
 
-Operations docs cover FathomDB **0.8.39** (prepared on `dev/0.8.39`; newest published release: `0.8.38`).
+Operations docs cover FathomDB **0.8.39** (newest published release: `0.8.39`).
 
 ## Single-scope default and multi-agent isolation (0.8.32+, Schema 39/40/41)
 

@@ -1,8 +1,8 @@
 # Quickstart
 
 End-to-end walkthrough: install, open a fresh DB, write rows, search,
-inspect counters, close, exit cleanly. Python and TypeScript examples target
-the `0.8.39` SDKs (newest published release: `0.8.38`). The Rust application SDK
+inspect counters, close, exit cleanly. Python and TypeScript examples use
+the `0.8.39` SDKs (newest published release: `0.8.39`). The Rust application SDK
 has its own [runnable example](../install/rust.md#install-the-application-sdk).
 
 This page covers the same five operations in the same order as the

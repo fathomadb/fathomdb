@@ -1,7 +1,7 @@
 # Compatibility
 
 Supported platforms, toolchains, and version-alignment policy for FathomDB
-**0.8.39** (prepared on `dev/0.8.39`; newest published release: `0.8.38`).
+**0.8.39** (newest published release: `0.8.39`).
 
 > **Pre-1.0 = beta.** FathomDB is on a pre-1.0 line. The surface may
 > change between micro releases; consult the
@@ -24,7 +24,7 @@ plus classic Jetson Orin Tegra CUDA. CI, release, Tegra, and npm OIDC promotion
 lanes standardize on **npm 11.21.0** with Node **24.19.0** and **26.13.1**; EOL
 Node `25.x` is retired.
 
-Newest published release: `0.8.38`. The older
+Newest published release: `0.8.39`. The older
 0.8.29 package retains its Node 25-only contract; a newer development runtime
 does not extend that older package's support.
 
@@ -68,9 +68,9 @@ same gate, not exempted from it: both numbers come from
 `scripts/check-glibc-floor-doc-truth.sh` fails if either claim on this page
 drifts from it.
 
-The `0.8.39+tegra` Python wheel and matching `0.8.39` Node addon target
-first-party GitHub Pages for classic Jetson Orin once published (newest
-published release: `0.8.38`). Verify the exact retained version and digest in
+The `0.8.39+tegra` Python wheel and matching `0.8.39` Node addon are published
+through first-party GitHub Pages for classic Jetson Orin (newest published
+release: `0.8.39`). Verify the exact retained version and digest in
 `scripts/release/tegra-pages-retained.json` before installing. Generic `0.8.39`
 AArch64 packages remain CPU-only, including on Jetson. CUDA 13 artifact
 delivery is deferred beyond `0.8.39` (`0.8.39` retains the CUDA 12.6 + classic

@@ -167,3 +167,12 @@ Hard-won operational rules governing day-to-day agent execution in FathomDB.
   discovering advisories after final multi-round qualification and hosted CI.
   Late dependency bumps force either a redundant full re-qualification cycle or
   an unnecessary release deferral (`0.8.38` `seq-454`).
+
+- **Use targeted `FIX-n` re-reviews and tiered review pairing (`0.8.39` retro):**
+  When a reviewer returns `APPROVE` on Round 1 and `FIX-n` does not touch their
+  core invariants, re-invoke only the blocking reviewer(s) scoped to the fix
+  diff rather than re-running approving reviewers. Pair `1× pro` + `1× flash`
+  for docs, manifest, qualification, and CI-glue slices (`flash` catches
+  mechanical pin/schema drift while `pro` focuses on API/SQL/truthfulness), and
+  retain full `2× pro` adversarial review for engine, wire-codec, security,
+  storage, and almost-escape-hunt slices (`0.8.39` `retro-notes.md`).

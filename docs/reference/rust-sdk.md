@@ -1,6 +1,6 @@
 # Rust SDK
 
-Crate: `fathomdb-sdk` (`0.8.39` prepared; import `fathomdb_sdk`; newest published release: `0.8.38`). It has the same
+Crate: `fathomdb-sdk` (`0.8.39`; import `fathomdb_sdk`; newest published release: `0.8.39`). It has the same
 surface as the Python
 and TypeScript SDKs:
 

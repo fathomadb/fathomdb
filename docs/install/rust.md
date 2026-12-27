@@ -21,9 +21,8 @@ consumption routes:
   on crates.io; pass `--features default-embedder` for hybrid search). See the
   [MCP reference](../reference/mcp.md).
 
-> **Release 0.8.39 (prepared; newest published release: `0.8.38`), pre-1.0 beta.**
-> Release `0.8.39` is prepared awaiting publication authorization (newest
-> published release: `0.8.38` on crates.io).
+> **Release 0.8.39, pre-1.0 beta.**
+> Published on crates.io (newest published release: `0.8.39`).
 
 ## Requirements
 
@@ -41,9 +40,8 @@ consumption routes:
 
 ## Install the lower-level facade, CLI, and MCP server
 
-Use the exact-version commands on this page for target release `0.8.39` once
-published (newest published release: `0.8.38`). Source consumers can use the
-trusted release checkout.
+Use the exact-version commands on this page for `0.8.39` (newest published
+release: `0.8.39`). Source consumers can use the trusted release checkout.
 
 Lower-level library:
 

@@ -1,7 +1,7 @@
 {
   "release": "0.8.39",
   "public_docs_target_release": "0.8.39",
-  "release_kind": "Active FathomDB 0.8.39 development ladder on dev/0.8.39 (Prework 0-9 + Gate 1 seq-456 complete; publication held).",
+  "release_kind": "Published FathomDB 0.8.39 (v0.8.39 at 15f0e9fdd, release run 51884856121, Tegra run 52112056465; seq-459).",
   "board": "dev/plans/runs/STATUS-0.8.39.md",
   "plan": "dev/plans/0.8.39/plan.md",
   "master": "dev/plans/0.8.39/plan.md",
@@ -11,6 +11,19 @@
   "schema_version": 41,
   "ceremony_profile": "Full",
   "rotate_after_slices": 2,
+  "published": {
+    "tag": "v0.8.39",
+    "tag_object": "bedfad1e192d656800b559761b23798e519ce91b",
+    "tag_commit": "15f0e9fddfdfa6f36e2a64ac5530cee1f652f847",
+    "published_on": "2026-12-26",
+    "npm_dist_tag": "latest",
+    "release_run_id": 51884856121,
+    "tegra_run_id": 52112056465
+  },
+  "completion": {
+    "ref": "origin/release/0.8.39",
+    "main_integration": "COMPLETE"
+  },
   "prework": [
     {
       "slice": 0,
@@ -272,7 +285,8 @@
       "depends_on": [
         75
       ],
-      "status": "PREP_COMPLETE_PUBLISH_HELD",
+      "status": "LANDED",
+      "sha": "15f0e9fddfdfa6f36e2a64ac5530cee1f652f847",
       "design_refs": [
         "dev/plans/0.8.39/plan.md",
         "dev/plans/0.8.39/slice-80/status.md"
@@ -291,12 +305,11 @@
     64,
     68,
     72,
-    75
-  ],
-  "remaining_ladder": [
+    75,
     80
   ],
-  "next_slice": 80,
+  "remaining_ladder": [],
+  "next_slice": null,
   "decisions": {
     "ruled": [
       {
@@ -353,14 +366,15 @@
     "unruled": []
   },
   "publish_gate": {
-    "status": "HITL_AUTHORIZED",
+    "status": "PUBLISHED",
     "publication_authorized": true,
-    "scope": "Slices 10, 20, 30, 40, 50, 52, 53, 60, 64, 68, 72, 75, and Slice 80 landed on main (a0228d2ee); hosted main CI (51798100195, 28/28 green), CodeQL (51798095383, 4/4 green), docs-pages.yml auth-skip (51798100184), release/0.8.39 CI (51753178660, 28/28 green on a60319c79), security-audit.yml (51753200857, green on a60319c79), and local-dry-run.sh (5/5) all green; owner explicitly authorized full 0.8.39 release envelope (v0.8.39 tag push, multi-registry publish, Jetson Tegra Pages, Docs Pages deployment, and post-release closeout; seq-458, 2026-12-25)."
+    "scope": "Slices 10-80 complete and v0.8.39 published and verified across crates.io (T1-T7, all 10 crates), PyPI (fathomdb + fathomdb-cli + fathomdb-mcp), npm latest, GitHub Release v0.8.39 (37 assets incl. 5-target prebuilt fathomdb CLI archives + .sha256, fathomdb-inspector, wheels, and MCP binaries; release.yml run 51884856121 60/60 green), 5/5 local live consumer smokes, and Jetson Orin Tegra Pages (run 52112056465 7/7 green; seq-459)."
   },
   "release_readiness": {
-    "status": "HITL_AUTHORIZED",
+    "status": "PUBLISHED",
     "publication_authorized": true,
-    "pages_publication_authorized": true
+    "pages_publication_authorized": true,
+    "public_release_notes": "https://fathomadb.github.io/fathomdb/release-notes/0.8.39/"
   },
   "publication_authorized": true,
   "pages_publication_authorized": true,
@@ -386,19 +400,9 @@
   },
   "generated_views": [
     {
-      "id": "plan-immediate-next",
+      "id": "plan-landed-roll-up",
       "file": "dev/plans/0.8.39/plan.md",
-      "location": "Section 6 Immediate next slice control"
-    },
-    {
-      "id": "status-current-state",
-      "file": "dev/plans/runs/STATUS-0.8.39.md",
-      "location": "Current state summary"
-    },
-    {
-      "id": "status-next-action",
-      "file": "dev/plans/runs/STATUS-0.8.39.md",
-      "location": "Next action pointer"
+      "location": "Final landed source roll-up; completed ladder has no next-slice controls"
     }
   ]
 }

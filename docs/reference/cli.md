@@ -1,6 +1,6 @@
 # CLI
 
-Binary: `fathomdb` (`0.8.39` prepared; newest published release: `0.8.38`). Operator-only; the CLI does **not** ship application-surface verbs
+Binary: `fathomdb` (`0.8.39`; newest published release: `0.8.39`). Operator-only; the CLI does **not** ship application-surface verbs
 like `search`, `get`, or `list`. Use the SDK for those.
 
 Authoritative spec:
@@ -148,8 +148,8 @@ Inspection failures use `inspection_unavailable`, `inspection_lock_missing`,
 `database_schema_mismatch`, or `integrity_corrupt` without exposing raw SQLite
 diagnostics.
 
-Install the `0.8.39` CLI at the exact version once published (newest published
-release: `0.8.38`) from 5-target prebuilt GitHub Release binaries
+Install the `0.8.39` CLI at the exact version (newest published release:
+`0.8.39`) from 5-target prebuilt GitHub Release binaries
 (`fathomdb-0.8.39-<target>.{tar.gz,zip}` + `.sha256`, built with
 `--features default-embedder`), from crates.io, or via PyPI, and confirm its
 identity:

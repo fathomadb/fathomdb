@@ -3,10 +3,9 @@
 Module: `fathomdb`. Authoritative spec:
 [`dev/interfaces/python.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.39/dev/interfaces/python.md).
 
-> **Release 0.8.39 (prepared; newest published release: `0.8.38`), pre-1.0 beta.**
-> Release `0.8.39` is prepared awaiting publication authorization (newest
-> published release: `0.8.38` on PyPI). Ships PEP 561 `py.typed` inline typing
-> markers (`0.8.39`).
+> **Release 0.8.39, pre-1.0 beta.**
+> Published on PyPI (newest published release: `0.8.39`). Ships PEP 561
+> `py.typed` inline typing markers (`0.8.39`).
 
 ## Representative top-level imports
 

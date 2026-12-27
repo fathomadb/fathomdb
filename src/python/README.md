@@ -9,8 +9,8 @@ fetch verified weights on a cold cache, as described below.
 
 ## Status: pre-1.0, beta
 
-Release **0.8.39** is prepared awaiting publication authorization (newest
-published release: `0.8.38`). The public surface can change between minor
+Release **0.8.39** is the current published release (`2026-12-26`, tag `v0.8.39`;
+newest published release: `0.8.39`). The public surface can change between minor
 releases, and scale/stability guarantees are staged for 0.9.x and later.
 
 ## Install

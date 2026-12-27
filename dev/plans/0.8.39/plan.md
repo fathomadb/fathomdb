@@ -80,9 +80,9 @@ Executed [`dev/design/cuda-version-support-review.md`](../../design/cuda-version
 - **What changed since `0.8.37`:** PyPI `torch` latest (`2.16.0`) declares Linux runtime dependencies on `cuda-toolkit==13.2.2` and `nvidia-cublas==13.4.3.11`, reinforcing the urgency of January 2027's `Option A/B/C` packaging study (`dev/design/cuda-13-jetson-and-host-transition.md`). `llama.cpp` `b13642` snapshot remains ~`55%` cu12 / `45%` cu13. Both pinned release hosts (`windchill3` R580 `580.196.07` + `Quadro K620` + `CUDA 12.6.68`; Jetson Orin `10.83.10.13` JetPack 6 `L4T R36.5.2` + `CUDA 12.6`) are verified unchanged.
 - **Importance table & actions (`ADR-0.8.28` unchanged):** Retain **CUDA `12.6`** as the sole `tier 1, shipping floor` (`x86_64` `sm_75`, Jetson Orin `sm_87`) and preserve owner deferral `seq-445` `3c` moving CUDA `13.0` dual-artifact evaluation (`E1`–`E5`) to **January 2027** post-`windchill3` display-card upgrade. No `ADR-0.8.28` amendment is proposed for `0.8.39`.
 
-## 6. Immediate Next Slice
+## 6. Publication Closure
 
-<!-- BEGIN GENERATED release-state:0.8.39:plan-immediate-next -->
-**IMMEDIATE NEXT: Slice 80** (`QUALIFICATION-DOCS-AND-PREPUBLISH`) — Public docs sync, version-pin audit, full clean-tree qualification (local, AGENT_LONG, low-core, Windows VM, RTX 3090, Jetson, hosted 5-platform ci.yml, CodeQL, security-audit), Trusted Publisher preflight, and pre-publish hold awaiting owner authorization
+**PUBLISHED COMPLETE (`v0.8.39`, `2026-12-26`, tag commit `15f0e9fdd`, tag object `bedfad1e1`).** All slices (`10`–`80`) are landed on `main` and published across `crates.io` (`T1`–`T7`, all 10 crates), PyPI (`fathomdb`, `fathomdb-cli`, `fathomdb-mcp`), npm (`latest = 0.8.39` + 5 platform packages), GitHub Releases (`37` assets including 5-target prebuilt `fathomdb` CLI archives + `.sha256` checksums, `fathomdb-inspector`, wheels, and MCP binaries; `release.yml` run `51884856121`, `60/60` green), and Jetson Orin Tegra Pages (`52112056465`, `7/7` green; `seq-459`). **Remaining ladder:** none.
 
-**Remaining ladder:** 80.<!-- END GENERATED release-state:0.8.39:plan-immediate-next -->
+<!-- BEGIN GENERATED release-state:0.8.39:plan-landed-roll-up -->
+**LANDED on `origin/main`, in full:** Slices 10 (`5993806ba`) · 20 (`69c378556`) · 30 (`dfa54ea1c`) · 40 (`a50e955a4`) · 50 (`8cdfd90b7`) · 52 (`5ee58f9ed`) · 53 (`0f3d678e1`) · 60 (`ce1818601`) · 64 (`6f027200e`) · 68 (`2c13fd9e1`) · 72 (`3246ca3b9`) · 75 (`c8a3ebffc`) · 80 (`15f0e9fddfdfa6f36e2a64ac5530cee1f652f847`). SCHEMA is 41; remaining ladder = none.<!-- END GENERATED release-state:0.8.39:plan-landed-roll-up -->

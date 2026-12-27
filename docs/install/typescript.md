@@ -4,10 +4,9 @@ The `fathomdb` npm package is a [napi-rs](https://napi.rs/) binding
 over the native Rust runtime. The package selects a
 platform-tagged `.node` binary at load time.
 
-> **Release 0.8.39 (prepared; newest published release: `0.8.38`), pre-1.0 beta.**
-> The native release targets Linux x86_64/glibc, Linux AArch64/glibc, macOS
-> x64/arm64, and Windows x64 (`0.8.39` is prepared awaiting publication
-> authorization; newest published release: `0.8.38`); other hosts must build
+> **Release 0.8.39, pre-1.0 beta.**
+> The native release ships Linux x86_64/glibc, Linux AArch64/glibc, macOS
+> x64/arm64, and Windows x64 native packages (newest published release: `0.8.39`); other hosts must build
 > from source. FathomDB is pre-1.0 and the surface is **beta**.
 >
 > See [SDK parity](../positions/sdk-parity.md) for language conventions.
@@ -43,8 +42,7 @@ platform-tagged `.node` binary at load time.
 
 ## Install the package
 
-Use the exact pin below for target release `0.8.39` once published (newest
-published release: `0.8.38`):
+Use the exact pin below for `0.8.39` (newest published release: `0.8.39`):
 
 ```bash
 npm install --save-exact fathomdb@0.8.39
@@ -52,12 +50,12 @@ npm install --save-exact fathomdb@0.8.39
 
 On Linux AArch64 this installs the CPU-only `fathomdb-linux-arm64-gnu` package,
 including on a Jetson. For CUDA on classic Jetson Orin, install the
-version-matched `0.8.39` Tegra addon from Pages once published as shown below.
+version-matched `0.8.39` Tegra addon from Pages as shown below.
 
 ## Classic Jetson Orin with CUDA
 
 The following procedure installs the **0.8.39 main package
-and 0.8.39 Tegra addon together** once published. The retained manifest lists
+and 0.8.39 Tegra addon together**. The retained manifest lists
 each verified exact version; an absent entry means that route is not yet
 available. On a confirmed classic Jetson Orin, mismatched versions are refused
 before native loading. With no Tegra addon installed, the loader uses the

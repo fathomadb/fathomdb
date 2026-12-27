@@ -16,8 +16,8 @@ releases.
 
 ## Install
 
-Install target release `0.8.39` once published (newest published release:
-`0.8.38`; Schema `41`, Path A packed-BLOB vectors) from 5-target prebuilt
+Install `0.8.39` (newest published release: `0.8.39`, published `2026-12-26`,
+commit `15f0e9fdd`; Schema `41`, Path A packed-BLOB vectors) from 5-target prebuilt
 GitHub Release binaries (`fathomdb-0.8.39-<target>.{tar.gz,zip}` + `.sha256`,
 built with `--features default-embedder`), from crates.io, or via PyPI:
 

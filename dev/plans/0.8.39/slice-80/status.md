@@ -1,11 +1,12 @@
 ---
 title: "FathomDB 0.8.39 — Slice 80 Status (QUALIFICATION-DOCS-AND-PREPUBLISH)"
-status: PREP_COMPLETE_PUBLISH_HELD
+status: PUBLISHED_COMPLETE
 slice: 80
 release: 0.8.39
 branch: dev/0.8.39
 qualified_candidate_sha: a60319c795e1987fa8bf50b0d9e92d35e3d0690a
-date: 2026-12-25
+tag_commit: 15f0e9fddfdfa6f36e2a64ac5530cee1f652f847
+date: 2026-12-26
 ---
 
 # Slice 80 Status — `QUALIFICATION-DOCS-AND-PREPUBLISH`
@@ -19,6 +20,8 @@ date: 2026-12-25
   2. `3b491353a` & `989bf6702` — `FIX-1` & `FIX-2` after tiered adversarial review (`1× pro` + `1× flash`, double `APPROVE`, `0 P1`, `0 P2`, `0 Nit`).
   3. `fdc57b883` — `docs(0.8.39): reconcile STATUS-0.8.39.md hand-written ladder rows with release-state-0.8.39.json`.
   4. `50ebc2f1f` & `96751c878` — `fix(slice-80): fix Both-direction keyset SQL plan and align pre-0.8.39 CI/test harnesses` + `FIX-1` (`CROSS JOIN ... INDEXED BY` SQLite `3.54.1` exact index seeks across all 24 pre/post-`ANALYZE` × depth × direction × cursor combinations, cutting `graph_neighbors_direct_2600` from `>360s` timeout to `3.61s` on 2 cores, plus strict `m_wire` catalog/schema validation; tiered `1× pro` + `1× flash` review **double `APPROVE`**, `0 P1`, `0 P2`).
+- **State:** `PUBLISHED_COMPLETE` (`v0.8.39`, `2026-12-26`, tag commit `15f0e9fddfdfa6f36e2a64ac5530cee1f652f847`, tag object `bedfad1e192d656800b559761b23798e519ce91b`; `release.yml` run `51884856121` `60/60` green on first attempt, Jetson Orin Tegra Pages run `52112056465` `7/7` green on first attempt, `5/5` local live multi-registry consumer smokes PASS; ledger `seq-458`, `seq-459`).
+- **Publication Receipts:** Authorized (`seq-458`) and live-verified across `crates.io` (`T1`–`T7`, all 10 crates), PyPI (`fathomdb`, `fathomdb-cli`, `fathomdb-mcp`), npm (`latest = 0.8.39` + 5 platform packages), GitHub Release `v0.8.39` (published `2026-12-26T03:15:55Z`, `37` assets including 5-target prebuilt `fathomdb` CLI archives + `.sha256` checksums, `fathomdb-inspector`, wheels, and MCP binaries), RTX 3090 CUDA build (`build-cuda-linux-x64-gnu`), `10/10` built-in post-publish smokes, `5/5` local live consumer smokes (`smoke-pypi-wheel.sh`, `smoke-pypi-mcp.sh`, `smoke-npm-package.sh`, `smoke-crates-sdk.sh`, `smoke-gh-release-cli.sh`), and Jetson Tegra Pages (`fathomdb-0.8.39+tegra-cp310-abi3-linux_aarch64.whl` SHA-256 `fe2f49a12173c55f4e1a5ca9636f144e9ab6787349c5e55a1ba742b9d957d197`, `fathomdb-linux-arm64-gnu-tegra-0.8.39.tgz` SHA-256 `8790b128c79ada0dc01c986cbfe0cc26e81fd7d51850c84900cf3af62074cade`, `25` retained+added artifacts verified live HTTP 200 and smoked on Jetson Orin).
 - **Pre-Publish Hold & Guardrails Verified:**
   - `SCHEMA_VERSION = 41` unchanged; Axis W `0.8.39`; Axis E `fathomdb-embedder-api` unchanged at `0.8.0`; `fathomdb-inspector` version unchanged at `0.3.0` (updated in place for `0.8.39` parity).
   - `scripts/governed-surface-pin.json` intact (`66` live canonical ops / `110` allowlist / `5` core / `5` recovery_denylist / `2` runtime_controls / `50` shared error classes / `78` facade types / `23` CLI doctor verbs / `7`/`9` MCP tools).
@@ -74,4 +77,4 @@ date: 2026-12-25
 - **Local Windows 11 VM (`gh-runner-wonl-win11`):** Verified `shut off` via `virsh list --all` (not booted locally; full Windows x64 runtime validation and `windows-wal-attribution` **PASSED** on hosted `windows-latest` in Run `51753178660`).
 - **Direct Jetson Orin SSH (`10.83.10.13`):** `ubuntu@10.83.10.13` returned `Permission denied` (runner `jetson-fathomdb` verified `online` / `busy: false` via GitHub API; Spike `3b` passed `4/4` on live Jetson Orin for Node `24`/`26` generic + Tegra CUDA; live `0.8.39` Tegra workflow `jetson-tegra-cuda-evidence.yml` remains held until post-tag publication authorization).
 - **Local `src/inspector/tools/local-ci.sh` installed-browser stage:** `UNAVAILABLE` inside sandbox (`Xvfb` `/tmp/.X11-unix` bind + unset `INSPECTOR_FIXTURE_DIR`); hosted `inspector-browser-smoke` **PASSED** in Run `51753178660` and local `parity-0839.mjs` + all `243` Rust tests **PASSED**.
-- **Pre-publish hold:** `v0.8.39` tag, `main` integration, `release.yml`, `jetson-tegra-cuda-evidence.yml`, and `docs-pages.yml` remain **HELD** awaiting explicit owner single-envelope `$release-publish-gate` authorization.
+- **Publication closeout:** `v0.8.39` tag, `main` integration, `release.yml` (`51884856121`, `60/60` green), and `jetson-tegra-cuda-evidence.yml` (`52112056465`, `7/7` green) are **PUBLISHED_COMPLETE** (`seq-458`, `seq-459`); post-publish truth sync recorded on `postpub/0.8.39`.

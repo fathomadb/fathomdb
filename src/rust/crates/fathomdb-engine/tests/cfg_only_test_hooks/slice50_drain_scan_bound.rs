@@ -340,7 +340,7 @@ fn slice50_scan_plans_bound_each_arm() {
                 assert_eq!(*parent, 0, "arm-local sort: {:?}", page.plan);
             }
         }
-        for index in ["canonical_nodes_write_cursor_idx", "canonical_edges_write_cursor_idx"] {
+        for index in ["canonical_nodes_write_cursor_idx", "canonical_edges_write_cursor_body_idx"] {
             assert!(
                 plan.iter()
                     .any(|(_, _, detail)| detail.contains(index)

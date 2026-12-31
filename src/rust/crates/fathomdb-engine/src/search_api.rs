@@ -2515,6 +2515,28 @@ impl Engine {
             .map_err(|_| EngineError::Storage)
     }
 
+    #[cfg(any(test, feature = "test-hooks"))]
+    #[doc(hidden)]
+    pub fn explain_graph_arm_phase2_options_for_test(
+        &self,
+        edge_kinds: &[String],
+        include_superseded: bool,
+        has_edge_predicates: bool,
+    ) -> Result<Vec<String>, EngineError> {
+        let _operation = self.ensure_open()?;
+        let scope = self.scope_predicate();
+        let connection = self.connection.lock().map_err(|_| EngineError::Storage)?;
+        let connection = connection.as_ref().ok_or(EngineError::Closing)?;
+        crate::search::explain_graph_arm_phase2_query_with_options_for_test(
+            connection,
+            edge_kinds,
+            include_superseded,
+            has_edge_predicates,
+            &scope,
+        )
+        .map_err(|_| EngineError::Storage)
+    }
+
     /// Test seam that raises vector-candidate fanout for recall tests.
     ///
     /// This does not alter the caller-requested final result limit or the

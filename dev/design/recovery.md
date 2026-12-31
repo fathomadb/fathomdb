@@ -255,6 +255,7 @@ actions:
 | `E_CROSS_SCOPE_EDGE_ENDPOINT` | Active edge endpoint resolves only in a distinct scope; quarantine and inspect the scope isolation anomaly before further reads or writes. |
 | `E_CORRUPT_VECTOR_SPANS` | `_fathomdb_vector_spans` tuple is partial or mismatched; run `fathomdb recover --accept-data-loss --rebuild-vectors <db_path>` and drain embeddings. |
 | `E_CORRUPT_VECTOR_PROJECTION` | Path A derived vector tables (`_fathomdb_vector_*`) disagree in row-count bijection or chunk integrity; run `fathomdb recover --accept-data-loss --rebuild-vectors <db_path>` and drain embeddings. |
+| `E_CORRUPT_PROVENANCE_INTEGRITY` | Registered provenance tables (`_fathomdb_source_dependencies`, `_fathomdb_source_links`, `_fathomdb_artifact_revisions`) reference missing or mismatched canonical/provenance rows; inspect with `doctor data-plane-integrity --checks dependency_chain` and preserve the database before recovery. |
 
 ### Erasure incomplete
 
@@ -376,6 +377,19 @@ open through operator recovery admission (`open_for_recovery`), which bypasses
 boot-time vector-span validation and derived-projection mutations without
 starting autonomous maintenance workers so the operator can diagnose (`rc=65`)
 and truncate/rebuild derived vector tables (`rc=64`).
+
+### E corrupt provenance integrity
+
+`E_CORRUPT_PROVENANCE_INTEGRITY` is emitted by `doctor check-integrity --full`
+(`Engine::check_integrity(CheckIntegrityOpts { full: true })`, semantic section)
+when streaming verification over `_fathomdb_source_dependencies`,
+`_fathomdb_source_links`, or `_fathomdb_artifact_revisions` detects a missing
+canonical node/edge owner, missing artifact/source revision link target, or
+role/version mismatch. Hot-path `status()` also fails closed with
+`ProjectionGenerationCorrupt` when provenance integrity fails. Doctor performs
+read-only verification only and exits `65`; preserve the database and inspect
+the exact findings with `doctor data-plane-integrity --checks dependency_chain`
+before running recovery.
 
 Historical 0.6.0 verb subsets, deferred purge/restore discussion, and progress-
 stream output are retained in Git history but are not current authority.

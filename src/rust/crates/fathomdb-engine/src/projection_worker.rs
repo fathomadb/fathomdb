@@ -375,7 +375,7 @@ pub(crate) fn projection_worker_loop(
     if projection_runtime_injected_setup_failure(&startup, startup_role, startup_fault) {
         return;
     }
-    let mut connection = match open_runtime_connection(
+    let connection = match open_runtime_connection(
         &shared.path,
         shared.sync_mode,
         shared.wal_replication_mode,
@@ -390,6 +390,19 @@ pub(crate) fn projection_worker_loop(
             return;
         }
     };
+    struct WorkerConnCleanup(Arc<Mutex<Option<Connection>>>);
+    impl Drop for WorkerConnCleanup {
+        fn drop(&mut self) {
+            if let Ok(mut guard) = self.0.lock() {
+                *guard = None;
+            }
+        }
+    }
+    let worker_conn = Arc::new(Mutex::new(Some(connection)));
+    let _worker_conn_cleanup = WorkerConnCleanup(Arc::clone(&worker_conn));
+    if let Some(cache) = &shared.status_cache {
+        cache.register_worker_connection(worker_idx, Arc::clone(&worker_conn));
+    }
     #[cfg(any(test, feature = "test-hooks"))]
     let _connection_registration =
         shared.managed_connections.register(WalAttributionRole::ProjectionWorker, worker_idx);
@@ -408,23 +421,32 @@ pub(crate) fn projection_worker_loop(
     loop {
         // A failed trigger-state restoration poisons this connection. Never
         // reuse it for another projection commit with schema triggers disabled.
-        if !connection.db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER).unwrap_or(false) {
-            return;
+        {
+            let guard = match worker_conn.lock() {
+                Ok(guard) => guard,
+                Err(_) => return,
+            };
+            let Some(connection) = guard.as_ref() else {
+                return;
+            };
+            if !connection.db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER).unwrap_or(false) {
+                return;
+            }
+            #[cfg(any(test, feature = "test-hooks"))]
+            report_runtime_connection_inventory_for_test(
+                &shared,
+                connection,
+                WalAttributionRole::ProjectionWorker,
+                worker_idx,
+            );
+            #[cfg(any(test, feature = "test-hooks"))]
+            report_runtime_native_state_inventory_for_test(
+                &shared,
+                connection,
+                WalAttributionRole::ProjectionWorker,
+                worker_idx,
+            );
         }
-        #[cfg(any(test, feature = "test-hooks"))]
-        report_runtime_connection_inventory_for_test(
-            &shared,
-            &connection,
-            WalAttributionRole::ProjectionWorker,
-            worker_idx,
-        );
-        #[cfg(any(test, feature = "test-hooks"))]
-        report_runtime_native_state_inventory_for_test(
-            &shared,
-            &connection,
-            WalAttributionRole::ProjectionWorker,
-            worker_idx,
-        );
         if let Some(startup) = startup.take() {
             if startup.send(ProjectionRuntimeStartupMessage::ServiceReady(startup_role)).is_err() {
                 return;
@@ -468,19 +490,22 @@ pub(crate) fn projection_worker_loop(
                     break jobs;
                 }
                 #[cfg(any(test, feature = "test-hooks"))]
-                report_runtime_connection_inventory_for_test(
-                    &shared,
-                    &connection,
-                    WalAttributionRole::ProjectionWorker,
-                    worker_idx,
-                );
-                #[cfg(any(test, feature = "test-hooks"))]
-                report_runtime_native_state_inventory_for_test(
-                    &shared,
-                    &connection,
-                    WalAttributionRole::ProjectionWorker,
-                    worker_idx,
-                );
+                if let Ok(guard) = worker_conn.lock() {
+                    if let Some(connection) = guard.as_ref() {
+                        report_runtime_connection_inventory_for_test(
+                            &shared,
+                            connection,
+                            WalAttributionRole::ProjectionWorker,
+                            worker_idx,
+                        );
+                        report_runtime_native_state_inventory_for_test(
+                            &shared,
+                            connection,
+                            WalAttributionRole::ProjectionWorker,
+                            worker_idx,
+                        );
+                    }
+                }
                 queue = match shared.queue_cvar.wait(queue) {
                     Ok(queue) => queue,
                     Err(_) => return,
@@ -524,34 +549,47 @@ pub(crate) fn projection_worker_loop(
         // `ProjectionPanic` if a subsequent micro-batch panics.
         let mut uncommitted_indices: Vec<usize> = (0..jobs.len()).collect();
         let commit_result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            run_projection_jobs(
-                &shared,
-                &mut connection,
-                &jobs,
-                worker_idx,
-                &mut uncommitted_indices,
-            )
+            run_projection_jobs(&shared, &worker_conn, &jobs, worker_idx, &mut uncommitted_indices)
         })) {
             Ok(result) => result,
-            Err(_)
-                if connection
-                    .db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER)
-                    .unwrap_or(false) =>
-            {
-                if uncommitted_indices.is_empty() {
-                    Ok(())
+            Err(_) => {
+                let triggers_enabled = worker_conn
+                    .lock()
+                    .ok()
+                    .and_then(|g| {
+                        g.as_ref().map(|c| {
+                            c.db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER).unwrap_or(false)
+                        })
+                    })
+                    .unwrap_or(false);
+                if triggers_enabled {
+                    if uncommitted_indices.is_empty() {
+                        Ok(())
+                    } else {
+                        let remaining: Vec<ProjectionJob> =
+                            uncommitted_indices.iter().map(|&idx| jobs[idx].clone()).collect();
+                        if let Ok(mut guard) = worker_conn.lock() {
+                            if let Some(conn) = guard.as_mut() {
+                                commit_projection_panic_failures_with_committer(
+                                    &shared,
+                                    conn,
+                                    &remaining,
+                                    worker_idx,
+                                    Some(crate::projection_generation::TrustedCommitter::ProjectionWorker(
+                                        worker_idx,
+                                    )),
+                                )
+                            } else {
+                                Err(rusqlite::Error::InvalidQuery)
+                            }
+                        } else {
+                            Err(rusqlite::Error::InvalidQuery)
+                        }
+                    }
                 } else {
-                    let remaining: Vec<ProjectionJob> =
-                        uncommitted_indices.iter().map(|&idx| jobs[idx].clone()).collect();
-                    commit_projection_panic_failures(
-                        &shared,
-                        &mut connection,
-                        &remaining,
-                        worker_idx,
-                    )
+                    Err(rusqlite::Error::InvalidQuery)
                 }
             }
-            Err(_) => Err(rusqlite::Error::InvalidQuery),
         };
         #[cfg(all(feature = "slice30-observer", feature = "test-hooks"))]
         {
@@ -670,9 +708,26 @@ pub(crate) fn pack_exact_len_microbatches(
     groups
 }
 
+fn commit_worker_outcomes(
+    worker_conn: &Arc<Mutex<Option<Connection>>>,
+    outcomes: &[ProjectionOutcome],
+    shared: &ProjectionRuntimeShared,
+    worker_idx: usize,
+) -> rusqlite::Result<()> {
+    let mut guard = worker_conn.lock().map_err(|_| rusqlite::Error::InvalidQuery)?;
+    let connection = guard.as_mut().ok_or(rusqlite::Error::InvalidQuery)?;
+    commit_projection_outcomes(
+        connection,
+        outcomes,
+        shared,
+        worker_idx,
+        Some(crate::projection_generation::TrustedCommitter::ProjectionWorker(worker_idx)),
+    )
+}
+
 fn flush_pending_commit(
     shared: &ProjectionRuntimeShared,
-    connection: &mut Connection,
+    worker_conn: &Arc<Mutex<Option<Connection>>>,
     worker_idx: usize,
     pending_commit: &mut Vec<(usize, ProjectionOutcome)>,
     uncommitted_indices: &mut Vec<usize>,
@@ -686,14 +741,14 @@ fn flush_pending_commit(
     let committed_set: BTreeSet<usize> = pending_commit.iter().map(|(idx, _)| *idx).collect();
     let outcomes: Vec<ProjectionOutcome> =
         pending_commit.drain(..).map(|(_, outcome)| outcome).collect();
-    commit_projection_outcomes(connection, &outcomes, shared, worker_idx)?;
+    commit_worker_outcomes(worker_conn, &outcomes, shared, worker_idx)?;
     uncommitted_indices.retain(|idx| !committed_set.contains(idx));
     Ok(())
 }
 
 fn run_projection_jobs_paced(
     shared: &ProjectionRuntimeShared,
-    connection: &mut Connection,
+    worker_conn: &Arc<Mutex<Option<Connection>>>,
     jobs: &[ProjectionJob],
     worker_idx: usize,
     uncommitted_indices: &mut Vec<usize>,
@@ -708,7 +763,7 @@ fn run_projection_jobs_paced(
         // Defensive fallback on tokenizer error or mismatched length: per-row `embed()`.
         let outcomes: Vec<ProjectionOutcome> =
             jobs.iter().map(|job| run_projection_job(shared, job)).collect();
-        commit_projection_outcomes(connection, &outcomes, shared, worker_idx)?;
+        commit_worker_outcomes(worker_conn, &outcomes, shared, worker_idx)?;
         uncommitted_indices.clear();
         return Ok(());
     };
@@ -832,7 +887,7 @@ fn run_projection_jobs_paced(
         {
             flush_pending_commit(
                 shared,
-                connection,
+                worker_conn,
                 worker_idx,
                 &mut pending_commit,
                 uncommitted_indices,
@@ -841,12 +896,12 @@ fn run_projection_jobs_paced(
         }
     }
 
-    flush_pending_commit(shared, connection, worker_idx, &mut pending_commit, uncommitted_indices)
+    flush_pending_commit(shared, worker_conn, worker_idx, &mut pending_commit, uncommitted_indices)
 }
 
 fn run_projection_jobs(
     shared: &ProjectionRuntimeShared,
-    connection: &mut Connection,
+    worker_conn: &Arc<Mutex<Option<Connection>>>,
     jobs: &[ProjectionJob],
     worker_idx: usize,
     uncommitted_indices: &mut Vec<usize>,
@@ -854,14 +909,14 @@ fn run_projection_jobs(
     if shared.has_embedder && shared.cpu_pacing.enabled && shared.has_token_lengths_fn() {
         return run_projection_jobs_paced(
             shared,
-            connection,
+            worker_conn,
             jobs,
             worker_idx,
             uncommitted_indices,
         );
     }
     let outcomes = embed_projection_batch(shared, jobs);
-    commit_projection_outcomes(connection, &outcomes, shared, worker_idx)?;
+    commit_worker_outcomes(worker_conn, &outcomes, shared, worker_idx)?;
     uncommitted_indices.clear();
     Ok(())
 }
@@ -958,11 +1013,22 @@ fn embed_projection_batch(
 /// EU-5f — record every job in a panicked batch as a terminal projection
 /// failure so the scheduler does not re-enqueue and re-panic on the same
 /// cursors. Best-effort; runs after the worker caught a panic.
+#[cfg(test)]
 fn commit_projection_panic_failures(
     shared: &ProjectionRuntimeShared,
     connection: &mut Connection,
     jobs: &[ProjectionJob],
     worker_idx: usize,
+) -> rusqlite::Result<()> {
+    commit_projection_panic_failures_with_committer(shared, connection, jobs, worker_idx, None)
+}
+
+fn commit_projection_panic_failures_with_committer(
+    shared: &ProjectionRuntimeShared,
+    connection: &mut Connection,
+    jobs: &[ProjectionJob],
+    worker_idx: usize,
+    committer: Option<crate::projection_generation::TrustedCommitter>,
 ) -> rusqlite::Result<()> {
     let outcomes: Vec<ProjectionOutcome> = jobs
         .iter()
@@ -972,7 +1038,7 @@ fn commit_projection_panic_failures(
             generation_id: job.generation_id.clone(),
         })
         .collect();
-    commit_projection_outcomes(connection, &outcomes, shared, worker_idx)
+    commit_projection_outcomes(connection, &outcomes, shared, worker_idx, committer)
 }
 
 /// Route a background projection-commit failure through the engine's existing
@@ -1204,12 +1270,12 @@ fn run_projection_job(shared: &ProjectionRuntimeShared, job: &ProjectionJob) -> 
 /// row-eligibility predicates above are not, and are shared.
 fn pending_edge_projection_from_where(now_idx: usize) -> String {
     format!(
-        "FROM canonical_edges ce
-         JOIN _fathomdb_vector_kinds
-           ON _fathomdb_vector_kinds.kind = 'edge_fact'
+        "FROM _fathomdb_vector_kinds
+         CROSS JOIN canonical_edges ce INDEXED BY canonical_edges_write_cursor_body_idx
          LEFT JOIN _fathomdb_projection_terminal pt
            ON pt.write_cursor = ce.write_cursor
-         WHERE ce.body IS NOT NULL
+         WHERE _fathomdb_vector_kinds.kind = 'edge_fact'
+           AND ce.body IS NOT NULL
            {}
            AND pt.write_cursor IS NULL",
         edge_validity_sql("ce", now_idx)
@@ -1274,6 +1340,52 @@ pub(crate) fn scheduler_scan_sql() -> String {
         // `?1` is the page cursor and the edge validity instant binds at `?2`.
         edge_arm = pending_edge_projection_from_where(2),
     )
+}
+
+#[cfg(feature = "test-hooks")]
+impl Engine {
+    /// Slice 30 (`W30-4`) test seam — return `EXPLAIN QUERY PLAN` lines for both
+    /// `candidate_page_sql()` (backing `pending_projection_members_in_range`,
+    /// `first_pending_projection_member_in_range`, `lowest_pending_projection_member_at_or_below`,
+    /// and `connection_has_pending_projection_work`) and `scheduler_scan_sql()`.
+    #[doc(hidden)]
+    pub fn explain_pending_edge_projection_for_test(
+        &self,
+    ) -> Result<(Vec<String>, Vec<String>), EngineError> {
+        let _operation = self.ensure_open()?;
+        let connection = self.connection.lock().map_err(|_| EngineError::Storage)?;
+        let connection = connection.as_ref().ok_or(EngineError::Closing)?;
+        let explain =
+            |sql: &str, params: &[rusqlite::types::Value]| -> Result<Vec<String>, EngineError> {
+                let mut stmt = connection
+                    .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                    .map_err(|_| EngineError::Storage)?;
+                let rows = stmt
+                    .query_map(rusqlite::params_from_iter(params.iter()), |row| {
+                        Ok(format!(
+                            "{}|{}|{}",
+                            row.get::<_, i64>(0)?,
+                            row.get::<_, i64>(1)?,
+                            row.get::<_, String>(3)?
+                        ))
+                    })
+                    .map_err(|_| EngineError::Storage)?;
+                rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|_| EngineError::Storage)
+            };
+        let cand_plan = explain(
+            &candidate_page_sql(),
+            &[
+                rusqlite::types::Value::Integer(0),
+                rusqlite::types::Value::Null,
+                rusqlite::types::Value::Integer(1_750_000_000),
+            ],
+        )?;
+        let sched_plan = explain(
+            &scheduler_scan_sql(),
+            &[rusqlite::types::Value::Integer(0), rusqlite::types::Value::Integer(1_750_000_000)],
+        )?;
+        Ok((cand_plan, sched_plan))
+    }
 }
 
 fn pending_projection_candidate_page(
@@ -1915,6 +2027,7 @@ mod s53_pacing_tests {
             counters: Arc::clone(&base.counters),
             wal_attribution: Arc::clone(&base.wal_attribution),
             managed_connections: Arc::clone(&base.managed_connections),
+            status_cache: None,
             runtime_inventory_request: Mutex::new(None),
             runtime_native_state_request: Mutex::new(None),
             state: Mutex::new(ProjectionRuntimeState::default()),
@@ -1969,16 +2082,18 @@ mod s53_pacing_tests {
                 Arc::new(|_| Ok(vec![10])) // mismatched len != 3
             };
             let shared = make_shared_for_paced_test(&engine, emb.clone(), pacing, Some(tok_fn));
-            let mut conn = open_runtime_connection(
-                &shared.path,
-                shared.sync_mode,
-                shared.wal_replication_mode,
-                ManagedConnectionCategory::ProjectionWorker,
-                &shared.managed_connections,
-            )
-            .unwrap();
+            let conn = Arc::new(Mutex::new(Some(
+                open_runtime_connection(
+                    &shared.path,
+                    shared.sync_mode,
+                    shared.wal_replication_mode,
+                    ManagedConnectionCategory::ProjectionWorker,
+                    &shared.managed_connections,
+                )
+                .unwrap(),
+            )));
             let mut uncommitted: Vec<usize> = (0..jobs.len()).collect();
-            run_projection_jobs(&shared, &mut conn, &jobs, 0, &mut uncommitted).unwrap();
+            run_projection_jobs(&shared, &conn, &jobs, 0, &mut uncommitted).unwrap();
             assert!(uncommitted.is_empty());
             assert_eq!(
                 emb.batch_calls.load(Ordering::SeqCst),
@@ -2027,17 +2142,19 @@ mod s53_pacing_tests {
         let fg_reply = shared.embed_dispatch.submit_text("HOLD_FG".to_string()).unwrap();
         fg_entered.recv_timeout(Duration::from_secs(2)).expect("fg active");
 
-        let mut conn = open_runtime_connection(
-            &shared.path,
-            shared.sync_mode,
-            shared.wal_replication_mode,
-            ManagedConnectionCategory::ProjectionWorker,
-            &shared.managed_connections,
-        )
-        .unwrap();
+        let conn_arc = Arc::new(Mutex::new(Some(
+            open_runtime_connection(
+                &shared.path,
+                shared.sync_mode,
+                shared.wal_replication_mode,
+                ManagedConnectionCategory::ProjectionWorker,
+                &shared.managed_connections,
+            )
+            .unwrap(),
+        )));
         let mut uncommitted: Vec<usize> = (0..jobs.len()).collect();
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            run_projection_jobs(&shared, &mut conn, &jobs, 0, &mut uncommitted)
+            run_projection_jobs(&shared, &conn_arc, &jobs, 0, &mut uncommitted)
         }));
         assert!(res.is_err(), "group 2 panic must unwind out of run_projection_jobs");
         // Group 1 (indices 0..8) was already committed early and pruned from uncommitted_indices!
@@ -2045,7 +2162,9 @@ mod s53_pacing_tests {
 
         let remaining_jobs: Vec<ProjectionJob> =
             uncommitted.iter().map(|&i| jobs[i].clone()).collect();
-        commit_projection_panic_failures(&shared, &mut conn, &remaining_jobs, 0).unwrap();
+        let mut guard = conn_arc.lock().unwrap();
+        let conn = guard.as_mut().unwrap();
+        commit_projection_panic_failures(&shared, conn, &remaining_jobs, 0).unwrap();
 
         let ok_count: i64 = conn
             .query_row(
@@ -2105,16 +2224,18 @@ mod s53_pacing_tests {
         let fg_reply = shared.embed_dispatch.submit_text("HOLD_FG".to_string()).unwrap();
         fg_entered.recv_timeout(Duration::from_secs(2)).expect("fg active");
 
-        let mut conn = open_runtime_connection(
-            &shared.path,
-            shared.sync_mode,
-            shared.wal_replication_mode,
-            ManagedConnectionCategory::ProjectionWorker,
-            &shared.managed_connections,
-        )
-        .unwrap();
+        let conn_arc = Arc::new(Mutex::new(Some(
+            open_runtime_connection(
+                &shared.path,
+                shared.sync_mode,
+                shared.wal_replication_mode,
+                ManagedConnectionCategory::ProjectionWorker,
+                &shared.managed_connections,
+            )
+            .unwrap(),
+        )));
         let mut uncommitted: Vec<usize> = (0..jobs.len()).collect();
-        let err = run_projection_jobs(&shared, &mut conn, &jobs, 0, &mut uncommitted);
+        let err = run_projection_jobs(&shared, &conn_arc, &jobs, 0, &mut uncommitted);
         assert!(err.is_err(), "early commit failure must abort and return Err immediately");
         assert_eq!(
             emb.batch_calls.load(Ordering::SeqCst),
@@ -2169,18 +2290,22 @@ mod s53_pacing_tests {
             Ok(inputs.iter().map(|s| if s.starts_with("short-") { 10 } else { 30 }).collect())
         });
         let shared = make_shared_for_paced_test(&engine, emb, pacing, Some(tok_fn));
-        let mut conn = open_runtime_connection(
-            &shared.path,
-            shared.sync_mode,
-            shared.wal_replication_mode,
-            ManagedConnectionCategory::ProjectionWorker,
-            &shared.managed_connections,
-        )
-        .unwrap();
+        let conn_arc = Arc::new(Mutex::new(Some(
+            open_runtime_connection(
+                &shared.path,
+                shared.sync_mode,
+                shared.wal_replication_mode,
+                ManagedConnectionCategory::ProjectionWorker,
+                &shared.managed_connections,
+            )
+            .unwrap(),
+        )));
         let mut uncommitted: Vec<usize> = (0..jobs.len()).collect();
-        run_projection_jobs(&shared, &mut conn, &jobs, 0, &mut uncommitted).unwrap();
+        run_projection_jobs(&shared, &conn_arc, &jobs, 0, &mut uncommitted).unwrap();
         assert!(uncommitted.is_empty());
 
+        let guard = conn_arc.lock().unwrap();
+        let conn = guard.as_ref().unwrap();
         let stored_cursors: Vec<u64> = conn
             .prepare("SELECT write_cursor FROM _fathomdb_projection_terminal ORDER BY rowid ASC")
             .unwrap()
@@ -2234,8 +2359,9 @@ mod s53_pacing_tests {
             commits_hook.fetch_add(1, Ordering::SeqCst);
             false
         }));
+        let conn_arc = Arc::new(Mutex::new(Some(conn)));
         let mut uncommitted: Vec<usize> = (0..jobs.len()).collect();
-        run_projection_jobs(&shared, &mut conn, &jobs, 0, &mut uncommitted).unwrap();
+        run_projection_jobs(&shared, &conn_arc, &jobs, 0, &mut uncommitted).unwrap();
         assert!(uncommitted.is_empty());
         assert_eq!(emb.single_calls.load(Ordering::SeqCst), 3);
         assert_eq!(
@@ -2250,7 +2376,7 @@ mod s53_pacing_tests {
 
         // Readonly engine always leaves token_lengths_fn = None and cpu_pacing disabled.
         let ro_path = dir.path().join("rate.sqlite");
-        drop(conn);
+        drop(conn_arc);
         drop(engine);
         let ro = Engine::open_readonly_with_choice_and_config(
             &ro_path,

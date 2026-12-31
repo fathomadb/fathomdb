@@ -2666,9 +2666,15 @@ fn check_path_a_chunks_and_siblings(
         })
         .unwrap_or_default();
     if start_sp <= sp_chunks {
-        let mut after_id = resume_li(sp_chunks, FIRST_SQLITE_ROWID);
-        let mut has_id = resume_pos.is_some_and(|p| p.sp == sp_chunks && p.si > 0);
-        if !has_id {
+        let mut prev_chunk_id = resume_li(sp_chunks, FIRST_SQLITE_ROWID);
+        let resume_si = resume_pos.filter(|p| p.sp == sp_chunks).map_or(0, |p| p.si);
+        let mut has_prev = resume_si > 0;
+        // Pre-item per-active-slot cursor encoding (ADR #117 / W30-5):
+        // - `si == 0`: start of `sp_chunks` (`chunk_id >= after_id`, `start_slot_idx = 0`)
+        // - `si == 1`: next chunk after `prev_chunk_id` (`chunk_id > prev_chunk_id`, `start_slot_idx = 0`)
+        // - `si >= 2`: mid-chunk resume at `chunk_id == prev_chunk_id`, `start_slot_idx = (si - 1) as usize`
+        let mut start_slot_idx: usize = if resume_si >= 2 { (resume_si - 1) as usize } else { 0 };
+        if !has_prev {
             let has_default_profile: bool = connection
                 .query_row(
                     "SELECT EXISTS(SELECT 1 FROM _fathomdb_embedder_profiles WHERE profile = 'default')",
@@ -2687,144 +2693,92 @@ fn check_path_a_chunks_and_siblings(
             }
         }
         loop {
-            let sql = if has_id {
-                "SELECT chunk_id FROM _fathomdb_vector_chunks WHERE chunk_id > ?1 ORDER BY chunk_id ASC LIMIT 1"
+            let next_id: Option<i64> = if start_slot_idx > 0 {
+                let exact: Option<i64> = connection
+                    .prepare_cached(
+                        "SELECT chunk_id FROM _fathomdb_vector_chunks WHERE chunk_id = ?1 LIMIT 1",
+                    )
+                    .map_err(|_| EngineError::Storage)?
+                    .query_row([prev_chunk_id], |row| row.get(0))
+                    .optional()
+                    .map_err(|_| EngineError::Storage)?;
+                if exact.is_some() {
+                    exact
+                } else {
+                    start_slot_idx = 0;
+                    connection
+                        .prepare_cached(
+                            "SELECT chunk_id FROM _fathomdb_vector_chunks WHERE chunk_id > ?1 ORDER BY chunk_id ASC LIMIT 1",
+                        )
+                        .map_err(|_| EngineError::Storage)?
+                        .query_row([prev_chunk_id], |row| row.get(0))
+                        .optional()
+                        .map_err(|_| EngineError::Storage)?
+                }
+            } else if has_prev {
+                connection
+                    .prepare_cached(
+                        "SELECT chunk_id FROM _fathomdb_vector_chunks WHERE chunk_id > ?1 ORDER BY chunk_id ASC LIMIT 1",
+                    )
+                    .map_err(|_| EngineError::Storage)?
+                    .query_row([prev_chunk_id], |row| row.get(0))
+                    .optional()
+                    .map_err(|_| EngineError::Storage)?
             } else {
-                "SELECT chunk_id FROM _fathomdb_vector_chunks WHERE chunk_id >= ?1 ORDER BY chunk_id ASC LIMIT 1"
+                connection
+                    .prepare_cached(
+                        "SELECT chunk_id FROM _fathomdb_vector_chunks WHERE chunk_id >= ?1 ORDER BY chunk_id ASC LIMIT 1",
+                    )
+                    .map_err(|_| EngineError::Storage)?
+                    .query_row([prev_chunk_id], |row| row.get(0))
+                    .optional()
+                    .map_err(|_| EngineError::Storage)?
             };
-            let next_id: Option<i64> = connection
-                .prepare_cached(sql)
-                .map_err(|_| EngineError::Storage)?
-                .query_row([after_id], |row| row.get(0))
-                .optional()
-                .map_err(|_| EngineError::Storage)?;
             let Some(chunk_id) = next_id else {
                 break;
             };
-            budget.take(CursorPosition {
-                ci,
-                sp: sp_chunks,
-                li: after_id,
-                si: u32::from(has_id),
-                ..CursorPosition::default()
-            })?;
-            after_id = chunk_id;
-            has_id = true;
 
-            match crate::packed_vector::PackedVectorStore::verify_single_chunk_on_conn(
-                connection, chunk_id,
-            ) {
-                Ok(verified) => {
-                    let mut sidecar_stmt = connection
-                        .prepare_cached(
-                            "SELECT EXISTS(SELECT 1 FROM _fathomdb_vector_rows WHERE rowid = ?1)",
-                        )
-                        .map_err(|_| EngineError::Storage)?;
-                    for &(_, slot_rowid) in &verified.active_slots {
-                        let has_sidecar: bool = sidecar_stmt
-                            .query_row([slot_rowid], |r| r.get(0))
-                            .map_err(|_| EngineError::Storage)?;
-                        if !has_sidecar {
-                            let mut item =
-                                finding(orphan_code, DataPlaneIntegritySeverityV1::Critical);
-                            item.write_cursor = u64::try_from(slot_rowid).ok();
-                            if let Some(gen_id) = generation_id {
-                                item.projection_generation_id = Some(gen_id.to_string());
-                            }
-                            push_step_finding(findings, item, max_findings)?;
+            // When starting a fresh chunk (`start_slot_idx == 0`), charge slot 0 (or the
+            // empty/corrupt chunk itself) BEFORE `verify_single_chunk_on_conn` and chunk-level
+            // checks so exhausting budget at `idx == 0` resumes cleanly with zero duplicated
+            // chunk-level findings and zero skipped empty/corrupt chunks.
+            if start_slot_idx == 0 {
+                budget.take(CursorPosition {
+                    ci,
+                    sp: sp_chunks,
+                    li: prev_chunk_id,
+                    si: u32::from(has_prev),
+                    ..CursorPosition::default()
+                })?;
+            }
+
+            let verified =
+                match crate::packed_vector::PackedVectorStore::verify_single_chunk_on_conn(
+                    connection, chunk_id,
+                ) {
+                    Ok(v) => v,
+                    Err(_) => {
+                        let mut item =
+                            finding(corrupt_code, DataPlaneIntegritySeverityV1::Critical);
+                        if let Some(gen_id) = generation_id {
+                            item.projection_generation_id = Some(gen_id.to_string());
                         }
+                        push_step_finding(findings, item, max_findings)?;
+                        prev_chunk_id = chunk_id;
+                        has_prev = true;
+                        start_slot_idx = 0;
+                        continue;
                     }
-                    // Finding 5: verify `_fathomdb_vector_chunk_attrs` completeness & value
-                    // parity for node chunks against declared `Node + Filterable` projections.
-                    if verified.source_type != "edge_fact" {
-                        let has_unregistered = verified
-                            .chunk_attrs
-                            .keys()
-                            .any(|k| !desired_node_filterables.contains(k.as_str()));
-                        if has_unregistered {
-                            let mut item =
-                                finding(corrupt_code, DataPlaneIntegritySeverityV1::Critical);
-                            if let Some(gen_id) = generation_id {
-                                item.projection_generation_id = Some(gen_id.to_string());
-                            }
-                            push_step_finding(findings, item, max_findings)?;
-                        }
-                        if !desired_node_filterables.is_empty() {
-                            if let Some(registry) = registry_snapshot.as_ref() {
-                                let mut node_stmt = connection
-                                    .prepare_cached(
-                                        "SELECT vr.write_cursor, cn.body, cn.properties \
-                                         FROM _fathomdb_vector_rows vr \
-                                         JOIN canonical_nodes cn ON cn.write_cursor = vr.write_cursor \
-                                         WHERE vr.rowid = ?1",
-                                    )
-                                    .map_err(|_| EngineError::Storage)?;
-                                for &(slot, slot_rowid) in &verified.active_slots {
-                                    let node_row: Option<(
-                                        i64,
-                                        String,
-                                        Option<crate::PropertyMap>,
-                                    )> = node_stmt
-                                        .query_row([slot_rowid], |r| {
-                                            Ok((
-                                                r.get::<_, i64>(0)?,
-                                                r.get::<_, String>(1)?,
-                                                crate::properties::decode_properties_row_col(r, 2)?,
-                                            ))
-                                        })
-                                        .optional()
-                                        .map_err(|_| EngineError::Storage)?;
-                                    let Some((owner_write_cursor, body, props)) = node_row else {
-                                        continue;
-                                    };
-                                    let expected = crate::projection_registry::extract_vector_attrs_for_node_with_registry(
-                                        registry,
-                                        &body,
-                                        props.as_ref(),
-                                    );
-                                    let mut mismatch = false;
-                                    for (k, expected_val) in &expected {
-                                        let actual = verified
-                                            .chunk_attrs
-                                            .get(k)
-                                            .and_then(|slots| slots.get(slot))
-                                            .and_then(|opt| opt.as_deref());
-                                        if actual != Some(expected_val.as_str()) {
-                                            mismatch = true;
-                                            break;
-                                        }
-                                    }
-                                    if !mismatch {
-                                        for (k, slots) in &verified.chunk_attrs {
-                                            if let Some(actual) =
-                                                slots.get(slot).and_then(|opt| opt.as_deref())
-                                            {
-                                                if !expected
-                                                    .iter()
-                                                    .any(|(ek, ev)| ek == k && ev == actual)
-                                                {
-                                                    mismatch = true;
-                                                    break;
-                                                }
-                                            }
-                                        }
-                                    }
-                                    if mismatch {
-                                        let mut item = finding(
-                                            corrupt_code,
-                                            DataPlaneIntegritySeverityV1::Critical,
-                                        );
-                                        item.write_cursor = u64::try_from(owner_write_cursor).ok();
-                                        if let Some(gen_id) = generation_id {
-                                            item.projection_generation_id =
-                                                Some(gen_id.to_string());
-                                        }
-                                        push_step_finding(findings, item, max_findings)?;
-                                    }
-                                }
-                            }
-                        }
-                    } else if !verified.chunk_attrs.is_empty() {
+                };
+
+            // Chunk-level attribute checks run strictly once per chunk (when `start_slot_idx == 0`).
+            if start_slot_idx == 0 {
+                if verified.source_type != "edge_fact" {
+                    let has_unregistered = verified
+                        .chunk_attrs
+                        .keys()
+                        .any(|k| !desired_node_filterables.contains(k.as_str()));
+                    if has_unregistered {
                         let mut item =
                             finding(corrupt_code, DataPlaneIntegritySeverityV1::Critical);
                         if let Some(gen_id) = generation_id {
@@ -2832,8 +2786,7 @@ fn check_path_a_chunks_and_siblings(
                         }
                         push_step_finding(findings, item, max_findings)?;
                     }
-                }
-                Err(_) => {
+                } else if !verified.chunk_attrs.is_empty() {
                     let mut item = finding(corrupt_code, DataPlaneIntegritySeverityV1::Critical);
                     if let Some(gen_id) = generation_id {
                         item.projection_generation_id = Some(gen_id.to_string());
@@ -2841,6 +2794,123 @@ fn check_path_a_chunks_and_siblings(
                     push_step_finding(findings, item, max_findings)?;
                 }
             }
+
+            if verified.active_slots.is_empty() {
+                prev_chunk_id = chunk_id;
+                has_prev = true;
+                start_slot_idx = 0;
+                continue;
+            }
+
+            let check_node_attrs = verified.source_type != "edge_fact"
+                && !desired_node_filterables.is_empty()
+                && registry_snapshot.is_some();
+
+            let verify_slot = |slot: usize,
+                               slot_rowid: i64,
+                               findings: &mut Vec<DataPlaneIntegrityFindingV1>|
+             -> Result<(), StepAbort> {
+                let has_sidecar: bool = connection
+                    .prepare_cached(
+                        "SELECT EXISTS(SELECT 1 FROM _fathomdb_vector_rows WHERE rowid = ?1)",
+                    )
+                    .map_err(|_| EngineError::Storage)?
+                    .query_row([slot_rowid], |r| r.get(0))
+                    .map_err(|_| EngineError::Storage)?;
+                if !has_sidecar {
+                    let mut item = finding(orphan_code, DataPlaneIntegritySeverityV1::Critical);
+                    item.write_cursor = u64::try_from(slot_rowid).ok();
+                    if let Some(gen_id) = generation_id {
+                        item.projection_generation_id = Some(gen_id.to_string());
+                    }
+                    push_step_finding(findings, item, max_findings)?;
+                }
+                if check_node_attrs {
+                    if let Some(registry) = registry_snapshot.as_ref() {
+                        let node_row: Option<(i64, String, Option<crate::PropertyMap>)> =
+                            connection
+                                .prepare_cached(
+                                    "SELECT vr.write_cursor, cn.body, cn.properties \
+                                     FROM _fathomdb_vector_rows vr \
+                                     JOIN canonical_nodes cn ON cn.write_cursor = vr.write_cursor \
+                                     WHERE vr.rowid = ?1",
+                                )
+                                .map_err(|_| EngineError::Storage)?
+                                .query_row([slot_rowid], |r| {
+                                    Ok((
+                                        r.get::<_, i64>(0)?,
+                                        r.get::<_, String>(1)?,
+                                        crate::properties::decode_properties_row_col(r, 2)?,
+                                    ))
+                                })
+                                .optional()
+                                .map_err(|_| EngineError::Storage)?;
+                        if let Some((owner_write_cursor, body, props)) = node_row {
+                            let expected =
+                                crate::projection_registry::extract_vector_attrs_for_node_with_registry(
+                                    registry,
+                                    &body,
+                                    props.as_ref(),
+                                );
+                            let mut mismatch = false;
+                            for (k, expected_val) in &expected {
+                                let actual = verified
+                                    .chunk_attrs
+                                    .get(k)
+                                    .and_then(|slots| slots.get(slot))
+                                    .and_then(|opt| opt.as_deref());
+                                if actual != Some(expected_val.as_str()) {
+                                    mismatch = true;
+                                    break;
+                                }
+                            }
+                            if !mismatch {
+                                for (k, slots) in &verified.chunk_attrs {
+                                    if let Some(actual) =
+                                        slots.get(slot).and_then(|opt| opt.as_deref())
+                                    {
+                                        if !expected.iter().any(|(ek, ev)| ek == k && ev == actual)
+                                        {
+                                            mismatch = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            if mismatch {
+                                let mut item =
+                                    finding(corrupt_code, DataPlaneIntegritySeverityV1::Critical);
+                                item.write_cursor = u64::try_from(owner_write_cursor).ok();
+                                if let Some(gen_id) = generation_id {
+                                    item.projection_generation_id = Some(gen_id.to_string());
+                                }
+                                push_step_finding(findings, item, max_findings)?;
+                            }
+                        }
+                    }
+                }
+                Ok(())
+            };
+
+            // Slot 0 was already charged before `verify_single_chunk_on_conn` when `start_slot_idx == 0`.
+            if start_slot_idx == 0 {
+                let (slot, slot_rowid) = verified.active_slots[0];
+                verify_slot(slot, slot_rowid, findings)?;
+            }
+            for idx in start_slot_idx.max(1)..verified.active_slots.len() {
+                budget.take(CursorPosition {
+                    ci,
+                    sp: sp_chunks,
+                    li: chunk_id,
+                    si: (idx as u32) + 1,
+                    ..CursorPosition::default()
+                })?;
+                let (slot, slot_rowid) = verified.active_slots[idx];
+                verify_slot(slot, slot_rowid, findings)?;
+            }
+            prev_chunk_id = chunk_id;
+            has_prev = true;
+            start_slot_idx = 0;
         }
     }
 

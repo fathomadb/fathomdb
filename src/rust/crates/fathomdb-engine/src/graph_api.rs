@@ -14,9 +14,9 @@ use crate::filter::SearchFilter;
 use crate::frozen_read;
 #[cfg(any(test, feature = "test-hooks"))]
 use crate::graph_expand::execution::{
-    as_of_sql_i64, build_historical_load_node_query, explain_graph_expand_incident_query,
-    explain_sql_with_params, graph_expand_incident_query, EdgeViewBoundary,
-    COMMIT_TIMESTAMP_RESOLVE_SQL,
+    as_of_sql_i64, build_historical_load_node_query, build_streaming_d1_arm_query,
+    explain_graph_expand_incident_query, explain_sql_with_params, graph_expand_incident_query,
+    EdgeViewBoundary, StreamingD1KindBound, COMMIT_TIMESTAMP_RESOLVE_SQL,
 };
 use crate::graph_expand::execution::{graph_error, validate_semantics};
 #[cfg(feature = "test-hooks")]
@@ -666,6 +666,44 @@ impl Engine {
             1,
         );
         explain_graph_expand_incident_query(connection, &query)
+    }
+
+    /// Return the production query plan for Schema-42 covering-index depth-1 streaming
+    /// `graph.expand` arms (`after_kind = None` -> unconstrained `ORDER BY kind, target`;
+    /// `after_kind = Some((k, None))` -> fixed `kind = k` or `kind > k` when `gt_only`;
+    /// `after_kind = Some((k, Some(t)))` -> true 4-column seek `kind = k AND target > t`).
+    #[cfg(any(test, feature = "test-hooks"))]
+    #[doc(hidden)]
+    pub fn explain_graph_expand_streaming_d1_for_test(
+        &self,
+        request_direction: TraversalDirection,
+        arm_dir: TraversalDirection,
+        kind_eq: Option<&str>,
+        after_target: Option<&str>,
+        kind_gt: Option<&str>,
+    ) -> Result<Vec<String>, EngineError> {
+        let _operation = self.ensure_open()?;
+        let scope_pred = self.scope_predicate();
+        let hop_scope = scope_pred.read_scopes().first().map(String::as_str).unwrap_or("");
+        let connection = self.connection.lock().map_err(|_| EngineError::Storage)?;
+        let connection = connection.as_ref().ok_or(EngineError::Closing)?;
+        let bound = if let Some(k) = kind_eq {
+            StreamingD1KindBound::Eq { kind: k, after_target }
+        } else if let Some(k) = kind_gt {
+            StreamingD1KindBound::Gt(k)
+        } else {
+            StreamingD1KindBound::Any
+        };
+        let query = build_streaming_d1_arm_query(
+            "fixture",
+            hop_scope,
+            request_direction,
+            arm_dir,
+            bound,
+            1_750_000_000,
+            &[],
+        );
+        explain_sql_with_params(connection, &query.sql, &query.params)
     }
 
     /// Return endpoint-index query plans used by historical `EdgeViewBoundary::AsOf`

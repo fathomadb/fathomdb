@@ -471,6 +471,7 @@ if [ -n "$python_bin" ] && "$python_bin" -c 'import pytest' >/dev/null 2>&1; the
     tests/experiments/test_tc5_gpu_v2.py
     tests/experiments/test_scale_02.py
     tests/experiments/test_fathomdb_locomo.py
+    tests/experiments/test_graph_expand_01.py
     tests/experiments/test_mem0_oss.py
     tests/experiments/test_mem0_comparison.py
     tests/experiments/test_perf_gauntlet.py

@@ -84,6 +84,8 @@ if [ "${#targets[@]}" -eq 0 ]; then
     "test_hooks_core"
     "op_hooks_suite"
     "probe_3b_readonly_coexistence"
+    "slice50_logical_export_and_rebuild"
+    "slice40_day2_ops"
   )
 fi
 

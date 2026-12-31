@@ -956,6 +956,7 @@ pub(crate) fn commit_batch(
     endpoint_validation: CommitEndpointValidationMode,
     preloaded_registry: Option<&BTreeMap<(crate::PropertyEntityClass, String), StoredProjection>>,
     prechecked_guards: Option<PrecheckedWriteGuards>,
+    status_cache: Option<&crate::projection_generation::ProjectionGenerationStatusCache>,
     #[cfg(feature = "test-hooks")] abort_next_commit_for_test: bool,
 ) -> Result<(u64, bool, Vec<ClosureOperationId>), CommitBatchError> {
     #[cfg(feature = "test-hooks")]
@@ -973,6 +974,7 @@ pub(crate) fn commit_batch(
         endpoint_validation,
         preloaded_registry,
         prechecked_guards,
+        status_cache,
     );
     #[cfg(feature = "test-hooks")]
     if abort_next_commit_for_test {
@@ -993,6 +995,7 @@ fn commit_batch_transaction(
     endpoint_validation: CommitEndpointValidationMode,
     preloaded_registry: Option<&BTreeMap<(crate::PropertyEntityClass, String), StoredProjection>>,
     prechecked_guards: Option<PrecheckedWriteGuards>,
+    status_cache: Option<&crate::projection_generation::ProjectionGenerationStatusCache>,
 ) -> Result<(u64, bool, Vec<ClosureOperationId>), CommitBatchError> {
     // 0.8.20 Slice 21a-2 (TC-57) — `BEGIN IMMEDIATE`, not rusqlite's `BEGIN
     // DEFERRED` default. Take the WAL write lock AT `BEGIN`, before the
@@ -1037,7 +1040,15 @@ fn commit_batch_transaction(
     // watermarks once after all mutations succeed, then clearing coalescing
     // before commit. An unexpected main or TEMP trigger falls back to the
     // uncoalesced row-trigger path so application extensions observe every row.
-    if coalesceable_batch && canonical_batch_has_no_custom_triggers(&tx)? {
+    let coalesce_visibility = coalesceable_batch && canonical_batch_has_no_custom_triggers(&tx)?;
+    let trusted_commit_token = status_cache.and_then(|cache| {
+        cache.prepare_trusted_commit(
+            &tx,
+            crate::projection_generation::TrustedCommitter::Primary,
+            coalesce_visibility,
+        )
+    });
+    if coalesce_visibility {
         let mut trigger_guard = VisibilityCoalescingGuard::arm(&tx)?;
         let mut visibility_delta = VisibilityDelta::default();
         let attempted = apply_batch_in_transaction(
@@ -1069,7 +1080,24 @@ fn commit_batch_transaction(
         drop(trigger_guard);
         return match (attempted, restored) {
             (Ok(result), Ok(())) => {
+                let is_pure_additive =
+                    visibility_delta.destructive_scopes.is_empty() && result.2.is_empty();
+                let prepared_advance = match (status_cache, trusted_commit_token.as_ref()) {
+                    (Some(cache), Some(_)) if is_pure_additive => {
+                        cache.capture_trusted_commit_advance(&tx)
+                    }
+                    (Some(cache), _) => {
+                        cache.invalidate_provenance_watermark();
+                        None
+                    }
+                    (None, _) => None,
+                };
                 tx.commit()?;
+                if let (Some(cache), Some(token), Some(advance)) =
+                    (status_cache, trusted_commit_token, prepared_advance)
+                {
+                    cache.complete_trusted_commit(token, advance);
+                }
                 Ok(result)
             }
             (Err(error), Ok(())) => Err(error),
@@ -1077,6 +1105,9 @@ fn commit_batch_transaction(
         };
     }
 
+    if let Some(cache) = status_cache {
+        cache.invalidate_provenance_watermark();
+    }
     let result = apply_batch_in_transaction(
         &tx,
         scope,

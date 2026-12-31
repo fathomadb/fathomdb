@@ -8,7 +8,9 @@ use fathomdb_engine::{
 };
 
 fn request() -> GraphExpandRequestV1 {
-    GraphExpandRequestV1::new(
+    // Filter out all `"fact"` target nodes via `target_kinds` so depth-1 streaming genuinely
+    // scans all `10,000` incident edges while retaining strictly O(1) state in RAM.
+    let mut req = GraphExpandRequestV1::new(
         GraphSeedV1::Explicit { schema_version: 1, logical_ids: vec![IdSpace::logical("root")] },
         TraversalDirection::Both,
         GraphReadContextV1::Current {
@@ -22,7 +24,9 @@ fn request() -> GraphExpandRequestV1 {
         1,
         1,
         10_000,
-    )
+    );
+    req.target_kinds = vec!["nonexistent".into()];
+    req
 }
 
 #[test]

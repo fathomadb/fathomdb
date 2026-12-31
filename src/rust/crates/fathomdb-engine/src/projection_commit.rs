@@ -248,6 +248,7 @@ pub(crate) fn commit_projection_outcomes(
     outcomes: &[ProjectionOutcome],
     shared: &ProjectionRuntimeShared,
     worker_idx: usize,
+    trusted_committer: Option<crate::projection_generation::TrustedCommitter>,
 ) -> rusqlite::Result<()> {
     let embedder_identity = &shared.embedder_identity;
     let mc = identity_requires_mean_centering(embedder_identity);
@@ -332,6 +333,16 @@ pub(crate) fn commit_projection_outcomes(
             ));
         }
         let coalesce_visibility = projection_batch_has_no_custom_triggers(&tx)?;
+        let trusted_commit_token = match (shared.status_cache.as_ref(), trusted_committer) {
+            (Some(cache), Some(committer)) => {
+                cache.prepare_trusted_commit(&tx, committer, coalesce_visibility)
+            }
+            (Some(cache), None) => {
+                cache.invalidate_provenance_watermark();
+                None
+            }
+            (None, _) => None,
+        };
         let mut visibility_changed = false;
         let _activity = WalAttributionActivity::begin(
             Arc::clone(&shared.wal_attribution),
@@ -750,6 +761,17 @@ pub(crate) fn commit_projection_outcomes(
             trigger_guard.restore().map_err(|_| rusqlite::Error::InvalidQuery)?;
         }
         drop(trigger_guard);
+        let prepared_commit_advance =
+            match (shared.status_cache.as_ref(), trusted_commit_token.as_ref()) {
+                (Some(cache), Some(_)) if coalesce_visibility => {
+                    cache.capture_trusted_commit_advance(&tx)
+                }
+                (Some(cache), _) => {
+                    cache.invalidate_provenance_watermark();
+                    None
+                }
+                (None, _) => None,
+            };
         #[cfg(all(feature = "slice30-observer", feature = "test-hooks"))]
         {
             publication_observation.projection_result(&observation_cursors, true, Some(worker_idx));
@@ -763,6 +785,11 @@ pub(crate) fn commit_projection_outcomes(
             observation_commit_attempted = true;
         }
         tx.commit()?;
+        if let (Some(cache), Some(token), Some(advance)) =
+            (shared.status_cache.as_ref(), trusted_commit_token, prepared_commit_advance)
+        {
+            cache.complete_trusted_commit(token, advance);
+        }
         #[cfg(all(feature = "slice30-observer", feature = "test-hooks"))]
         {
             observation_commit_succeeded = true;
@@ -882,8 +909,14 @@ impl Engine {
             &self.projection_runtime.shared.managed_connections,
         )
         .map_err(|_| EngineError::Storage)?;
-        commit_projection_outcomes(&mut connection, &[outcome], &self.projection_runtime.shared, 0)
-            .map_err(|_| EngineError::Storage)
+        commit_projection_outcomes(
+            &mut connection,
+            &[outcome],
+            &self.projection_runtime.shared,
+            0,
+            None,
+        )
+        .map_err(|_| EngineError::Storage)
     }
 }
 

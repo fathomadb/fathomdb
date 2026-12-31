@@ -22,7 +22,10 @@ struct Arm {
 }
 
 fn request() -> GraphExpandRequestV1 {
-    GraphExpandRequestV1::new(
+    // Filter out all `"fact"` target nodes via `target_kinds` so depth-1 streaming genuinely
+    // scans all `10,000` incident edges with identical O(1) retention between arms 1 and 2
+    // while keeping `dev/fixtures/slice60-fix5-rss-v1.json` untouched.
+    let mut req = GraphExpandRequestV1::new(
         GraphSeedV1::Explicit { schema_version: 1, logical_ids: vec![IdSpace::logical("root")] },
         TraversalDirection::Both,
         GraphReadContextV1::Current {
@@ -32,7 +35,9 @@ fn request() -> GraphExpandRequestV1 {
         1,
         1,
         10_000,
-    )
+    );
+    req.target_kinds = vec!["nonexistent".into()];
+    req
 }
 
 #[test]

@@ -86,7 +86,6 @@ fn build_graph_arm_phase2_query(
     read_dependency_eligibility: &dyn Fn(&str, usize) -> String,
 ) -> rusqlite::Result<(String, Vec<rusqlite::types::Value>)> {
     let now_param = view.now_param();
-    let edge_existence = view.view.edge_existence_sql("e");
     let edge_validity = edge_validity_sql_for_view("e", 3, &view.view);
     let target_node = format!(
         "{}{}{}",
@@ -125,25 +124,53 @@ fn build_graph_arm_phase2_query(
             &mut edge_cpv_sql,
         );
     }
+    let per_arm_limit = if graph_options.graph_edge_predicates.is_empty() { 64 } else { 256 };
     let limit_sql = if graph_options.graph_edge_predicates.is_empty() { " LIMIT 64" } else { "" };
+    let arm = |index_name: &str, endpoint_pred: &str, sup_pred: &str, target_col: &str| {
+        format!(
+            "SELECT * FROM (\
+               SELECT e.from_id, e.to_id, e.source_id, e.confidence, e.write_cursor AS write_cursor, e.properties \
+               FROM canonical_edges e INDEXED BY {index_name} \
+               WHERE e.scope = ?2 AND {endpoint_pred} \
+                 AND {sup_pred}{edge_validity} \
+                 AND (e.temporal_fallback IS NULL OR e.temporal_fallback = 0) \
+                 {edge_kinds_sql}{edge_cpv_sql} \
+                 AND EXISTS(SELECT 1 FROM canonical_nodes target WHERE target.scope = e.scope AND target.logical_id = {target_col} {target_node}{target_filter}) \
+               LIMIT {per_arm_limit}\
+             )"
+        )
+    };
+    let out_active = arm(
+        "canonical_edges_scope_from_active_idx",
+        "e.from_id = ?1",
+        "e.superseded_at IS NULL",
+        "e.to_id",
+    );
+    let in_active = arm(
+        "canonical_edges_scope_to_active_idx",
+        "e.to_id = ?1 AND e.from_id != ?1",
+        "e.superseded_at IS NULL",
+        "e.from_id",
+    );
+    let union_arms = if view.view.include_superseded {
+        let out_sup = arm(
+            "canonical_edges_scope_from_sup_kind_idx",
+            "e.from_id = ?1",
+            "e.superseded_at IS NOT NULL",
+            "e.to_id",
+        );
+        let in_sup = arm(
+            "canonical_edges_scope_to_sup_kind_idx",
+            "e.to_id = ?1 AND e.from_id != ?1",
+            "e.superseded_at IS NOT NULL",
+            "e.from_id",
+        );
+        format!("{out_active} UNION ALL {out_sup} UNION ALL {in_active} UNION ALL {in_sup}")
+    } else {
+        format!("{out_active} UNION ALL {in_active}")
+    };
     let sql = format!(
-        "SELECT from_id, to_id, source_id, confidence, write_cursor, properties FROM (\
-           SELECT e.from_id, e.to_id, e.source_id, e.confidence, e.write_cursor AS write_cursor, e.properties \
-           FROM canonical_edges e \
-           WHERE e.scope = ?2 AND e.from_id = ?1 \
-             {edge_existence}{edge_validity} \
-             AND (e.temporal_fallback IS NULL OR e.temporal_fallback = 0) \
-             {edge_kinds_sql}{edge_cpv_sql} \
-             AND EXISTS(SELECT 1 FROM canonical_nodes target WHERE target.scope = e.scope AND target.logical_id = e.to_id {target_node}{target_filter}) \
-           UNION ALL \
-           SELECT e.from_id, e.to_id, e.source_id, e.confidence, e.write_cursor AS write_cursor, e.properties \
-           FROM canonical_edges e \
-           WHERE e.scope = ?2 AND e.to_id = ?1 AND e.from_id != ?1 \
-             {edge_existence}{edge_validity} \
-             AND (e.temporal_fallback IS NULL OR e.temporal_fallback = 0) \
-             {edge_kinds_sql}{edge_cpv_sql} \
-             AND EXISTS(SELECT 1 FROM canonical_nodes target WHERE target.scope = e.scope AND target.logical_id = e.from_id {target_node}{target_filter})\
-         ) \
+        "SELECT from_id, to_id, source_id, confidence, write_cursor, properties FROM ({union_arms}) \
          ORDER BY write_cursor + 0{limit_sql}"
     );
     Ok((sql, edge_params_template))
@@ -155,8 +182,31 @@ pub(crate) fn explain_graph_arm_phase2_query_for_test(
     edge_kinds: &[String],
     scope: &crate::scope::ScopePredicate,
 ) -> rusqlite::Result<Vec<String>> {
-    let view = ReadView { valid_as_of: Some(1_750_000_000), ..ReadView::default() }.freeze();
-    let opts = GraphArmOptions { graph_edge_kinds: edge_kinds.to_vec(), ..Default::default() };
+    explain_graph_arm_phase2_query_with_options_for_test(
+        connection, edge_kinds, false, false, scope,
+    )
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+pub(crate) fn explain_graph_arm_phase2_query_with_options_for_test(
+    connection: &Connection,
+    edge_kinds: &[String],
+    include_superseded: bool,
+    has_edge_predicates: bool,
+    scope: &crate::scope::ScopePredicate,
+) -> rusqlite::Result<Vec<String>> {
+    let view =
+        ReadView { valid_as_of: Some(1_750_000_000), include_superseded, ..ReadView::default() }
+            .freeze();
+    let mut opts =
+        GraphArmOptions { graph_edge_kinds: edge_kinds.to_vec(), ..GraphArmOptions::default() };
+    if has_edge_predicates {
+        opts.graph_edge_predicates = vec![PropertyPredicate::Compare {
+            key: "weight".into(),
+            op: crate::properties::PropertyComparisonOp::Gte,
+            value: crate::properties::PropertyValue::Int(5),
+        }];
+    }
     let default_elig = |alias: &str, now_idx: usize| {
         crate::dependency_closure::read_eligibility_sql(
             alias,
@@ -614,7 +664,7 @@ pub(super) fn bfs_graph_arm_candidates<C: SearchOriginCapture, H: FusionRecord>(
         &pushed_edge_predicates,
         read_dependency_eligibility,
     )?;
-    let mut edge_stmt = tx.prepare(&edge_sql)?;
+    let mut edge_stmt = tx.prepare_cached(&edge_sql)?;
 
     let body_existence = view.view.existence_sql("canonical_nodes");
     let body_validity = view.validity_sql("canonical_nodes", 2);
@@ -633,7 +683,7 @@ pub(super) fn bfs_graph_arm_candidates<C: SearchOriginCapture, H: FusionRecord>(
     let body_scope_idx = body_params_template.len() + 1;
     let body_scope_pos = body_params_template.len();
     body_params_template.push(rusqlite::types::Value::Text(String::new()));
-    let mut body_stmt = tx.prepare(&format!(
+    let mut body_stmt = tx.prepare_cached(&format!(
         "SELECT kind, body, write_cursor, properties FROM canonical_nodes \
          WHERE scope = ?{body_scope_idx} AND logical_id = ?1{body_existence}\
          {body_validity}{body_eligibility}{body_filter} \

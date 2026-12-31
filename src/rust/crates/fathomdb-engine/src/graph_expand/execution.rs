@@ -693,17 +693,19 @@ fn load_node(
             as_of_sql_i64(as_of),
         )?,
     };
-    tx.query_row(&sql, rusqlite::params_from_iter(params.iter()), |row| {
-        Ok(LoadedNodeRow {
-            kind: row.get(0)?,
-            body: row.get(1)?,
-            write_cursor: u64::try_from(row.get::<_, i64>(2)?).unwrap_or(0),
-            properties: crate::properties::decode_properties_row_col(row, 3)?,
-            scope: row.get(4)?,
+    let mut statement = tx.prepare_cached(&sql).map_err(|_| EngineError::Storage)?;
+    statement
+        .query_row(rusqlite::params_from_iter(params.iter()), |row| {
+            Ok(LoadedNodeRow {
+                kind: row.get(0)?,
+                body: row.get(1)?,
+                write_cursor: u64::try_from(row.get::<_, i64>(2)?).unwrap_or(0),
+                properties: crate::properties::decode_properties_row_col(row, 3)?,
+                scope: row.get(4)?,
+            })
         })
-    })
-    .optional()
-    .map_err(|_| EngineError::Storage)
+        .optional()
+        .map_err(|_| EngineError::Storage)
 }
 
 /// Modular edge-visibility boundary for `graph_expand` incident queries.
@@ -740,37 +742,37 @@ fn graph_expand_incident_sql(
         "canonical_edges.write_cursor,canonical_edges.kind,canonical_edges.from_id,canonical_edges.to_id,canonical_edges.logical_id,canonical_edges.superseded_at,canonical_edges.t_invalid,canonical_edges.properties";
     match (as_of_idx, direction) {
         (None, TraversalDirection::Outgoing) => format!(
-            "SELECT {COLS} FROM canonical_edges WHERE canonical_edges.scope=?{scope_idx} AND canonical_edges.from_id=?1 AND canonical_edges.superseded_at IS NULL{extra_where} LIMIT ?{limit_idx}"
+            "SELECT {COLS} FROM canonical_edges INDEXED BY canonical_edges_scope_from_active_idx WHERE canonical_edges.scope=?{scope_idx} AND canonical_edges.from_id=?1 AND canonical_edges.superseded_at IS NULL{extra_where} LIMIT ?{limit_idx}"
         ),
         (None, TraversalDirection::Incoming) => format!(
-            "SELECT {COLS} FROM canonical_edges WHERE canonical_edges.scope=?{scope_idx} AND canonical_edges.to_id=?1 AND canonical_edges.superseded_at IS NULL{extra_where} LIMIT ?{limit_idx}"
+            "SELECT {COLS} FROM canonical_edges INDEXED BY canonical_edges_scope_to_active_idx WHERE canonical_edges.scope=?{scope_idx} AND canonical_edges.to_id=?1 AND canonical_edges.superseded_at IS NULL{extra_where} LIMIT ?{limit_idx}"
         ),
         (None, TraversalDirection::Both) => format!(
-            "SELECT {COLS} FROM canonical_edges WHERE canonical_edges.scope=?{scope_idx} AND canonical_edges.from_id=?1 AND canonical_edges.superseded_at IS NULL{extra_where} \
+            "SELECT {COLS} FROM canonical_edges INDEXED BY canonical_edges_scope_from_active_idx WHERE canonical_edges.scope=?{scope_idx} AND canonical_edges.from_id=?1 AND canonical_edges.superseded_at IS NULL{extra_where} \
              UNION ALL \
-             SELECT {COLS} FROM canonical_edges WHERE canonical_edges.scope=?{scope_idx} AND canonical_edges.to_id=?1 AND canonical_edges.from_id!=?1 AND canonical_edges.superseded_at IS NULL{extra_where} \
+             SELECT {COLS} FROM canonical_edges INDEXED BY canonical_edges_scope_to_active_idx WHERE canonical_edges.scope=?{scope_idx} AND canonical_edges.to_id=?1 AND canonical_edges.from_id!=?1 AND canonical_edges.superseded_at IS NULL{extra_where} \
              LIMIT ?{limit_idx}"
         ),
         (Some(as_of_idx), TraversalDirection::Outgoing) => format!(
-            "SELECT {COLS} FROM canonical_edges WHERE canonical_edges.scope=?{scope_idx} AND from_id=?1 AND superseded_at IS NULL{extra_where} \
+            "SELECT {COLS} FROM canonical_edges INDEXED BY canonical_edges_scope_from_active_idx WHERE canonical_edges.scope=?{scope_idx} AND from_id=?1 AND superseded_at IS NULL{extra_where} \
              UNION ALL \
-             SELECT {COLS} FROM canonical_edges WHERE canonical_edges.scope=?{scope_idx} AND from_id=?1 AND superseded_at IS NOT NULL AND superseded_at>?{as_of_idx}{extra_where} \
+             SELECT {COLS} FROM canonical_edges INDEXED BY canonical_edges_scope_from_sup_kind_idx WHERE canonical_edges.scope=?{scope_idx} AND from_id=?1 AND superseded_at IS NOT NULL AND superseded_at>?{as_of_idx}{extra_where} \
              LIMIT ?{limit_idx}"
         ),
         (Some(as_of_idx), TraversalDirection::Incoming) => format!(
-            "SELECT {COLS} FROM canonical_edges WHERE canonical_edges.scope=?{scope_idx} AND to_id=?1 AND superseded_at IS NULL{extra_where} \
+            "SELECT {COLS} FROM canonical_edges INDEXED BY canonical_edges_scope_to_active_idx WHERE canonical_edges.scope=?{scope_idx} AND to_id=?1 AND superseded_at IS NULL{extra_where} \
              UNION ALL \
-             SELECT {COLS} FROM canonical_edges WHERE canonical_edges.scope=?{scope_idx} AND to_id=?1 AND superseded_at IS NOT NULL AND superseded_at>?{as_of_idx}{extra_where} \
+             SELECT {COLS} FROM canonical_edges INDEXED BY canonical_edges_scope_to_sup_kind_idx WHERE canonical_edges.scope=?{scope_idx} AND to_id=?1 AND superseded_at IS NOT NULL AND superseded_at>?{as_of_idx}{extra_where} \
              LIMIT ?{limit_idx}"
         ),
         (Some(as_of_idx), TraversalDirection::Both) => format!(
-            "SELECT {COLS} FROM canonical_edges WHERE canonical_edges.scope=?{scope_idx} AND from_id=?1 AND superseded_at IS NULL{extra_where} \
+            "SELECT {COLS} FROM canonical_edges INDEXED BY canonical_edges_scope_from_active_idx WHERE canonical_edges.scope=?{scope_idx} AND from_id=?1 AND superseded_at IS NULL{extra_where} \
              UNION ALL \
-             SELECT {COLS} FROM canonical_edges WHERE canonical_edges.scope=?{scope_idx} AND from_id=?1 AND superseded_at IS NOT NULL AND superseded_at>?{as_of_idx}{extra_where} \
+             SELECT {COLS} FROM canonical_edges INDEXED BY canonical_edges_scope_from_sup_kind_idx WHERE canonical_edges.scope=?{scope_idx} AND from_id=?1 AND superseded_at IS NOT NULL AND superseded_at>?{as_of_idx}{extra_where} \
              UNION ALL \
-             SELECT {COLS} FROM canonical_edges WHERE canonical_edges.scope=?{scope_idx} AND to_id=?1 AND from_id!=?1 AND superseded_at IS NULL{extra_where} \
+             SELECT {COLS} FROM canonical_edges INDEXED BY canonical_edges_scope_to_active_idx WHERE canonical_edges.scope=?{scope_idx} AND to_id=?1 AND from_id!=?1 AND superseded_at IS NULL{extra_where} \
              UNION ALL \
-             SELECT {COLS} FROM canonical_edges WHERE canonical_edges.scope=?{scope_idx} AND to_id=?1 AND from_id!=?1 AND superseded_at IS NOT NULL AND superseded_at>?{as_of_idx}{extra_where} \
+             SELECT {COLS} FROM canonical_edges INDEXED BY canonical_edges_scope_to_sup_kind_idx WHERE canonical_edges.scope=?{scope_idx} AND to_id=?1 AND from_id!=?1 AND superseded_at IS NOT NULL AND superseded_at>?{as_of_idx}{extra_where} \
              LIMIT ?{limit_idx}"
         ),
     }
@@ -914,7 +916,7 @@ fn load_incident_edges(
         pushed_edge_predicates,
         limit,
     );
-    let mut statement = tx.prepare(&query.sql).map_err(|_| EngineError::Storage)?;
+    let mut statement = tx.prepare_cached(&query.sql).map_err(|_| EngineError::Storage)?;
     let rows = statement
         .query_map(rusqlite::params_from_iter(query.params.iter()), |row| {
             let kind: String = row.get(1)?;
@@ -1015,13 +1017,36 @@ fn origin_with_scope_gt_keyset(
     scope_idx: u32,
     keyset: &GraphExpandKeyset,
 ) -> bool {
-    (
+    origin_key_with_scope_gt_keyset(
         origin.hop_count,
         origin.seed_ordinal,
-        origin.predecessor_logical_id.as_bytes(),
-        direction_rank(origin.terminal_direction),
-        origin.terminal_edge_kind.as_bytes(),
-        origin.target_logical_id.as_bytes(),
+        &origin.predecessor_logical_id,
+        origin.terminal_direction,
+        &origin.terminal_edge_kind,
+        &origin.target_logical_id,
+        scope_idx,
+        keyset,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn origin_key_with_scope_gt_keyset(
+    hop_count: u32,
+    seed_ordinal: u32,
+    predecessor_logical_id: &str,
+    terminal_direction: TraversalDirection,
+    terminal_edge_kind: &str,
+    target_logical_id: &str,
+    scope_idx: u32,
+    keyset: &GraphExpandKeyset,
+) -> bool {
+    (
+        hop_count,
+        seed_ordinal,
+        predecessor_logical_id.as_bytes(),
+        direction_rank(terminal_direction),
+        terminal_edge_kind.as_bytes(),
+        target_logical_id.as_bytes(),
         scope_idx,
     ) > (
         keyset.hop_count,
@@ -1032,6 +1057,705 @@ fn origin_with_scope_gt_keyset(
         keyset.target_logical_id.as_bytes(),
         keyset.target_scope_index,
     )
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum StreamingD1KindBound<'a> {
+    /// Unconstrained `kind`: streams in `(kind ASC, target ASC)` covering-index order.
+    Any,
+    /// Strict lower bound `kind > k`: streams in `(kind ASC, target ASC)` covering-index order.
+    Gt(&'a str),
+    /// Fixed equality `kind = k` with optional `target > after_target`: streams in `target ASC`
+    /// order using a true 4-column B-tree seek with zero temp B-tree.
+    Eq { kind: &'a str, after_target: Option<&'a str> },
+}
+
+pub(crate) struct StreamingD1ArmQuery {
+    pub(crate) sql: String,
+    pub(crate) params: Vec<rusqlite::types::Value>,
+}
+
+/// Build one Schema-42 covering-index streaming keyset query for `max_depth == 1` + `Current`.
+///
+/// Every variant locks `INDEXED BY canonical_edges_scope_{from,to}_active_idx` and matches
+/// the index's `(scope, from_id/to_id, kind, to_id/from_id)` sort order so SQLite performs a
+/// direct B-tree seek with zero `USE TEMP B-TREE FOR ORDER BY`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_streaming_d1_arm_query(
+    seed_logical_id: &str,
+    hop_scope: &str,
+    request_direction: TraversalDirection,
+    arm_dir: TraversalDirection,
+    kind_bound: StreamingD1KindBound<'_>,
+    edge_now: i64,
+    pushed_edge_predicates: &[&PropertyPredicate],
+) -> StreamingD1ArmQuery {
+    use rusqlite::types::Value;
+
+    let (index_name, anchor_col, target_col, self_loop_guard) = match arm_dir {
+        TraversalDirection::Outgoing => {
+            ("canonical_edges_scope_from_active_idx", "from_id", "to_id", "")
+        }
+        TraversalDirection::Incoming => (
+            "canonical_edges_scope_to_active_idx",
+            "to_id",
+            "from_id",
+            if request_direction == TraversalDirection::Both {
+                " AND canonical_edges.from_id!=?1"
+            } else {
+                ""
+            },
+        ),
+        TraversalDirection::Both => {
+            unreachable!("streaming arms expand Outgoing and Incoming separately")
+        }
+    };
+
+    let mut params = vec![
+        Value::Text(seed_logical_id.to_string()),
+        Value::Text(hop_scope.to_string()),
+        Value::Integer(edge_now),
+    ];
+    let mut extra_where = String::new();
+    let order_by = match kind_bound {
+        StreamingD1KindBound::Any => {
+            format!("ORDER BY canonical_edges.kind ASC, canonical_edges.{target_col} ASC")
+        }
+        StreamingD1KindBound::Gt(after_kind) => {
+            params.push(Value::Text(after_kind.to_string()));
+            let k_idx = params.len();
+            extra_where.push_str(&format!(" AND canonical_edges.kind>?{k_idx}"));
+            format!("ORDER BY canonical_edges.kind ASC, canonical_edges.{target_col} ASC")
+        }
+        StreamingD1KindBound::Eq { kind, after_target } => {
+            params.push(Value::Text(kind.to_string()));
+            let k_idx = params.len();
+            extra_where.push_str(&format!(" AND canonical_edges.kind=?{k_idx}"));
+            if let Some(after_target) = after_target {
+                params.push(Value::Text(after_target.to_string()));
+                let t_idx = params.len();
+                extra_where.push_str(&format!(" AND canonical_edges.{target_col}>?{t_idx}"));
+            }
+            format!("ORDER BY canonical_edges.{target_col} ASC")
+        }
+    };
+    extra_where.push_str(
+        " AND (canonical_edges.t_valid IS NULL OR canonical_edges.t_valid<=?3) \
+          AND (canonical_edges.t_invalid IS NULL OR canonical_edges.t_invalid>?3)",
+    );
+    for (idx, pred) in pushed_edge_predicates.iter().enumerate() {
+        append_cpv_exists_prefilter(
+            "edge",
+            "canonical_edges.write_cursor",
+            &format!("cpv_s{idx}"),
+            pred,
+            &mut params,
+            &mut extra_where,
+        );
+    }
+    let sql = format!(
+        "SELECT canonical_edges.write_cursor,canonical_edges.kind,canonical_edges.{target_col},\
+                canonical_edges.logical_id,canonical_edges.t_invalid,canonical_edges.properties \
+         FROM canonical_edges INDEXED BY {index_name} \
+         WHERE canonical_edges.scope=?2 AND canonical_edges.{anchor_col}=?1{self_loop_guard} \
+           AND canonical_edges.superseded_at IS NULL{extra_where} \
+         {order_by}"
+    );
+    StreamingD1ArmQuery { sql, params }
+}
+
+struct StreamingWinningEdge {
+    logical_id: Option<String>,
+    write_cursor: u64,
+    properties: Option<crate::properties::PropertyMap>,
+}
+
+struct StreamingEdgeGroup {
+    kind: String,
+    target_id: String,
+    best_edge: Option<StreamingWinningEdge>,
+    probe_rejected: bool,
+}
+
+/// Check whether an earlier qualifying edge (in exact public origin order) already reached
+/// `target_id` in `hop_scope`. Every raw SQLite row fetched charges `work_units += 1` so
+/// `max_work_units` can never be bypassed, and every row is checked against `t_valid`,
+/// `t_invalid`, and inline `edge_predicates` so a rejected earlier edge never suppresses
+/// `target_id`.
+#[allow(clippy::too_many_arguments)]
+fn has_earlier_qualifying_edge(
+    tx: &Connection,
+    request: &GraphExpandRequestV1,
+    seeds: &[ResolvedGraphSeedV1],
+    seed_entries: &[ResolvedSeedInternal],
+    current_seed_index: usize,
+    hop_scope: &str,
+    current_dir: TraversalDirection,
+    current_kind: &str,
+    target_id: &str,
+    sorted_edge_kinds: &[&str],
+    edge_now: i64,
+    pushed_edge_predicates: &[&PropertyPredicate],
+    work_units: &mut u64,
+) -> Result<bool, EngineError> {
+    use rusqlite::types::Value;
+
+    let check_arm = |anchor_id: &str,
+                     check_dir: TraversalDirection,
+                     kind_upper_exclusive: Option<&str>,
+                     work_units: &mut u64|
+     -> Result<bool, EngineError> {
+        let run_probe =
+            |sql: &str, params: &[Value], work_units: &mut u64| -> Result<bool, EngineError> {
+                let mut stmt = tx.prepare_cached(sql).map_err(|_| EngineError::Storage)?;
+                let mut rows = stmt
+                    .query(rusqlite::params_from_iter(params.iter()))
+                    .map_err(|_| EngineError::Storage)?;
+                while let Some(row) = rows.next().map_err(|_| EngineError::Storage)? {
+                    *work_units = work_units.saturating_add(1);
+                    if *work_units > request.max_work_units {
+                        return Err(graph_error(
+                            GraphExpansionErrorReasonV1::GraphExpansionBoundExceeded,
+                            "/maxWorkUnits",
+                        ));
+                    }
+                    let t_invalid: Option<i64> = row.get(0).map_err(|_| EngineError::Storage)?;
+                    if t_invalid.is_some_and(|inv| inv <= edge_now) {
+                        continue;
+                    }
+                    if !request.edge_predicates.is_empty() {
+                        let props = crate::properties::decode_properties_row_col(row, 1)
+                            .map_err(|_| EngineError::Storage)?;
+                        if !request
+                            .edge_predicates
+                            .iter()
+                            .all(|pred| eval_property_predicate(props.as_ref(), pred))
+                        {
+                            continue;
+                        }
+                    }
+                    return Ok(true);
+                }
+                Ok(false)
+            };
+
+        if !sorted_edge_kinds.is_empty() {
+            // Exact 4-column B-tree point seek per allowed kind.
+            let (index_name, anchor_col, target_col) = match check_dir {
+                TraversalDirection::Outgoing => {
+                    ("canonical_edges_scope_from_active_idx", "from_id", "to_id")
+                }
+                TraversalDirection::Incoming => {
+                    ("canonical_edges_scope_to_active_idx", "to_id", "from_id")
+                }
+                TraversalDirection::Both => unreachable!(),
+            };
+            for &k in sorted_edge_kinds {
+                if kind_upper_exclusive.is_some_and(|lim| k >= lim) {
+                    break;
+                }
+                let mut params = vec![
+                    Value::Text(hop_scope.to_string()),
+                    Value::Text(anchor_id.to_string()),
+                    Value::Text(k.to_string()),
+                    Value::Text(target_id.to_string()),
+                    Value::Integer(edge_now),
+                ];
+                let mut extra_where = String::from(
+                    " AND (canonical_edges.t_valid IS NULL OR canonical_edges.t_valid<=?5) \
+                      AND (canonical_edges.t_invalid IS NULL OR canonical_edges.t_invalid>?5)",
+                );
+                for (idx, pred) in pushed_edge_predicates.iter().enumerate() {
+                    append_cpv_exists_prefilter(
+                        "edge",
+                        "canonical_edges.write_cursor",
+                        &format!("cpv_p{idx}"),
+                        pred,
+                        &mut params,
+                        &mut extra_where,
+                    );
+                }
+                let sql = format!(
+                    "SELECT canonical_edges.t_invalid,canonical_edges.properties \
+                     FROM canonical_edges INDEXED BY {index_name} \
+                     WHERE canonical_edges.scope=?1 AND canonical_edges.{anchor_col}=?2 \
+                       AND canonical_edges.superseded_at IS NULL \
+                       AND canonical_edges.kind=?3 AND canonical_edges.{target_col}=?4{extra_where}"
+                );
+                if run_probe(&sql, &params, work_units)? {
+                    return Ok(true);
+                }
+            }
+            return Ok(false);
+        }
+
+        // Unconstrained edge_kinds: seek from the spoke (`target_id`) side using the reverse
+        // covering index so superhubs at `anchor_id` are never scanned.
+        let (rev_index, rev_target_col, rev_anchor_col) = match check_dir {
+            TraversalDirection::Outgoing => {
+                // Edge is (anchor_id -> target_id): seek to_active_idx on (scope, to_id=target_id, [kind<lim], from_id=anchor_id).
+                ("canonical_edges_scope_to_active_idx", "to_id", "from_id")
+            }
+            TraversalDirection::Incoming => {
+                // Edge is (target_id -> anchor_id): seek from_active_idx on (scope, from_id=target_id, [kind<lim], to_id=anchor_id).
+                ("canonical_edges_scope_from_active_idx", "from_id", "to_id")
+            }
+            TraversalDirection::Both => unreachable!(),
+        };
+        let mut params = vec![
+            Value::Text(hop_scope.to_string()),
+            Value::Text(target_id.to_string()),
+            Value::Text(anchor_id.to_string()),
+            Value::Integer(edge_now),
+        ];
+        let mut extra_where = String::new();
+        if let Some(lim) = kind_upper_exclusive {
+            params.push(Value::Text(lim.to_string()));
+            let k_idx = params.len();
+            extra_where.push_str(&format!(" AND canonical_edges.kind<?{k_idx}"));
+        }
+        extra_where.push_str(
+            " AND (canonical_edges.t_valid IS NULL OR canonical_edges.t_valid<=?4) \
+              AND (canonical_edges.t_invalid IS NULL OR canonical_edges.t_invalid>?4)",
+        );
+        for (idx, pred) in pushed_edge_predicates.iter().enumerate() {
+            append_cpv_exists_prefilter(
+                "edge",
+                "canonical_edges.write_cursor",
+                &format!("cpv_r{idx}"),
+                pred,
+                &mut params,
+                &mut extra_where,
+            );
+        }
+        let sql = format!(
+            "SELECT canonical_edges.t_invalid,canonical_edges.properties \
+             FROM canonical_edges INDEXED BY {rev_index} \
+             WHERE canonical_edges.scope=?1 AND canonical_edges.{rev_target_col}=?2 \
+               AND canonical_edges.superseded_at IS NULL \
+               AND canonical_edges.{rev_anchor_col}=?3{extra_where}"
+        );
+        run_probe(&sql, &params, work_units)
+    };
+
+    // 1. Earlier seeds in the same hop_scope (all allowed directions & kinds).
+    let allowed_dirs: &[TraversalDirection] = match request.direction {
+        TraversalDirection::Outgoing => &[TraversalDirection::Outgoing],
+        TraversalDirection::Incoming => &[TraversalDirection::Incoming],
+        TraversalDirection::Both => &[TraversalDirection::Outgoing, TraversalDirection::Incoming],
+    };
+    for prev_idx in 0..current_seed_index {
+        if seed_entries[prev_idx].scopes[0] != hop_scope {
+            continue;
+        }
+        for &dir in allowed_dirs {
+            if check_arm(&seeds[prev_idx].logical_id, dir, None, work_units)? {
+                return Ok(true);
+            }
+        }
+    }
+
+    // 2. Current seed's Outgoing arm when currently scanning Incoming under Both.
+    if current_dir == TraversalDirection::Incoming
+        && request.direction == TraversalDirection::Both
+        && check_arm(
+            &seeds[current_seed_index].logical_id,
+            TraversalDirection::Outgoing,
+            None,
+            work_units,
+        )?
+    {
+        return Ok(true);
+    }
+
+    // 3. Current seed + current direction for earlier kinds (`kind < current_kind`).
+    let can_have_earlier_kind = sorted_edge_kinds.is_empty()
+        || sorted_edge_kinds.first().is_some_and(|&first| first < current_kind);
+    if can_have_earlier_kind
+        && check_arm(
+            &seeds[current_seed_index].logical_id,
+            current_dir,
+            Some(current_kind),
+            work_units,
+        )?
+    {
+        return Ok(true);
+    }
+
+    Ok(false)
+}
+
+/// Schema-42 covering-index streaming depth-1 execution path (`max_depth == 1`, `Current`,
+/// single-scope-per-seed). Streams edges lazily in exact public origin order without
+/// materializing high-fanout hubs, stopping immediately on `result_limit + 1` surviving targets.
+#[allow(clippy::too_many_arguments)]
+fn execute_depth1_streaming(
+    tx: &Connection,
+    request: &GraphExpandRequestV1,
+    context: &frozen_read::ReadContextV1,
+    view: FrozenView,
+    scope: &crate::scope::ScopePredicate,
+    seeds: &[ResolvedGraphSeedV1],
+    seed_entries: &[ResolvedSeedInternal],
+    all_seed_ids: &HashSet<(String, String)>,
+    after_keyset: Option<&GraphExpandKeyset>,
+    pushed_edge_predicates: &[&PropertyPredicate],
+    pushed_target_predicates: &[&PropertyPredicate],
+    #[cfg(feature = "test-hooks")] test_controls: &GraphExpandReaderControlsForTest,
+) -> Result<(Vec<GraphCandidate>, u64), EngineError> {
+    let result_limit = request.result_limit as usize;
+    let retain_cap = result_limit.saturating_add(1);
+    let edge_now = view.edge_now();
+    let mut work_units = 0_u64;
+    let mut selected: Vec<GraphCandidate> = Vec::with_capacity(retain_cap);
+    let mut emitted_this_page: HashSet<(String, String)> = HashSet::new();
+    let mut rejected_targets: HashSet<(String, String)> = HashSet::new();
+
+    let mut sorted_edge_kinds: Vec<&str> = request.edge_kinds.iter().map(String::as_str).collect();
+    sorted_edge_kinds.sort_unstable();
+    sorted_edge_kinds.dedup();
+
+    let can_revisit_target = sorted_edge_kinds.len() != 1
+        || request.direction == TraversalDirection::Both
+        || seeds.len() > 1;
+    let need_earlier_dedup = after_keyset.is_some() && can_revisit_target;
+
+    let directions: &[TraversalDirection] = match request.direction {
+        TraversalDirection::Outgoing => &[TraversalDirection::Outgoing],
+        TraversalDirection::Incoming => &[TraversalDirection::Incoming],
+        TraversalDirection::Both => &[TraversalDirection::Outgoing, TraversalDirection::Incoming],
+    };
+
+    #[cfg(feature = "test-hooks")]
+    observe_retained_graph_state(test_controls, 0, seed_entries.len(), all_seed_ids.len(), 0);
+
+    'outer: for (seed_index, seed_entry) in seed_entries.iter().enumerate() {
+        let seed = &seeds[seed_index];
+        if let Some(after) = after_keyset {
+            if seed.seed_ordinal < after.seed_ordinal {
+                continue;
+            }
+        }
+        let hop_scope = &seed_entry.scopes[0];
+        let hop_scope_idx = scope_index_for(scope, hop_scope).ok_or(EngineError::Storage)?;
+        let hop_scope_predicate = crate::scope::ScopePredicate::single_for_query(hop_scope);
+
+        for &arm_dir in directions {
+            let after_on_this_seed =
+                after_keyset.filter(|after| after.seed_ordinal == seed.seed_ordinal);
+            if let Some(after) = after_on_this_seed {
+                if direction_rank(arm_dir) < after.terminal_direction {
+                    continue;
+                }
+            }
+            let after_on_this_arm: Option<(&str, &str)> = after_on_this_seed
+                .filter(|after| direction_rank(arm_dir) == after.terminal_direction)
+                .map(|after| (after.terminal_edge_kind.as_str(), after.target_logical_id.as_str()));
+
+            // Build the exact ordered list of covering-index sub-queries for this (seed, dir).
+            let mut sub_bounds: Vec<StreamingD1KindBound<'_>> = Vec::new();
+            if sorted_edge_kinds.is_empty() {
+                if let Some((after_kind, after_target)) = after_on_this_arm {
+                    sub_bounds.push(StreamingD1KindBound::Eq {
+                        kind: after_kind,
+                        after_target: Some(after_target),
+                    });
+                    sub_bounds.push(StreamingD1KindBound::Gt(after_kind));
+                } else {
+                    sub_bounds.push(StreamingD1KindBound::Any);
+                }
+            } else {
+                for &k in &sorted_edge_kinds {
+                    if let Some((after_kind, after_target)) = after_on_this_arm {
+                        if k < after_kind {
+                            continue;
+                        }
+                        if k == after_kind {
+                            sub_bounds.push(StreamingD1KindBound::Eq {
+                                kind: k,
+                                after_target: Some(after_target),
+                            });
+                        } else {
+                            sub_bounds
+                                .push(StreamingD1KindBound::Eq { kind: k, after_target: None });
+                        }
+                    } else {
+                        sub_bounds.push(StreamingD1KindBound::Eq { kind: k, after_target: None });
+                    }
+                }
+            }
+
+            let evaluate_group = |group: &StreamingEdgeGroup,
+                                  work_units: &mut u64,
+                                  selected: &mut Vec<GraphCandidate>,
+                                  emitted_this_page: &mut HashSet<(String, String)>,
+                                  rejected_targets: &mut HashSet<(String, String)>|
+             -> Result<bool, EngineError> {
+                let Some(winning) = group.best_edge.as_ref() else {
+                    return Ok(false);
+                };
+                let next_key = (hop_scope.clone(), group.target_id.clone());
+                if all_seed_ids.contains(&next_key)
+                    || emitted_this_page.contains(&next_key)
+                    || rejected_targets.contains(&next_key)
+                {
+                    return Ok(false);
+                }
+                let Some(LoadedNodeRow {
+                    kind,
+                    body,
+                    write_cursor,
+                    properties: node_properties,
+                    scope: _,
+                }) = load_node(
+                    tx,
+                    &group.target_id,
+                    view,
+                    &context.eligibility,
+                    &hop_scope_predicate,
+                    pushed_target_predicates,
+                    ResolvedHistoryCursor::Current,
+                )?
+                else {
+                    if can_revisit_target && rejected_targets.len() < 4096 {
+                        rejected_targets.insert(next_key);
+                    }
+                    return Ok(false);
+                };
+                if (!request.target_kinds.is_empty() && !request.target_kinds.contains(&kind))
+                    || (!request.target_predicates.is_empty()
+                        && !request
+                            .target_predicates
+                            .iter()
+                            .all(|pred| eval_property_predicate(node_properties.as_ref(), pred)))
+                {
+                    if can_revisit_target && rejected_targets.len() < 4096 {
+                        rejected_targets.insert(next_key);
+                    }
+                    return Ok(false);
+                }
+                if need_earlier_dedup
+                    && has_earlier_qualifying_edge(
+                        tx,
+                        request,
+                        seeds,
+                        seed_entries,
+                        seed_index,
+                        hop_scope,
+                        arm_dir,
+                        &group.kind,
+                        &group.target_id,
+                        &sorted_edge_kinds,
+                        edge_now,
+                        pushed_edge_predicates,
+                        work_units,
+                    )?
+                {
+                    if rejected_targets.len() < 4096 {
+                        rejected_targets.insert(next_key);
+                    }
+                    return Ok(false);
+                }
+                let origin = GraphOriginV1 {
+                    schema_version: 1,
+                    seed_logical_id: seed.logical_id.clone(),
+                    seed_ordinal: seed.seed_ordinal,
+                    predecessor_logical_id: seed.logical_id.clone(),
+                    target_logical_id: group.target_id.clone(),
+                    hop_count: 1,
+                    terminal_edge_kind: group.kind.clone(),
+                    terminal_direction: arm_dir,
+                    terminal_edge_properties: winning.properties.clone(),
+                };
+                emitted_this_page.insert(next_key);
+                selected.push(GraphCandidate {
+                    target: GraphTargetV1 {
+                        schema_version: 1,
+                        logical_id: group.target_id.clone(),
+                        kind,
+                        body,
+                        write_cursor,
+                        properties: node_properties,
+                        origin,
+                    },
+                    terminal_edge_cursor: winning.write_cursor,
+                    scope_idx: hop_scope_idx,
+                });
+                Ok(true)
+            };
+
+            for kind_bound in sub_bounds {
+                let query = build_streaming_d1_arm_query(
+                    &seed.logical_id,
+                    hop_scope,
+                    request.direction,
+                    arm_dir,
+                    kind_bound,
+                    edge_now,
+                    pushed_edge_predicates,
+                );
+                let mut stmt = tx.prepare_cached(&query.sql).map_err(|_| EngineError::Storage)?;
+                let mut rows = stmt
+                    .query(rusqlite::params_from_iter(query.params.iter()))
+                    .map_err(|_| EngineError::Storage)?;
+                let mut pending: Option<StreamingEdgeGroup> = None;
+
+                while let Some(row) = rows.next().map_err(|_| EngineError::Storage)? {
+                    work_units = work_units.saturating_add(1);
+                    if work_units > request.max_work_units {
+                        return Err(graph_error(
+                            GraphExpansionErrorReasonV1::GraphExpansionBoundExceeded,
+                            "/maxWorkUnits",
+                        ));
+                    }
+                    let edge_cursor =
+                        u64::try_from(row.get::<_, i64>(0).map_err(|_| EngineError::Storage)?)
+                            .unwrap_or(0);
+                    let kind: String = row.get(1).map_err(|_| EngineError::Storage)?;
+                    let target_id: String = row.get(2).map_err(|_| EngineError::Storage)?;
+                    let logical_id: Option<String> =
+                        row.get(3).map_err(|_| EngineError::Storage)?;
+                    let t_invalid: Option<i64> = row.get(4).map_err(|_| EngineError::Storage)?;
+                    let properties = crate::properties::decode_properties_row_col(row, 5)
+                        .map_err(|_| EngineError::Storage)?;
+
+                    let same_group = pending
+                        .as_ref()
+                        .is_some_and(|g| g.kind == kind && g.target_id == target_id);
+                    if !same_group {
+                        if let Some(prev) = pending.take() {
+                            if !prev.probe_rejected && prev.best_edge.is_some() {
+                                let _ = evaluate_group(
+                                    &prev,
+                                    &mut work_units,
+                                    &mut selected,
+                                    &mut emitted_this_page,
+                                    &mut rejected_targets,
+                                )?;
+                                #[cfg(feature = "test-hooks")]
+                                observe_retained_graph_state(
+                                    test_controls,
+                                    1,
+                                    seed_entries.len(),
+                                    all_seed_ids.len(),
+                                    selected.len(),
+                                );
+                                if selected.len() >= retain_cap {
+                                    break 'outer;
+                                }
+                            }
+                        }
+                        pending = Some(StreamingEdgeGroup {
+                            kind,
+                            target_id,
+                            best_edge: None,
+                            probe_rejected: false,
+                        });
+                    }
+
+                    let group = pending.as_mut().expect("pending initialized");
+                    if group.probe_rejected {
+                        continue;
+                    }
+                    if t_invalid.is_some_and(|inv| inv <= edge_now) {
+                        continue;
+                    }
+                    if !request.edge_predicates.is_empty()
+                        && !request
+                            .edge_predicates
+                            .iter()
+                            .all(|pred| eval_property_predicate(properties.as_ref(), pred))
+                    {
+                        continue;
+                    }
+                    let candidate_edge =
+                        StreamingWinningEdge { logical_id, write_cursor: edge_cursor, properties };
+                    let replace = match group.best_edge.as_ref() {
+                        None => true,
+                        Some(existing) => {
+                            (
+                                candidate_edge.logical_id.as_deref().unwrap_or("").as_bytes(),
+                                candidate_edge.write_cursor,
+                            ) < (
+                                existing.logical_id.as_deref().unwrap_or("").as_bytes(),
+                                existing.write_cursor,
+                            )
+                        }
+                    };
+                    if replace {
+                        group.best_edge = Some(candidate_edge);
+                    }
+
+                    // Once `result_limit` returned targets are finalized, the `(result_limit + 1)`-th
+                    // target is only a `has_more` probe (its winning edge is truncated away), so
+                    // verify it immediately on its first qualifying edge to stop without reading an
+                    // extra row (`work_units == result_limit + 1` exact on unique-edge hubs).
+                    if selected.len() == result_limit && group.best_edge.is_some() {
+                        let accepted = evaluate_group(
+                            group,
+                            &mut work_units,
+                            &mut selected,
+                            &mut emitted_this_page,
+                            &mut rejected_targets,
+                        )?;
+                        #[cfg(feature = "test-hooks")]
+                        observe_retained_graph_state(
+                            test_controls,
+                            1,
+                            seed_entries.len(),
+                            all_seed_ids.len(),
+                            selected.len(),
+                        );
+                        if accepted && selected.len() >= retain_cap {
+                            break 'outer;
+                        }
+                        group.probe_rejected = true;
+                    }
+                }
+
+                drop(rows);
+                drop(stmt);
+
+                if let Some(prev) = pending.take() {
+                    if !prev.probe_rejected && prev.best_edge.is_some() {
+                        let _ = evaluate_group(
+                            &prev,
+                            &mut work_units,
+                            &mut selected,
+                            &mut emitted_this_page,
+                            &mut rejected_targets,
+                        )?;
+                        #[cfg(feature = "test-hooks")]
+                        observe_retained_graph_state(
+                            test_controls,
+                            1,
+                            seed_entries.len(),
+                            all_seed_ids.len(),
+                            selected.len(),
+                        );
+                        if selected.len() >= retain_cap {
+                            break 'outer;
+                        }
+                    }
+                }
+                #[cfg(feature = "test-hooks")]
+                observe_current_rss_peak(test_controls);
+            }
+        }
+    }
+
+    #[cfg(feature = "test-hooks")]
+    observe_current_rss_peak(test_controls);
+    #[cfg(feature = "test-hooks")]
+    observe_retained_graph_state(
+        test_controls,
+        0,
+        seed_entries.len(),
+        all_seed_ids.len(),
+        selected.len(),
+    );
+
+    Ok((selected, work_units))
 }
 
 fn map_projection_origin(origin: ProjectionGenerationOriginV1) -> GraphProjectionOriginV1 {
@@ -1229,6 +1953,11 @@ pub(crate) fn read_graph_expand_in_tx(
 ) -> Result<GraphExpandResultV1, EngineError> {
     let local_status_cache = projection_generation::ProjectionGenerationStatusCache::new(
         1,
+        false,
+        #[cfg(feature = "test-hooks")]
+        std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        #[cfg(feature = "test-hooks")]
+        std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
         #[cfg(feature = "test-hooks")]
         std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
     );
@@ -1464,314 +2193,368 @@ pub(crate) fn read_graph_expand_with_stop_words_in_tx(
                 .map(|seed_scope| (seed_scope.clone(), entry.public.logical_id.clone()))
         })
         .collect::<HashSet<_>>();
-    let retain_cap = (request.result_limit as usize).saturating_add(1);
-    let mut work_units = 0_u64;
-    let mut candidates: HashMap<(String, String), GraphCandidate> = HashMap::new();
-    let mut already_emitted: HashSet<(String, String)> = HashSet::new();
-    let mut worst_candidate_id: Option<(String, String)> = None;
-    let mut visited_by_seed = seed_entries
-        .iter()
-        .map(|entry| {
-            entry
-                .scopes
-                .iter()
-                .map(|seed_scope| (seed_scope.clone(), entry.public.logical_id.clone()))
-                .collect::<HashSet<_>>()
-        })
-        .collect::<Vec<_>>();
-    let mut frontier = seed_entries
-        .iter()
-        .enumerate()
-        .flat_map(|(index, entry)| {
-            entry
-                .scopes
-                .iter()
-                .map(move |seed_scope| (index, seed_scope.clone(), entry.public.logical_id.clone()))
-        })
-        .collect::<Vec<_>>();
-    for depth in 0..request.max_depth {
-        frontier.sort_by(|left, right| {
-            left.0
-                .cmp(&right.0)
-                .then_with(|| left.1.cmp(&right.1))
-                .then_with(|| left.2.as_bytes().cmp(right.2.as_bytes()))
-        });
-        #[cfg(feature = "test-hooks")]
-        let current_frontier_states = frontier.len();
-        let mut next_frontier = Vec::new();
-        #[cfg(feature = "test-hooks")]
-        observe_retained_graph_state(
+    let use_streaming_d1 = request.max_depth == 1
+        && matches!(history_cursor, ResolvedHistoryCursor::Current)
+        && seed_entries.iter().all(|s| s.scopes.len() == 1);
+    let (mut selected, work_units) = if use_streaming_d1 {
+        execute_depth1_streaming(
+            &tx,
+            request,
+            context,
+            view,
+            scope,
+            &seeds,
+            &seed_entries,
+            &all_seed_ids,
+            after_keyset.as_ref(),
+            &pushed_edge_predicates,
+            &pushed_target_predicates,
+            #[cfg(feature = "test-hooks")]
             test_controls,
-            0,
-            current_frontier_states,
-            visited_by_seed.iter().map(HashSet::len).sum(),
-            candidates.len(),
-        );
-        for (seed_index, hop_scope, current) in frontier {
-            let seed = &seeds[seed_index];
-            let remaining = request.max_work_units.saturating_sub(work_units);
-            let mut edges = load_incident_edges(
-                &tx,
-                &current,
-                &hop_scope,
-                request.direction,
-                edge_boundary,
-                &request.edge_kinds,
-                &pushed_edge_predicates,
-                remaining.saturating_add(1),
-            )?;
-            #[cfg(feature = "test-hooks")]
-            observe_current_rss_peak(test_controls);
-            #[cfg(feature = "test-hooks")]
-            observe_retained_graph_state(
-                test_controls,
-                edges.len(),
-                current_frontier_states.saturating_add(next_frontier.len()),
-                visited_by_seed.iter().map(HashSet::len).sum(),
-                candidates.len(),
-            );
-            if u64::try_from(edges.len()).unwrap_or(u64::MAX) > remaining {
-                return Err(graph_error(
-                    GraphExpansionErrorReasonV1::GraphExpansionBoundExceeded,
-                    "/maxWorkUnits",
-                ));
-            }
-            edges.sort_by(|left, right| {
-                let (left_direction, left_next) = direction_and_next(left);
-                let (right_direction, right_next) = direction_and_next(right);
-                (
-                    direction_rank(left_direction),
-                    left.kind.as_bytes(),
-                    left_next.as_bytes(),
-                    left.logical_id.as_deref().unwrap_or("").as_bytes(),
-                    left.write_cursor,
-                )
-                    .cmp(&(
-                        direction_rank(right_direction),
-                        right.kind.as_bytes(),
-                        right_next.as_bytes(),
-                        right.logical_id.as_deref().unwrap_or("").as_bytes(),
-                        right.write_cursor,
-                    ))
+        )?
+    } else {
+        let retain_cap = (request.result_limit as usize).saturating_add(1);
+        let mut work_units = 0_u64;
+        let mut candidates: HashMap<(String, String), GraphCandidate> = HashMap::new();
+        let mut already_emitted: HashSet<(String, String)> = HashSet::new();
+        let mut worst_candidate_id: Option<(String, String)> = None;
+        let mut visited_by_seed = seed_entries
+            .iter()
+            .map(|entry| {
+                entry
+                    .scopes
+                    .iter()
+                    .map(|seed_scope| (seed_scope.clone(), entry.public.logical_id.clone()))
+                    .collect::<HashSet<_>>()
+            })
+            .collect::<Vec<_>>();
+        let mut frontier = seed_entries
+            .iter()
+            .enumerate()
+            .flat_map(|(index, entry)| {
+                entry.scopes.iter().map(move |seed_scope| {
+                    (index, seed_scope.clone(), entry.public.logical_id.clone())
+                })
+            })
+            .collect::<Vec<_>>();
+        for depth in 0..request.max_depth {
+            frontier.sort_by(|left, right| {
+                left.0
+                    .cmp(&right.0)
+                    .then_with(|| left.1.cmp(&right.1))
+                    .then_with(|| left.2.as_bytes().cmp(right.2.as_bytes()))
             });
+            let current_frontier_len = frontier.len();
             #[cfg(feature = "test-hooks")]
-            observe_current_rss_peak(test_controls);
+            let current_frontier_states = current_frontier_len;
+            let mut next_frontier = Vec::new();
             #[cfg(feature = "test-hooks")]
             observe_retained_graph_state(
                 test_controls,
-                edges.len(),
-                current_frontier_states.saturating_add(next_frontier.len()),
+                0,
+                current_frontier_states,
                 visited_by_seed.iter().map(HashSet::len).sum(),
                 candidates.len(),
             );
-            for edge in edges {
-                work_units += 1;
-                if !request.edge_kinds.is_empty()
-                    && !request.edge_kinds.iter().any(|k| k.as_str() == &*edge.kind)
-                {
-                    continue;
-                }
-                let edge_visible_at_history = match history_cursor {
-                    ResolvedHistoryCursor::Current => edge.superseded_at.is_none(),
-                    ResolvedHistoryCursor::AsOf(as_of) => {
-                        edge.write_cursor <= as_of
-                            && edge.superseded_at.is_none_or(|sup| sup > as_of_sql_i64(as_of))
-                    }
-                };
-                if !edge_visible_at_history
-                    || edge.t_invalid.is_some_and(|invalid| invalid <= view.edge_now())
-                {
-                    continue;
-                }
-                // Always verify inline edge_predicates before visited_by_seed and terminal skip
-                // so rejected edges never poison parallel edges and body-only JSON never leaks.
-                if !request.edge_predicates.is_empty()
-                    && !request
-                        .edge_predicates
-                        .iter()
-                        .all(|pred| eval_property_predicate(edge.properties.as_deref(), pred))
-                {
-                    continue;
-                }
-                let (terminal_direction, next) = direction_and_next(&edge);
-                let next_key = (hop_scope.clone(), next.to_string());
-                let hop_scope_idx =
-                    scope_index_for(scope, &hop_scope).ok_or(EngineError::Storage)?;
-                if depth + 1 < request.max_depth
-                    && !visited_by_seed[seed_index].insert(next_key.clone())
-                {
-                    continue;
-                }
-                let is_terminal_depth = depth + 1 == request.max_depth;
-                if is_terminal_depth {
-                    if all_seed_ids.contains(&next_key) || already_emitted.contains(&next_key) {
-                        continue;
-                    }
-                    if candidates.len() >= retain_cap {
-                        if let Some(existing) = candidates.get(&next_key) {
-                            if !origin_key_with_scope_lt(
-                                depth + 1,
-                                seed.seed_ordinal,
-                                &current,
-                                terminal_direction,
-                                &edge.kind,
-                                next,
-                                hop_scope_idx,
-                                &existing.target.origin,
-                                existing.scope_idx,
-                            ) {
-                                continue;
-                            }
-                        } else {
-                            let worst_id = worst_candidate_id.get_or_insert_with(|| {
-                                candidates
-                                    .iter()
-                                    .max_by(|(_, left), (_, right)| {
-                                        origin_with_scope_cmp(left, right)
-                                    })
-                                    .map(|(key, _)| key.clone())
-                                    .expect("result limit is validated nonzero")
-                            });
-                            let worst_cand = &candidates[worst_id];
-                            if !origin_key_with_scope_lt(
-                                depth + 1,
-                                seed.seed_ordinal,
-                                &current,
-                                terminal_direction,
-                                &edge.kind,
-                                next,
-                                hop_scope_idx,
-                                &worst_cand.target.origin,
-                                worst_cand.scope_idx,
-                            ) {
-                                continue;
-                            }
-                        }
-                    }
-                }
-                // Only push target_predicates into SQL at terminal depth; intermediate nodes
-                // failing target_predicates must still load and extend multi-hop walks.
-                let hop_target_cpv: &[&PropertyPredicate] =
-                    if is_terminal_depth { &pushed_target_predicates } else { &[] };
-                let hop_scope_predicate =
-                    crate::scope::ScopePredicate::single_for_query(&hop_scope);
-                let Some(LoadedNodeRow {
-                    kind,
-                    body,
-                    write_cursor,
-                    properties: node_properties,
-                    scope: _,
-                }) = load_node(
+            for (seed_index, hop_scope, current) in frontier {
+                let seed = &seeds[seed_index];
+                let remaining = request.max_work_units.saturating_sub(work_units);
+                let mut edges = load_incident_edges(
                     &tx,
-                    next,
-                    view,
-                    &context.eligibility,
-                    &hop_scope_predicate,
-                    hop_target_cpv,
-                    history_cursor,
-                )?
-                else {
-                    continue;
-                };
-                if !is_terminal_depth {
-                    next_frontier.push((seed_index, hop_scope.clone(), next.to_string()));
-                }
-                if all_seed_ids.contains(&next_key)
-                    || (!request.target_kinds.is_empty() && !request.target_kinds.contains(&kind))
-                    || (!request.target_predicates.is_empty()
-                        && !request
-                            .target_predicates
-                            .iter()
-                            .all(|pred| eval_property_predicate(node_properties.as_ref(), pred)))
-                {
-                    continue;
-                }
-                let next_owned = next.to_string();
-                let origin = GraphOriginV1 {
-                    schema_version: 1,
-                    seed_logical_id: seed.logical_id.clone(),
-                    seed_ordinal: seed.seed_ordinal,
-                    predecessor_logical_id: current.clone(),
-                    target_logical_id: next_owned.clone(),
-                    hop_count: depth + 1,
-                    terminal_edge_kind: edge.kind.into_string(),
-                    terminal_direction,
-                    terminal_edge_properties: edge.properties.map(|props| *props),
-                };
-                if let Some(after) = after_keyset.as_ref() {
-                    if !origin_with_scope_gt_keyset(&origin, hop_scope_idx, after) {
-                        already_emitted.insert(next_key.clone());
-                        if candidates.remove(&next_key).is_some() {
-                            worst_candidate_id = None;
-                        }
-                        continue;
-                    }
-                    if already_emitted.contains(&next_key) {
-                        continue;
-                    }
-                }
-                let target = GraphTargetV1 {
-                    schema_version: 1,
-                    logical_id: next_owned,
-                    kind,
-                    body,
-                    write_cursor,
-                    properties: node_properties,
-                    origin,
-                };
-                let candidate = GraphCandidate {
-                    target,
-                    terminal_edge_cursor: edge.write_cursor,
-                    scope_idx: hop_scope_idx,
-                };
-                if let Some(existing) = candidates.get_mut(&next_key) {
-                    if origin_with_scope_cmp(&candidate, existing).is_lt() {
-                        *existing = candidate;
-                        worst_candidate_id = None;
-                    }
-                } else if candidates.len() < retain_cap {
-                    candidates.insert(next_key, candidate);
-                    worst_candidate_id = None;
-                } else {
-                    let worst = worst_candidate_id.take().unwrap_or_else(|| {
-                        candidates
-                            .iter()
-                            .max_by(|(_, left), (_, right)| origin_with_scope_cmp(left, right))
-                            .map(|(key, _)| key.clone())
-                            .expect("result limit is validated nonzero")
-                    });
-                    if origin_with_scope_cmp(&candidate, &candidates[&worst]).is_lt() {
-                        candidates.remove(&worst);
-                        candidates.insert(next_key, candidate);
-                        worst_candidate_id = None;
-                    } else {
-                        worst_candidate_id = Some(worst);
-                    }
-                }
+                    &current,
+                    &hop_scope,
+                    request.direction,
+                    edge_boundary,
+                    &request.edge_kinds,
+                    &pushed_edge_predicates,
+                    remaining.saturating_add(1),
+                )?;
+                #[cfg(feature = "test-hooks")]
+                observe_current_rss_peak(test_controls);
                 #[cfg(feature = "test-hooks")]
                 observe_retained_graph_state(
                     test_controls,
-                    0,
+                    edges.len(),
                     current_frontier_states.saturating_add(next_frontier.len()),
                     visited_by_seed.iter().map(HashSet::len).sum(),
                     candidates.len(),
                 );
+                if u64::try_from(edges.len()).unwrap_or(u64::MAX) > remaining {
+                    return Err(graph_error(
+                        GraphExpansionErrorReasonV1::GraphExpansionBoundExceeded,
+                        "/maxWorkUnits",
+                    ));
+                }
+                edges.sort_by(|left, right| {
+                    let (left_direction, left_next) = direction_and_next(left);
+                    let (right_direction, right_next) = direction_and_next(right);
+                    (
+                        direction_rank(left_direction),
+                        left.kind.as_bytes(),
+                        left_next.as_bytes(),
+                        left.logical_id.as_deref().unwrap_or("").as_bytes(),
+                        left.write_cursor,
+                    )
+                        .cmp(&(
+                            direction_rank(right_direction),
+                            right.kind.as_bytes(),
+                            right_next.as_bytes(),
+                            right.logical_id.as_deref().unwrap_or("").as_bytes(),
+                            right.write_cursor,
+                        ))
+                });
+                #[cfg(feature = "test-hooks")]
+                observe_current_rss_peak(test_controls);
+                #[cfg(feature = "test-hooks")]
+                observe_retained_graph_state(
+                    test_controls,
+                    edges.len(),
+                    current_frontier_states.saturating_add(next_frontier.len()),
+                    visited_by_seed.iter().map(HashSet::len).sum(),
+                    candidates.len(),
+                );
+                let is_terminal_depth = depth + 1 == request.max_depth;
+                // Exact single-frontier pre-hydration cursor skip: when only one frontier entry
+                // exists at terminal depth and a target appears on exactly one incident edge
+                // (`freq == 1`), skipping `origin <= after_keyset` before `load_node` cannot affect
+                // any later edge or frontier entry.
+                let single_frontier_next_freq: Option<HashMap<String, usize>> =
+                    if is_terminal_depth && after_keyset.is_some() && current_frontier_len == 1 {
+                        let mut freq: HashMap<String, usize> = HashMap::with_capacity(edges.len());
+                        for edge in &edges {
+                            *freq.entry(edge.next_logical_id.to_string()).or_insert(0) += 1;
+                        }
+                        Some(freq)
+                    } else {
+                        None
+                    };
+                for edge in edges {
+                    work_units += 1;
+                    if !request.edge_kinds.is_empty()
+                        && !request.edge_kinds.iter().any(|k| k.as_str() == &*edge.kind)
+                    {
+                        continue;
+                    }
+                    let edge_visible_at_history = match history_cursor {
+                        ResolvedHistoryCursor::Current => edge.superseded_at.is_none(),
+                        ResolvedHistoryCursor::AsOf(as_of) => {
+                            edge.write_cursor <= as_of
+                                && edge.superseded_at.is_none_or(|sup| sup > as_of_sql_i64(as_of))
+                        }
+                    };
+                    if !edge_visible_at_history
+                        || edge.t_invalid.is_some_and(|invalid| invalid <= view.edge_now())
+                    {
+                        continue;
+                    }
+                    // Always verify inline edge_predicates before visited_by_seed and terminal skip
+                    // so rejected edges never poison parallel edges and body-only JSON never leaks.
+                    if !request.edge_predicates.is_empty()
+                        && !request
+                            .edge_predicates
+                            .iter()
+                            .all(|pred| eval_property_predicate(edge.properties.as_deref(), pred))
+                    {
+                        continue;
+                    }
+                    let (terminal_direction, next) = direction_and_next(&edge);
+                    let next_key = (hop_scope.clone(), next.to_string());
+                    let hop_scope_idx =
+                        scope_index_for(scope, &hop_scope).ok_or(EngineError::Storage)?;
+                    if depth + 1 < request.max_depth
+                        && !visited_by_seed[seed_index].insert(next_key.clone())
+                    {
+                        continue;
+                    }
+                    if is_terminal_depth {
+                        if all_seed_ids.contains(&next_key) || already_emitted.contains(&next_key) {
+                            continue;
+                        }
+                        if let (Some(after), Some(freq_map)) =
+                            (after_keyset.as_ref(), single_frontier_next_freq.as_ref())
+                        {
+                            if freq_map.get(next).copied().unwrap_or(0) == 1
+                                && !origin_key_with_scope_gt_keyset(
+                                    depth + 1,
+                                    seed.seed_ordinal,
+                                    &current,
+                                    terminal_direction,
+                                    &edge.kind,
+                                    next,
+                                    hop_scope_idx,
+                                    after,
+                                )
+                            {
+                                continue;
+                            }
+                        }
+                        if candidates.len() >= retain_cap {
+                            if let Some(existing) = candidates.get(&next_key) {
+                                if !origin_key_with_scope_lt(
+                                    depth + 1,
+                                    seed.seed_ordinal,
+                                    &current,
+                                    terminal_direction,
+                                    &edge.kind,
+                                    next,
+                                    hop_scope_idx,
+                                    &existing.target.origin,
+                                    existing.scope_idx,
+                                ) {
+                                    continue;
+                                }
+                            } else {
+                                let worst_id = worst_candidate_id.get_or_insert_with(|| {
+                                    candidates
+                                        .iter()
+                                        .max_by(|(_, left), (_, right)| {
+                                            origin_with_scope_cmp(left, right)
+                                        })
+                                        .map(|(key, _)| key.clone())
+                                        .expect("result limit is validated nonzero")
+                                });
+                                let worst_cand = &candidates[worst_id];
+                                if !origin_key_with_scope_lt(
+                                    depth + 1,
+                                    seed.seed_ordinal,
+                                    &current,
+                                    terminal_direction,
+                                    &edge.kind,
+                                    next,
+                                    hop_scope_idx,
+                                    &worst_cand.target.origin,
+                                    worst_cand.scope_idx,
+                                ) {
+                                    continue;
+                                }
+                            }
+                        }
+                    }
+                    // Only push target_predicates into SQL at terminal depth; intermediate nodes
+                    // failing target_predicates must still load and extend multi-hop walks.
+                    let hop_target_cpv: &[&PropertyPredicate] =
+                        if is_terminal_depth { &pushed_target_predicates } else { &[] };
+                    let hop_scope_predicate =
+                        crate::scope::ScopePredicate::single_for_query(&hop_scope);
+                    let Some(LoadedNodeRow {
+                        kind,
+                        body,
+                        write_cursor,
+                        properties: node_properties,
+                        scope: _,
+                    }) = load_node(
+                        &tx,
+                        next,
+                        view,
+                        &context.eligibility,
+                        &hop_scope_predicate,
+                        hop_target_cpv,
+                        history_cursor,
+                    )?
+                    else {
+                        continue;
+                    };
+                    if !is_terminal_depth {
+                        next_frontier.push((seed_index, hop_scope.clone(), next.to_string()));
+                    }
+                    if all_seed_ids.contains(&next_key)
+                        || (!request.target_kinds.is_empty()
+                            && !request.target_kinds.contains(&kind))
+                        || (!request.target_predicates.is_empty()
+                            && !request.target_predicates.iter().all(|pred| {
+                                eval_property_predicate(node_properties.as_ref(), pred)
+                            }))
+                    {
+                        continue;
+                    }
+                    let next_owned = next.to_string();
+                    let origin = GraphOriginV1 {
+                        schema_version: 1,
+                        seed_logical_id: seed.logical_id.clone(),
+                        seed_ordinal: seed.seed_ordinal,
+                        predecessor_logical_id: current.clone(),
+                        target_logical_id: next_owned.clone(),
+                        hop_count: depth + 1,
+                        terminal_edge_kind: edge.kind.into_string(),
+                        terminal_direction,
+                        terminal_edge_properties: edge.properties.map(|props| *props),
+                    };
+                    if let Some(after) = after_keyset.as_ref() {
+                        if !origin_with_scope_gt_keyset(&origin, hop_scope_idx, after) {
+                            already_emitted.insert(next_key.clone());
+                            if candidates.remove(&next_key).is_some() {
+                                worst_candidate_id = None;
+                            }
+                            continue;
+                        }
+                        if already_emitted.contains(&next_key) {
+                            continue;
+                        }
+                    }
+                    let target = GraphTargetV1 {
+                        schema_version: 1,
+                        logical_id: next_owned,
+                        kind,
+                        body,
+                        write_cursor,
+                        properties: node_properties,
+                        origin,
+                    };
+                    let candidate = GraphCandidate {
+                        target,
+                        terminal_edge_cursor: edge.write_cursor,
+                        scope_idx: hop_scope_idx,
+                    };
+                    if let Some(existing) = candidates.get_mut(&next_key) {
+                        if origin_with_scope_cmp(&candidate, existing).is_lt() {
+                            *existing = candidate;
+                            worst_candidate_id = None;
+                        }
+                    } else if candidates.len() < retain_cap {
+                        candidates.insert(next_key, candidate);
+                        worst_candidate_id = None;
+                    } else {
+                        let worst = worst_candidate_id.take().unwrap_or_else(|| {
+                            candidates
+                                .iter()
+                                .max_by(|(_, left), (_, right)| origin_with_scope_cmp(left, right))
+                                .map(|(key, _)| key.clone())
+                                .expect("result limit is validated nonzero")
+                        });
+                        if origin_with_scope_cmp(&candidate, &candidates[&worst]).is_lt() {
+                            candidates.remove(&worst);
+                            candidates.insert(next_key, candidate);
+                            worst_candidate_id = None;
+                        } else {
+                            worst_candidate_id = Some(worst);
+                        }
+                    }
+                    #[cfg(feature = "test-hooks")]
+                    observe_retained_graph_state(
+                        test_controls,
+                        0,
+                        current_frontier_states.saturating_add(next_frontier.len()),
+                        visited_by_seed.iter().map(HashSet::len).sum(),
+                        candidates.len(),
+                    );
+                }
+                #[cfg(feature = "test-hooks")]
+                observe_current_rss_peak(test_controls);
             }
+            frontier = next_frontier;
             #[cfg(feature = "test-hooks")]
-            observe_current_rss_peak(test_controls);
+            observe_retained_graph_state(
+                test_controls,
+                0,
+                frontier.len(),
+                visited_by_seed.iter().map(HashSet::len).sum(),
+                candidates.len(),
+            );
         }
-        frontier = next_frontier;
-        #[cfg(feature = "test-hooks")]
-        observe_retained_graph_state(
-            test_controls,
-            0,
-            frontier.len(),
-            visited_by_seed.iter().map(HashSet::len).sum(),
-            candidates.len(),
-        );
-    }
-    let mut selected = candidates.into_values().collect::<Vec<_>>();
-    selected.sort_by(origin_with_scope_cmp);
+        let mut selected = candidates.into_values().collect::<Vec<_>>();
+        selected.sort_by(origin_with_scope_cmp);
+        (selected, work_units)
+    };
     let has_more = selected.len() > request.result_limit as usize;
     selected.truncate(request.result_limit as usize);
     let (complete, truncation_reason, next_cursor) = if has_more {

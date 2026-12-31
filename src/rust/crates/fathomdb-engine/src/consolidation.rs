@@ -93,6 +93,7 @@ impl Engine {
     ) -> Result<ConsolidateReceipt, EngineError> {
         self.require_writable()?;
         let _operation = self.ensure_open()?;
+        self.projection_generation_status_cache.invalidate_provenance_watermark();
         // Reuse the shared transport verbatim; remap its (Extractor-flavoured)
         // transport error to the task-specific Consolidator leaf.
         let mut session = self

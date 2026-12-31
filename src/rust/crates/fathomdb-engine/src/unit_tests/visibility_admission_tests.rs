@@ -62,7 +62,8 @@ fn projection_and_noncoalesced_writers_refuse_external_armed_state() {
             connection,
             &[],
             &opened.engine.projection_runtime.shared,
-            0
+            0,
+            None,
         )
         .is_err());
         assert_eq!(connection.total_changes(), changes);

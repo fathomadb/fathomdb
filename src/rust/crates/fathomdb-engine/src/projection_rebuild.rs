@@ -66,6 +66,7 @@ impl Engine {
         // drain durable pending work while unfrozen so calling `rebuild_*` immediately
         // after a write cannot deadlock against a freshly frozen dispatcher, then freeze
         // new scans and confirm zero in-flight workers before truncating shadow rows.
+        self.projection_generation_status_cache.invalidate_provenance_watermark();
         self.drain_projections_only(REBUILD_DRAIN_TIMEOUT_MS)?;
         self.projection_runtime.set_frozen(true);
         // Drain MUST succeed: rebuild_shadow_state truncates shadow rows,
@@ -126,6 +127,8 @@ impl Engine {
             .map_err(|_| EngineError::Storage)?
             == VectorRetentionMode::ActiveOnly;
         const REBUILD_STREAM_BATCH_ROWS: usize = 4_096;
+        let mut terminal_batch: Vec<(u64, crate::ProjectionTerminalOwnerKind)> =
+            Vec::with_capacity(REBUILD_STREAM_BATCH_ROWS);
         let mut last_node_cursor: Option<i64> = None;
         loop {
             let page = index_projector::canonical_node_rows_page(
@@ -157,7 +160,7 @@ impl Engine {
                     registry.as_ref(),
                     Some(&mut fts_dirty),
                     Some(&mut vector_kind_cache),
-                    None,
+                    Some(&mut terminal_batch),
                     None,
                     skip_vector_and_terminate,
                 )
@@ -165,6 +168,14 @@ impl Engine {
                 if include_fts {
                     rows_rebuilt = rows_rebuilt.saturating_add(1);
                 }
+            }
+            if !terminal_batch.is_empty() {
+                crate::projection_commit::record_up_to_date_projection_terminals_batch(
+                    &tx,
+                    &terminal_batch,
+                )
+                .map_err(|_| EngineError::Storage)?;
+                terminal_batch.clear();
             }
             if page_len < REBUILD_STREAM_BATCH_ROWS {
                 break;
@@ -174,6 +185,11 @@ impl Engine {
         // (G11 search_index_edges). Stream in 4,096-row keyset batches so peak
         // memory stays O(batch) rather than O(canonical_edges).
         let now_epoch = current_epoch_seconds();
+        let has_source_deps: bool = tx
+            .query_row("SELECT EXISTS(SELECT 1 FROM _fathomdb_source_dependencies)", [], |row| {
+                row.get(0)
+            })
+            .map_err(|_| EngineError::Storage)?;
         let mut last_edge_cursor: Option<i64> = None;
         loop {
             let page = index_projector::canonical_edge_rows_page(
@@ -195,11 +211,13 @@ impl Engine {
             } in page
             {
                 last_edge_cursor = Some(cursor);
-                if !dependency_closure::projection_owner_is_eligible_at(
-                    &tx,
-                    cursor as u64,
-                    now_epoch,
-                )? {
+                if has_source_deps
+                    && !dependency_closure::projection_owner_is_eligible_at(
+                        &tx,
+                        cursor as u64,
+                        now_epoch,
+                    )?
+                {
                     continue;
                 }
                 let has_body = body.is_some();
@@ -214,13 +232,21 @@ impl Engine {
                     superseded_at.is_none(),
                     registry.as_ref(),
                     Some(&mut fts_dirty),
-                    None,
+                    Some(&mut terminal_batch),
                     skip_vector_and_terminate,
                 )
                 .map_err(|_| EngineError::Storage)?;
                 if include_fts && has_body {
                     rows_rebuilt = rows_rebuilt.saturating_add(1);
                 }
+            }
+            if !terminal_batch.is_empty() {
+                crate::projection_commit::record_up_to_date_projection_terminals_batch(
+                    &tx,
+                    &terminal_batch,
+                )
+                .map_err(|_| EngineError::Storage)?;
+                terminal_batch.clear();
             }
             if page_len < REBUILD_STREAM_BATCH_ROWS {
                 break;

@@ -692,22 +692,31 @@ fn slice30_100k_nodes_1m_edges_100k_vectors_high_scale_qualification() {
             if e.reason == ProjectionGenerationErrorReason::ProjectionGenerationCorrupt => {}
         other => panic!("100k/1M tamper must fail status() closed, got {other:?}"),
     }
-    let dpi_tamper = engine
-        .check_data_plane_integrity(
-            DataPlaneIntegrityRequestV1::new(
-                vec![DataPlaneIntegrityCheckV1::DependencyChain],
-                10_000,
-                100,
-            )
-            .unwrap(),
+    let mut dpi_tamper_findings = Vec::new();
+    let mut dpi_cursor = None;
+    loop {
+        let mut req = DataPlaneIntegrityRequestV1::new(
+            vec![DataPlaneIntegrityCheckV1::DependencyChain],
+            10_000,
+            100,
         )
-        .expect("doctor DependencyChain after tamper");
+        .unwrap();
+        req.resume_cursor = dpi_cursor;
+        let step = engine
+            .check_data_plane_integrity(req)
+            .expect("doctor DependencyChain step after tamper");
+        dpi_tamper_findings.extend(step.findings);
+        if step.complete {
+            break;
+        }
+        dpi_cursor = step.next_cursor;
+        assert!(dpi_cursor.is_some());
+    }
     assert!(
-        dpi_tamper
-            .findings
+        dpi_tamper_findings
             .iter()
             .any(|f| f.code == DataPlaneIntegrityFindingCodeV1::DependencyDerivedOwnerMissing),
-        "100k/1M doctor DependencyChain must detect tamper: {dpi_tamper:#?}"
+        "100k/1M doctor DependencyChain must detect tamper: {dpi_tamper_findings:#?}"
     );
     let ci_tamper = engine
         .check_integrity(CheckIntegrityOpts { full: true })

@@ -39,6 +39,7 @@ RUST_NON_COMMAND = {
     "engine_instance:set_slow_threshold_ms",
     "engine_instance:status",
     "engine_instance:vector_equivalence_refusal_count",
+    "engine_instance:vector_retention",
     "admin:configure_runtime",
     "package:embed_batch_cls",
     # Process model lifecycle, not a database command (ADR-0.8.30-explicit-module-model-release).

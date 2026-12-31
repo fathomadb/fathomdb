@@ -12,38 +12,39 @@ use std::sync::Arc;
 
 use fathomdb_sdk::{
     admin, context_item_from_hit, decode_round_body, embed_batch_cls, encode_round_body, graph,
-    pack_context, read, rerank, ActuationBatchV1, ActuationReceiptV1, BackupReport,
-    BoundaryCrossing, CatalogBoundsV1, CatalogCollectionEntryV1, CatalogEmbedderSummaryV1,
-    CatalogKindCountV1, CatalogNamespaceCountsV1, CatalogProjectionEntryV1, CatalogPropertyKeyV1,
-    CatalogV1, ClosureLookupV1, ClosureStatusV1, CompactReport, ConsolidateAxis,
-    ConsolidateReceipt, ContextHitOptions, ContextItem, ContextPack, ContextPart, ContextPolicy,
-    CounterSnapshot, CudaAllocatorPath, CudaAllocatorReason, CudaAllocatorReport, CudaDeviceInfo,
-    DependencyDerivedLookupV1, DependencyListV1, DependencySourceLookupV1,
-    DependencyTraceRequestV1, DependencyTraceResultV1, DeviceResolution, EmbedderEvent,
-    EmbedderIdentity, EmbeddingReadiness, EndpointValidationMode, Engine, EngineConfig,
-    EngineError, EngineOpenError, EngineStatus, EraseReport, Error, ErrorCategory, ErrorKind,
-    EvidenceResolveManyItemV1, EvidenceResolveManyRequestV1, EvidenceResolveRequestV1,
-    EvidenceSearchRequestV1, EvidenceSearchResultV1, ExtractDocument, Filter, FilterTerm,
-    FrozenReadContextV1, FrozenSearchOptions, GpuAllocationMeasurement, GpuAllocationWitness,
-    GraphArmOptions, GraphArmSeedSource, GraphEvidenceResolveRequestV1, GraphExpandRequestV1,
-    GraphExpandResultV1, GraphFrontierStats, GraphNeighborsPageV1, GraphReadContextV1,
-    GraphSeedMode, GraphSeedV1, GraphTruncationReasonV1, Hint, HintAction, HintArm, HintCause,
-    HintMode, HintReason, HistogramSnapshot, IdSpace, IdSpaceKind, IngestWithExtractorReceipt,
-    LatestStateActuationV1, LifecycleState, ListOptions, MetricsSnapshot, MigrationStepReport,
-    ModelDeviceState, ModuleLoadInit, MutationProjectionStatusRequestV1,
-    MutationProjectionStatusV1, NeighborsOptions, NodeRecord, OpStoreRow, OpenOptions, OpenReport,
-    OperationalCollectionInfo, OperationalStateRecordV1, PageRequestV1, PageV1, Predicate,
-    PreparedWrite, ProjectedTextSearchOptions, ProjectionDelta, ProjectionGenerationStatusV1,
-    ProjectionRuntimeStatus, ProjectionSpec, ProjectionTarget, PropertyComparisonOp,
-    PropertyEntityClass, PropertyMap, PropertyPredicate, PropertyValue, QueryTimings,
-    QueryVectorInput, QueryVectorRepresentation, ReadContextV1, ReadView, ReleaseThreshold,
-    RerankOptions, RerankPassage, RerankResult, RerankerDeviceResolution, ResolvedEvidenceV1,
-    ResolvedGraphEvidenceV1, Result, RuntimeConfiguration, RuntimeConfigurationError,
-    RuntimeSqliteMode, ScopePolicy, ScopePolicyError, SearchExpandOptions, SearchExpandResult,
-    SearchFilter, SearchFilterArg, SearchHit, SearchOptions, SearchResult,
-    SourceDependencyRegistrationV1, SourceDependencyV1, SourceId, Subscriber, SubscriberEvent,
-    TextSearchOptions, TraversalDirection, VisibilityStateV1, WalReplicationMode, WriteOptions,
-    WriteReceipt, DEFAULT_WAL_WARNING_THRESHOLD_BYTES, EVIDENCE_RESOLVE_MANY_MAX, MAX_READ_SCOPES,
+    pack_context, read, rerank, ActivateStagedSourceV1, ActuationBatchV1, ActuationReceiptV1,
+    BackupReport, BoundaryCrossing, CatalogBoundsV1, CatalogCollectionEntryV1,
+    CatalogEmbedderSummaryV1, CatalogKindCountV1, CatalogNamespaceCountsV1,
+    CatalogProjectionEntryV1, CatalogPropertyKeyV1, CatalogV1, ClosureLookupV1, ClosureStatusV1,
+    CompactReport, ConsolidateAxis, ConsolidateReceipt, ContextHitOptions, ContextItem,
+    ContextPack, ContextPart, ContextPolicy, CounterSnapshot, CudaAllocatorPath,
+    CudaAllocatorReason, CudaAllocatorReport, CudaDeviceInfo, DependencyDerivedLookupV1,
+    DependencyListV1, DependencySourceLookupV1, DependencyTraceRequestV1, DependencyTraceResultV1,
+    DeviceResolution, EmbedderEvent, EmbedderIdentity, EmbeddingReadiness, EndpointValidationMode,
+    Engine, EngineConfig, EngineError, EngineOpenError, EngineStatus, EraseReport, Error,
+    ErrorCategory, ErrorKind, EvidenceResolveManyItemV1, EvidenceResolveManyRequestV1,
+    EvidenceResolveRequestV1, EvidenceSearchRequestV1, EvidenceSearchResultV1, ExtractDocument,
+    Filter, FilterTerm, FrozenReadContextV1, FrozenSearchOptions, GpuAllocationMeasurement,
+    GpuAllocationWitness, GraphArmOptions, GraphArmSeedSource, GraphEvidenceResolveRequestV1,
+    GraphExpandRequestV1, GraphExpandResultV1, GraphFrontierStats, GraphNeighborsPageV1,
+    GraphReadContextV1, GraphSeedMode, GraphSeedV1, GraphTruncationReasonV1, Hint, HintAction,
+    HintArm, HintCause, HintMode, HintReason, HistogramSnapshot, IdSpace, IdSpaceKind,
+    IngestWithExtractorReceipt, LatestStateActuationV1, LifecycleState, ListOptions,
+    MetricsSnapshot, MigrationStepReport, ModelDeviceState, ModuleLoadInit,
+    MutationProjectionStatusRequestV1, MutationProjectionStatusV1, NeighborsOptions, NodeRecord,
+    OpStoreRow, OpenOptions, OpenReport, OperationalCollectionInfo, OperationalStateRecordV1,
+    PageRequestV1, PageV1, Predicate, PreparedWrite, ProjectedTextSearchOptions, ProjectionDelta,
+    ProjectionGenerationStatusV1, ProjectionRuntimeStatus, ProjectionSpec, ProjectionTarget,
+    PropertyComparisonOp, PropertyEntityClass, PropertyMap, PropertyPredicate, PropertyValue,
+    QueryTimings, QueryVectorInput, QueryVectorRepresentation, ReadContextV1, ReadView,
+    ReleaseThreshold, RerankOptions, RerankPassage, RerankResult, RerankerDeviceResolution,
+    ResolvedEvidenceV1, ResolvedGraphEvidenceV1, Result, RuntimeConfiguration,
+    RuntimeConfigurationError, RuntimeSqliteMode, ScopePolicy, ScopePolicyError,
+    SearchExpandOptions, SearchExpandResult, SearchFilter, SearchFilterArg, SearchHit,
+    SearchOptions, SearchResult, SourceDependencyRegistrationV1, SourceDependencyV1, SourceId,
+    Subscriber, SubscriberEvent, TextSearchOptions, TraversalDirection, VectorRetentionMode,
+    VisibilityStateV1, WalReplicationMode, WriteOptions, WriteReceipt,
+    DEFAULT_WAL_WARNING_THRESHOLD_BYTES, EVIDENCE_RESOLVE_MANY_MAX, MAX_READ_SCOPES,
     MAX_SCOPE_TOKEN_BYTES,
 };
 
@@ -54,6 +55,7 @@ fn engine_root_and_lifecycle_signatures() {
     let _: fn(std::path::PathBuf, OpenOptions) -> Result<Engine> =
         Engine::open_readonly::<std::path::PathBuf>;
     let _: fn(&Engine) -> bool = Engine::is_readonly;
+    let _: fn(&Engine) -> VectorRetentionMode = Engine::vector_retention;
     let _: fn(&Engine) -> &OpenReport = Engine::open_report;
     let _: fn(&Engine) -> &EngineConfig = Engine::config;
     let _: fn(&Engine) -> Result<()> = Engine::close;
@@ -673,6 +675,39 @@ fn sync_mode_and_open_options_surface() {
     assert_eq!(SyncMode::Full.as_str(), "full");
     let opts = OpenOptions::default().with_sync_mode(SyncMode::Full);
     assert_eq!(opts.config.sync_mode, Some(SyncMode::Full));
+}
+
+#[test]
+fn slice50_0840_parity_surface() {
+    let _: fn(OpenOptions, VectorRetentionMode) -> OpenOptions = OpenOptions::with_vector_retention;
+    let _: fn(&Engine) -> VectorRetentionMode = Engine::vector_retention;
+    assert_eq!(VectorRetentionMode::default(), VectorRetentionMode::AllRevisions);
+    assert_eq!(VectorRetentionMode::AllRevisions.as_str(), "all_revisions");
+    assert_eq!(VectorRetentionMode::ActiveOnly.as_str(), "active_only");
+    assert_eq!(
+        VectorRetentionMode::parse("all_revisions"),
+        Some(VectorRetentionMode::AllRevisions)
+    );
+    assert_eq!(VectorRetentionMode::parse("active_only"), Some(VectorRetentionMode::ActiveOnly));
+    assert_eq!(VectorRetentionMode::parse("invalid"), None);
+    let opts = OpenOptions::default().with_vector_retention(VectorRetentionMode::ActiveOnly);
+    assert_eq!(opts.config.vector_retention, Some(VectorRetentionMode::ActiveOnly));
+
+    let act = ActivateStagedSourceV1::new("staged-doc", "rev-2")
+        .unwrap()
+        .with_supersede("live-doc", "rev-1")
+        .unwrap()
+        .with_reason("cutover")
+        .with_require_embedded(false);
+    assert_eq!(act.staged_logical_id, "staged-doc");
+    assert_eq!(act.expected_staged_revision_id, "rev-2");
+    assert_eq!(act.supersede_logical_id.as_deref(), Some("live-doc"));
+    assert_eq!(act.expected_superseded_revision_id.as_deref(), Some("rev-1"));
+    assert_eq!(act.reason.as_deref(), Some("cutover"));
+    assert!(!act.require_embedded);
+
+    let field_accessor: fn(&CompactReport) -> u64 = |r| r.vector_chunks_compacted;
+    let _ = field_accessor;
 }
 
 #[test]

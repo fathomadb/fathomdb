@@ -160,6 +160,8 @@ const GOVERNED_SURFACE_ALLOWLIST: &[&str] = &[
     // 0.8.39 Slice 50 (ADR-0.8.39 #113 / seq-456) — paginated graph.neighbors page & closed truncation reason.
     "GraphNeighborsPageV1",
     "GraphTruncationReasonV1",
+    // 0.8.40 Slice 50 (ADR-0.8.40 #116 / seq-460) — opt-in ActiveOnly superseded vector retention mode.
+    "VectorRetentionMode",
 ];
 
 /// The permanent five-name recovery denylist. Identical to the single shared
@@ -277,11 +279,13 @@ fn t_074_rust_governed_surface_resolves() {
     // 0.8.39 Slice 50 (ADR-0.8.39 #113 / seq-456)
     let _ = type_name::<fathomdb::GraphNeighborsPageV1>();
     let _ = type_name::<fathomdb::GraphTruncationReasonV1>();
+    // 0.8.40 Slice 50 (ADR-0.8.40 #116 / seq-460)
+    let _ = type_name::<fathomdb::VectorRetentionMode>();
 
     assert_eq!(
         GOVERNED_SURFACE_ALLOWLIST.len(),
-        78,
-        "GOVERNED_SURFACE_ALLOWLIST must list exactly the 78 resolved governed types"
+        79,
+        "GOVERNED_SURFACE_ALLOWLIST must list exactly the 79 resolved governed types"
     );
 
     // 0.8.38 Slice 30 (seq-447 / ADR-0.8.38 #108) — governed read-only open constructors,
@@ -294,6 +298,8 @@ fn t_074_rust_governed_surface_resolves() {
         fathomdb::Engine::open_readonly_with_choice_and_config(path, choice, config)
     };
     let _: fn(&fathomdb::Engine) -> bool = fathomdb::Engine::is_readonly;
+    let _: fn(&fathomdb::Engine) -> fathomdb::VectorRetentionMode =
+        fathomdb::Engine::vector_retention;
     let _: fathomdb::EngineError = fathomdb::EngineError::ReadOnly;
     let _: fn(&fathomdb::Engine) -> Result<fathomdb::EngineStatus, fathomdb::EngineError> =
         fathomdb::Engine::status;

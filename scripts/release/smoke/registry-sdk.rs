@@ -3,11 +3,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use fathomdb_sdk::{
-    graph, read, Engine, EngineError, ErrorCategory, ErrorKind, GraphExpandRequestV1,
-    GraphReadContextV1, GraphSeedV1, GraphTruncationReasonV1, IdSpace, InitialState,
-    NeighborsOptions, OpenOptions, PreparedWrite, PropertyComparisonOp, PropertyPredicate,
-    PropertyValue, ReadContextV1, ReadView, SearchFilter, SourceId, TraversalDirection,
-    WalReplicationMode,
+    graph, read, ActivateStagedSourceV1, ActuationBatchV1, ActuationOperationV1, Engine,
+    EngineError, ErrorCategory, ErrorKind, GraphExpandRequestV1, GraphReadContextV1, GraphSeedV1,
+    GraphTruncationReasonV1, IdSpace, InitialState, NeighborsOptions, OpenOptions, PreparedWrite,
+    PropertyComparisonOp, PropertyPredicate, PropertyValue, ReadContextV1, ReadView, SearchFilter,
+    SourceId, TraversalDirection, VectorRetentionMode, WalReplicationMode,
 };
 
 const RECORD_ID: &str = "registry-smoke:record";
@@ -53,6 +53,7 @@ fn verify_day2_ops(engine: &Engine, store_path: &Path) -> fathomdb_sdk::Result<(
     let compact = engine.compact(64)?;
     assert_eq!(compact.auto_vacuum_mode, "incremental");
     assert!(compact.page_count_after <= compact.page_count_before);
+    let _chunks_compacted: u64 = compact.vector_chunks_compacted;
     Ok(())
 }
 
@@ -224,8 +225,20 @@ fn main() -> fathomdb_sdk::Result<()> {
     let store_path = Path::new(&path);
     let engine = Engine::open(
         store_path,
-        OpenOptions::default().with_wal_replication_mode(WalReplicationMode::Standard),
+        OpenOptions::default()
+            .with_wal_replication_mode(WalReplicationMode::Standard)
+            .with_vector_retention(VectorRetentionMode::AllRevisions),
     )?;
+    assert_eq!(engine.vector_retention(), VectorRetentionMode::AllRevisions);
+    let _smoke_staged = ActuationOperationV1::ActivateStagedSource(
+        ActivateStagedSourceV1::new("smoke-staged", "smoke-staged-rev")
+            .map_err(EngineError::Actuation)?
+            .with_supersede("smoke-live", "smoke-live-rev")
+            .map_err(EngineError::Actuation)?
+            .with_require_embedded(true),
+    );
+    let _smoke_batch = ActuationBatchV1::new("smoke-cutover-check", vec![_smoke_staged])
+        .map_err(EngineError::Actuation)?;
     let status = engine.status()?;
     assert_eq!(status.wal_replication_mode, WalReplicationMode::Standard);
     assert!(!status.is_readonly);

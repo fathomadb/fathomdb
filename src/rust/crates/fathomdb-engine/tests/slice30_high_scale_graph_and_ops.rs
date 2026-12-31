@@ -14,12 +14,12 @@ use std::sync::Mutex;
 
 use fathomdb_engine::{
     set_slice41_sql_trace_enabled_for_test, take_slice41_sql_trace_for_test, ArtifactRevisionId,
-    CanonicalHash, EmbedderChoice, Engine, EngineConfig, GraphEvidenceResolveRequestV1,
-    GraphExpandRequestV1, GraphReadContextV1, GraphSeedV1, GraphTruncationReasonV1, IdSpace,
-    InitialState, PreparedWrite, PropertyComparisonOp, PropertyMap, PropertyPredicate,
-    PropertyValue, ProvenancedEdgeV1, ProvenancedNodeV1, ReadContextV1, ReadView, ScopePolicy,
-    SearchFilter, SourceId, SourceLocator, SourceRevisionId, SourceVersionId, TraversalDirection,
-    WriteProvenanceV1,
+    CanonicalHash, EmbedderChoice, Engine, EngineConfig, GraphArmOptions,
+    GraphEvidenceResolveRequestV1, GraphExpandRequestV1, GraphReadContextV1, GraphSeedV1,
+    GraphTruncationReasonV1, IdSpace, InitialState, PreparedWrite, PropertyComparisonOp,
+    PropertyMap, PropertyPredicate, PropertyValue, ProvenancedEdgeV1, ProvenancedNodeV1,
+    ReadContextV1, ReadView, ScopePolicy, SearchFilter, SourceId, SourceLocator, SourceRevisionId,
+    SourceVersionId, TraversalDirection, WriteProvenanceV1,
 };
 use fathomdb_schema::SQLITE_SUFFIX;
 use rusqlite::Connection;
@@ -916,6 +916,199 @@ fn w30_2_streaming_d1_and_as_of_eqp_true_4col_seeks_zero_temp_btree_pre_and_post
                 as_of_plan.iter().any(|l| l.contains(idx)),
                 "{phase} AsOf must seek {idx}:\n{joined_as_of}"
             );
+        }
+        engine.close().unwrap();
+    }
+}
+
+// ===========================================================================
+// W30-3: Bounded `search(use_graph_arm = true)` (`search/graph_arm.rs`)
+// ===========================================================================
+
+#[test]
+fn w30_3_graph_arm_hub_bounded_per_arm_limit_and_indexed_by_with_and_without_predicates() {
+    let _guard = lock_trace();
+    let dir = TempDir::new().unwrap();
+    let path = db_path(&dir, "w30-3-graph-arm");
+    let engine = open_fast(&path);
+
+    let mut writes = vec![node_write("anchor", "entity", "unique_w30_3_anchor_query")];
+    for i in 0..400usize {
+        let tid = format!("spoke-{i:04}");
+        writes.push(node_write(&tid, "entity", &format!("spoke body {i}")));
+        let mut props = PropertyMap::new();
+        props.insert("weight".into(), PropertyValue::Int(if i < 50 { 10 } else { 1 }));
+        writes.push(PreparedWrite::Edge {
+            logical_id: Some(format!("edge-{i:04}")),
+            kind: "rel".into(),
+            from: "anchor".into(),
+            to: tid,
+            source_id: SourceId::new("test:slice30").unwrap(),
+            body: None,
+            t_valid: None,
+            t_invalid: None,
+            confidence: None,
+            extractor_model_id: None,
+            temporal_fallback: None,
+            properties: Some(props),
+        });
+    }
+    engine.write(&writes).unwrap();
+    engine.drain(30_000).unwrap();
+
+    // 1. Without graph_edge_predicates: must use per-arm LIMIT 64 + INDEXED BY.
+    let view = ReadView::default();
+    let opts_plain = GraphArmOptions::default();
+    let trace = SqlTraceGuard::start();
+    let res1 = engine
+        .search_reranked_view_with_graph_options(
+            "unique_w30_3_anchor_query",
+            None,
+            0,
+            true,
+            0.5,
+            20,
+            false,
+            &view,
+            20,
+            None,
+            &opts_plain,
+        )
+        .unwrap();
+    let sqls_plain = trace.take();
+    let res2 = engine
+        .search_reranked_view_with_graph_options(
+            "unique_w30_3_anchor_query",
+            None,
+            0,
+            true,
+            0.5,
+            20,
+            false,
+            &view,
+            20,
+            None,
+            &opts_plain,
+        )
+        .unwrap();
+    assert!(!res1.results.is_empty());
+    let ids1: Vec<u64> = res1.results.iter().map(|h| h.write_cursor).collect();
+    let ids2: Vec<u64> = res2.results.iter().map(|h| h.write_cursor).collect();
+    assert_eq!(ids1, ids2, "graph_arm output must be strictly deterministic");
+    assert!(
+        sqls_plain.iter().any(|s| {
+            s.contains("INDEXED BY canonical_edges_scope_from_active_idx") && s.contains("LIMIT 64")
+        }),
+        "Phase-2 graph_arm without edge predicates must lock INDEXED BY + per-arm LIMIT 64"
+    );
+
+    // 2. With graph_edge_predicates: must use per-arm LIMIT 256 + INDEXED BY.
+    let mut opts_pred = GraphArmOptions::default();
+    opts_pred.graph_edge_predicates = vec![PropertyPredicate::Compare {
+        key: "weight".into(),
+        op: PropertyComparisonOp::Gte,
+        value: PropertyValue::Int(5),
+    }];
+    let _ = trace.take();
+    let res_p1 = engine
+        .search_reranked_view_with_graph_options(
+            "unique_w30_3_anchor_query",
+            None,
+            0,
+            true,
+            0.5,
+            20,
+            false,
+            &view,
+            20,
+            None,
+            &opts_pred,
+        )
+        .unwrap();
+    let sqls_pred = trace.take();
+    let res_p2 = engine
+        .search_reranked_view_with_graph_options(
+            "unique_w30_3_anchor_query",
+            None,
+            0,
+            true,
+            0.5,
+            20,
+            false,
+            &view,
+            20,
+            None,
+            &opts_pred,
+        )
+        .unwrap();
+    assert!(!res_p1.results.is_empty());
+    assert_eq!(
+        res_p1.results.iter().map(|h| h.write_cursor).collect::<Vec<_>>(),
+        res_p2.results.iter().map(|h| h.write_cursor).collect::<Vec<_>>(),
+    );
+    assert!(
+        sqls_pred.iter().any(|s| {
+            s.contains("INDEXED BY canonical_edges_scope_from_active_idx")
+                && s.contains("LIMIT 256")
+        }),
+        "Phase-2 graph_arm with edge predicates must lock INDEXED BY + per-arm LIMIT 256"
+    );
+
+    engine.close().unwrap();
+}
+
+#[test]
+fn w30_3_graph_arm_eqp_pre_and_post_analyze_active_and_superseded() {
+    let dir = TempDir::new().unwrap();
+    let path = db_path(&dir, "w30-3-eqp");
+    {
+        let engine = open_fast(&path);
+        let mut writes = vec![node_write("fixture", "entity", "anchor")];
+        for i in 0..30 {
+            let tid = format!("t-{i:03}");
+            writes.push(node_write(&tid, "entity", "target"));
+            writes.push(edge_write_logical(&format!("e-{i:03}"), "fixture", &tid, "supports"));
+        }
+        engine.write(&writes).unwrap();
+        engine.write(&[edge_write_logical("e-000", "fixture", "t-001", "supports")]).unwrap();
+        engine.close().unwrap();
+    }
+
+    for phase in ["pre-ANALYZE", "post-ANALYZE"] {
+        if phase == "post-ANALYZE" {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch("ANALYZE;").unwrap();
+        }
+        let engine = open_fast(&path);
+        for include_superseded in [false, true] {
+            for has_preds in [false, true] {
+                for kinds in [vec![], vec!["supports".to_string()]] {
+                    let plan = engine
+                        .explain_graph_arm_phase2_options_for_test(
+                            &kinds,
+                            include_superseded,
+                            has_preds,
+                        )
+                        .unwrap();
+                    let joined = plan.join("\n");
+                    assert!(
+                        !plan.iter().any(|l| l.contains("SCAN canonical_edges") || l.contains("SCAN e")),
+                        "{phase} graph_arm(sup={include_superseded}, preds={has_preds}, kinds={kinds:?}) must not SCAN canonical_edges:\n{joined}"
+                    );
+                    assert!(plan
+                        .iter()
+                        .any(|l| l.contains("canonical_edges_scope_from_active_idx")));
+                    assert!(plan.iter().any(|l| l.contains("canonical_edges_scope_to_active_idx")));
+                    if include_superseded {
+                        assert!(plan
+                            .iter()
+                            .any(|l| l.contains("canonical_edges_scope_from_sup_kind_idx")));
+                        assert!(plan
+                            .iter()
+                            .any(|l| l.contains("canonical_edges_scope_to_sup_kind_idx")));
+                    }
+                }
+            }
         }
         engine.close().unwrap();
     }

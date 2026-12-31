@@ -44,7 +44,9 @@ pub(crate) use fts_fast_path::{
 };
 pub(crate) use fusion_stage::{read_search_work_in_tx, NoEvidenceCapture};
 #[cfg(any(test, feature = "test-hooks"))]
-pub(crate) use graph_arm::explain_graph_arm_phase2_query_for_test;
+pub(crate) use graph_arm::{
+    explain_graph_arm_phase2_query_for_test, explain_graph_arm_phase2_query_with_options_for_test,
+};
 pub(crate) use projected_text::read_projected_text_in_tx;
 
 pub(crate) struct EvidenceCapture {

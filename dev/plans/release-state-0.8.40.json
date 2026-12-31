@@ -1,0 +1,247 @@
+{
+  "release": "0.8.40",
+  "public_docs_target_release": "0.8.40",
+  "release_kind": "Active FathomDB 0.8.40 development (Workstream A 1F/1H-2 high-scale & superseded-vector hygiene + Workstream B 1E Pattern 3 staged parent-chunk cutover; Schema 41 -> 42 additive; CUDA 12.6 unchanged; 1G postponed to 0.8.41; seq-460).",
+  "board": "dev/plans/runs/STATUS-0.8.40.md",
+  "plan": "dev/plans/0.8.40/plan.md",
+  "master": "dev/plans/0.8.40/plan.md",
+  "active_ref": "refs/heads/dev/0.8.40",
+  "baseline_ref": "origin/main",
+  "baseline_sha": "3dea3dff9c77840e91dc97a5d4a832ff6a90d01c",
+  "schema_version": 42,
+  "origin_main_schema_version": 41,
+  "ceremony_profile": "Full",
+  "rotate_after_slices": 2,
+  "prework": [
+    {
+      "slice": 0,
+      "short": "ENV-AND-SCAFFOLD",
+      "title": "Environment audit, preflight, live security sweep, and dev/0.8.40 worktree scaffold",
+      "depends_on": [],
+      "status": "PREWORK_COMPLETE",
+      "design_refs": [
+        "dev/plans/0.8.40/scope.md",
+        "dev/plans/0.8.40/prework/slice-0.md"
+      ]
+    },
+    {
+      "slice": 9,
+      "short": "PREWORK-TRIAGE",
+      "title": "Slices 1-7 parallel prework audits synthesized (67 proposals); offline spikes S1-S4 and CUDA 12.6 review completed; TIER_DEEP plan review APPROVE; Gate 1 decisions locked (seq-460)",
+      "depends_on": [
+        0
+      ],
+      "status": "PREWORK_COMPLETE",
+      "design_refs": [
+        "dev/plans/0.8.40/prework/slice-9-triage.md",
+        "dev/plans/0.8.40/prework/review-gate-1.md",
+        "dev/plans/0.8.40/prework/gate-1-rulings.md",
+        "dev/plans/0.8.40/research/spike-s1-superseded-vectors.md",
+        "dev/plans/0.8.40/research/spike-s2-100k-1m-scale-profile.md",
+        "dev/plans/0.8.40/research/spike-s3-1e-properties-and-chunk-lifecycle.md",
+        "dev/plans/0.8.40/research/spike-s4-1e-pattern3-vs-pattern5-crossover.md",
+        "dev/plans/0.8.40/research/cuda-version-adoption.md",
+        "dev/plans/0.8.40/plan.md"
+      ]
+    }
+  ],
+  "ladder": [
+    {
+      "slice": 10,
+      "short": "BASELINE-HYGIENE-ADRS-AND-SCHEMA-42",
+      "title": "Land W10-1 baseline hygiene (CI/workflow pins, dev/ pruning under 750 cap, 0.8.39 doc-lag fixes, 0.8.40 REQs/ACs), W10-2 ADRs #116-#118, and W10-3 additive Schema 41 -> 42 migration (with erasure.rs 4-arm rewrite, atomic declaration_digest sync, and golden Schema 41 fixture)",
+      "depends_on": [],
+      "status": "NOT_STARTED",
+      "design_refs": [
+        "dev/plans/0.8.40/plan.md",
+        "dev/plans/0.8.40/prework/gate-1-rulings.md",
+        "dev/plans/0.8.40/prework/review-gate-1.md"
+      ]
+    },
+    {
+      "slice": 20,
+      "short": "SUPERSEDED-VECTOR-HYGIENE-1H2",
+      "title": "Implement ADR #116: grouped.rs P0 recall & 100k off-by-one fixes, default-on P3 unchanged-body vector reuse (5 edge guards), opt-in P2 VectorRetentionMode::ActiveOnly + lifted-cap chunk compaction + secure_delete zeroing + logical-export/v2 & doctor parity, P1 active_head_count zone map, and batched backfill_node_vector_attrs",
+      "depends_on": [
+        10
+      ],
+      "status": "NOT_STARTED",
+      "design_refs": [
+        "dev/plans/0.8.40/plan.md",
+        "dev/plans/0.8.40/research/spike-s1-superseded-vectors.md"
+      ]
+    },
+    {
+      "slice": 30,
+      "short": "HIGH-SCALE-GRAPH-AND-OPS-1F",
+      "title": "Implement ADR #117: UNION ALL + INDEXED BY graph traversals, bounded iterative Rust BFS, covering-index graph.expand keyset pushdown, doctor + check_integrity(full=true) streaming provenance check + watermarked status() with exhaustive happy-path/failure-mode unit & E2E reliability/perf tests, and streaming Day-2 ops",
+      "depends_on": [
+        20
+      ],
+      "status": "NOT_STARTED",
+      "design_refs": [
+        "dev/plans/0.8.40/plan.md",
+        "dev/plans/0.8.40/research/spike-s2-100k-1m-scale-profile.md",
+        "dev/plans/0.8.40/prework/gate-1-rulings.md"
+      ]
+    },
+    {
+      "slice": 40,
+      "short": "PARENT-CHUNK-AND-SCORED-TEXT-1E",
+      "title": "Implement ADR #118 (Pattern 3 completion): dependency_closure P0 vector-arm fallback fix, cached parent body hash + batched soft closure, ActuationOperationV1::ActivateStagedSource O(1)-op atomic cutover with require_embedded & abandoned-staging GC, and TextLedger + Py/NAPI grouped_output budget alignment",
+      "depends_on": [
+        30
+      ],
+      "status": "NOT_STARTED",
+      "design_refs": [
+        "dev/plans/0.8.40/plan.md",
+        "dev/plans/0.8.40/research/spike-s3-1e-properties-and-chunk-lifecycle.md",
+        "dev/plans/0.8.40/research/spike-s4-1e-pattern3-vs-pattern5-crossover.md"
+      ]
+    },
+    {
+      "slice": 50,
+      "short": "NON-ENGINE-PARITY",
+      "title": "Bring Rust/Py/TS SDKs, fathomdb-mcp (opt-in bounded properties + ActivateStagedSource), fathomdb-cli (migrate 42, compact chunks, doctor provenance/active-only), fathomdb-inspector (Schema 42 + parity-0840 Playwright), governed pins, and interface settings->behavior tables to 0.8.40 parity",
+      "depends_on": [
+        40
+      ],
+      "status": "NOT_STARTED",
+      "design_refs": [
+        "dev/plans/0.8.40/plan.md",
+        "dev/plans/0.8.40/prework/gate-1-rulings.md"
+      ]
+    },
+    {
+      "slice": 65,
+      "short": "ALMOST-ESCAPE-HUNT-AND-SCALE-QUAL",
+      "title": "Execute $almost-escape-hunt adversarial pass, AGENT_LONG=1 100k/1M/100k scale & watermarked status E2E reliability/perf qual, 1M-superseded compaction/GDPR soak, 1,500-chunk cutover crash soak, bounded libFuzzer runs, 2-core low-core stress, RTX 3090 CUDA 12.6, and scoped dm-flakey WAL checks",
+      "depends_on": [
+        50
+      ],
+      "status": "NOT_STARTED",
+      "design_refs": [
+        "dev/plans/0.8.40/plan.md",
+        "dev/plans/0.8.40/prework/gate-1-rulings.md"
+      ]
+    },
+    {
+      "slice": 70,
+      "short": "DOCS-QUALIFICATION-AND-PREPUBLISH",
+      "title": "Axis W 0.8.40 bump, CHANGELOG/release notes, clear discoverable public Configuration & Behavior Reference (settings->behavior), version-pin & doc-truth audits, parallel clean-tree local + hosted 5-platform ci.yml + Windows VM + Trusted Publisher preflight, and pre-publish hold",
+      "depends_on": [
+        65
+      ],
+      "status": "NOT_STARTED",
+      "design_refs": [
+        "dev/plans/0.8.40/plan.md",
+        "dev/plans/0.8.40/prework/gate-1-rulings.md"
+      ]
+    }
+  ],
+  "landed": [],
+  "remaining_ladder": [
+    10,
+    20,
+    30,
+    40,
+    50,
+    65,
+    70
+  ],
+  "next_slice": 10,
+  "decisions": {
+    "ruled": [
+      {
+        "id": "G1-040-SCHEMA-42",
+        "topic": "Option A: Full additive Schema 41 -> 42 (vector_retention, active_head_count + partial index, partial body-non-null edge indexes, covering active edge indexes, plus dropping redundant scope_{from,to}_id_idx after erasure.rs 4-arm rewrite and 3 index-name test updates for -26.4 MiB net; atomic declaration_digest sync in W10-3)",
+        "status": "RULED",
+        "source": "dev/steward/steward-ledger.jsonl seq-460",
+        "record": "dev/plans/0.8.40/prework/gate-1-rulings.md"
+      },
+      {
+        "id": "G1-040-VECTOR-RETENTION-DEFAULT",
+        "topic": "Option A: P3 unchanged-body vector reuse default-on + P2 VectorRetentionMode::ActiveOnly explicit opt-in (default all_revisions), with binding mandate for clear, easy-to-find public Configuration & Behavior Reference docs covering VectorRetentionMode and similar settings->behavior mappings",
+        "status": "RULED",
+        "source": "dev/steward/steward-ledger.jsonl seq-460",
+        "record": "dev/plans/0.8.40/prework/gate-1-rulings.md"
+      },
+      {
+        "id": "G1-040-1E-STAGED-CUTOVER",
+        "topic": "Option A: Adopt ActuationOperationV1::ActivateStagedSource Option B2 (+0 top-level governed ops, unbounded chunks, 321.5 ms cutover lock, 0 ms lag, parent-only receipt, bounded MCP properties readback, Pattern 5 parked for 1.x)",
+        "status": "RULED",
+        "source": "dev/steward/steward-ledger.jsonl seq-460",
+        "record": "dev/plans/0.8.40/prework/gate-1-rulings.md"
+      },
+      {
+        "id": "G1-040-STATUS-PROVENANCE-WATERMARK",
+        "topic": "Option A: Add streaming registered_provenance_integrity to doctor + check_integrity(full=true) first, then watermark hot-path status() (~340-390 ms), with binding mandate for thorough happy-path & failure-mode unit tests plus E2E reliability and performance tests",
+        "status": "RULED",
+        "source": "dev/steward/steward-ledger.jsonl seq-460",
+        "record": "dev/plans/0.8.40/prework/gate-1-rulings.md"
+      },
+      {
+        "id": "G1-040-LADDER-AND-HYGIENE",
+        "topic": "Option A: Approve strictly serialized 7-slice execution ladder (10 -> 20 -> 30 -> 40 -> 50 -> 65 -> 70) with 2-slice rotation and 3-commit Slice 10 hygiene (dev/ pruning, CI pins, 0.8.39 doc-lag fixes)",
+        "status": "RULED",
+        "source": "dev/steward/steward-ledger.jsonl seq-460",
+        "record": "dev/plans/0.8.40/prework/gate-1-rulings.md"
+      }
+    ],
+    "unruled": []
+  },
+  "publish_gate": {
+    "status": "HELD",
+    "publication_authorized": false,
+    "scope": "Publication held until Slices 10-70 land, full local + hosted 5-platform CI + security + scale qualification pass, and owner grants explicit $release-publish-gate authorization."
+  },
+  "release_readiness": {
+    "status": "IN_DEVELOPMENT",
+    "publication_authorized": false,
+    "pages_publication_authorized": false
+  },
+  "publication_authorized": false,
+  "pages_publication_authorized": false,
+  "planning_review": {
+    "status": "APPROVE_AFTER_FIX1",
+    "report": "dev/plans/0.8.40/prework/review-gate-1.md",
+    "date": "2026-12-29",
+    "implementation_authorized": true
+  },
+  "gate1": {
+    "status": "APPROVED",
+    "source": "dev/steward/steward-ledger.jsonl seq-460",
+    "record": "dev/plans/0.8.40/prework/gate-1-rulings.md",
+    "ruled": [
+      "G1-040-SCHEMA-42",
+      "G1-040-VECTOR-RETENTION-DEFAULT",
+      "G1-040-1E-STAGED-CUTOVER",
+      "G1-040-STATUS-PROVENANCE-WATERMARK",
+      "G1-040-LADDER-AND-HYGIENE"
+    ],
+    "paid_benchmark_cap_usd": 0.0,
+    "publication_authorized": false
+  },
+  "generated_views": [
+    {
+      "id": "plan-immediate-next",
+      "file": "dev/plans/0.8.40/plan.md",
+      "location": "Section 6 Immediate Next Slice"
+    },
+    {
+      "id": "plan-landed-roll-up",
+      "file": "dev/plans/0.8.40/plan.md",
+      "location": "Section 6 Landed Roll-up"
+    },
+    {
+      "id": "status-current-state",
+      "file": "dev/plans/runs/STATUS-0.8.40.md",
+      "location": "Current state summary"
+    },
+    {
+      "id": "status-next-action",
+      "file": "dev/plans/runs/STATUS-0.8.40.md",
+      "location": "Next action summary"
+    }
+  ]
+}

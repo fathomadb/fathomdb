@@ -176,3 +176,14 @@ Hard-won operational rules governing day-to-day agent execution in FathomDB.
   mechanical pin/schema drift while `pro` focuses on API/SQL/truthfulness), and
   retain full `2× pro` adversarial review for engine, wire-codec, security,
   storage, and almost-escape-hunt slices (`0.8.39` `retro-notes.md`).
+
+- **Pre/post-`ANALYZE` EQP, per-slice board/registry parity, and parallel CI (`0.8.39` retro):**
+  Whenever touching SQLite queries or indexes, assert BOTH pre- and post-`ANALYZE`
+  `EXPLAIN QUERY PLAN` seeks (SQLite `3.54.1` flipped `traversal.rs` `Both` keyset
+  to `O(N^2)` `>360s` on 2-core CI). Run `scripts/check-board-currency.sh --tip HEAD`
+  alongside `scripts/check-release-state-views.sh` at every slice closeout, and
+  include `experiments/sdk_registry.py` + `scripts/tests/slice65_managed_connection_owners.py`
+  in per-slice checks whenever governed ops or managed connections change. During
+  final qualification, dispatch hosted 5-platform `ci.yml` on `release/<ver>` in
+  parallel with local `agent-verify.sh`, and use a `12–15 min` watchdog check-in
+  cadence (`dev/plans/0.8.39/retro-notes.md`).

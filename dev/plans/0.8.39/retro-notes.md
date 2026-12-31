@@ -1,49 +1,58 @@
 ---
-title: "FathomDB 0.8.39 — End-of-Release Retrospective Notes (In-Progress Capture)"
+title: "FathomDB 0.8.39 — End-of-Release Retrospective"
 release: 0.8.39
-date: 2026-12-24
+date: 2026-12-30
+status: FINAL
+published_tag: v0.8.39
+tag_commit: 15f0e9fddfdfa6f36e2a64ac5530cee1f652f847
+post_publish_commit: 3dea3dff9c77840e91dc97a5d4a832ff6a90d01c
 ---
 
-# 0.8.39 Retrospective Notes (Captured Mid-Release)
+# FathomDB `0.8.39` — End-of-Release Retrospective
 
-## Token-Spend & Velocity Experiment (Owner-Authorized During Slice 75)
+## 1. Release Scorecard & Delivery Summary
 
-Captured after landing Slices `10`, `20`, `30`, `40`, `50`, `52`, `53`, `60`, `64`, `68`, and `72` (`62` subagents spawned across `11` slices):
+- **Scope delivered:** `13` execution slices (`10`, `20`, `30`, `40`, `50`, `52`, `53`, `60`, `64`, `68`, `72`, `75`, `80`) across Schema `41` (unchanged), zero DB mocking, `$0.00` paid API spend (under a `$25.00` authorized ceiling), and `6` ratified ADRs (`#110`–`#115`).
+- **Publication cleanliness (first-attempt green across all pipelines):**
+  - `release.yml` ([Run 51884856121](https://github.com/fathomadb/fathomdb/actions/runs/51884856121)): **`60/60`** green on first attempt — all 10 crates on `crates.io`, 3 PyPI packages (`fathomdb`, `fathomdb-cli`, `fathomdb-mcp`), `npm` `fathomdb@0.8.39` promoted directly to `latest` + 5 platform packages, RTX 3090 `CUDA 12.6`, `fathomdb-inspector`, and 5-target prebuilt `fathomdb` CLI binaries + `.sha256` (`37` GitHub Release assets).
+  - `jetson-tegra-cuda-evidence.yml` ([Run 52112056465](https://github.com/fathomadb/fathomdb/actions/runs/52112056465)): **`7/7`** green on first attempt, smoked live on Jetson Orin.
+  - `docs-pages.yml` ([Run 52558575921](https://github.com/fathomadb/fathomdb/actions/runs/52558575921)): **`4/4`** green, live docs updated.
+  - Live multi-registry clean-venv consumer smokes: **`5/5`** PASS (`pypi-wheel`, `pypi-mcp`, `npm`, `crates-sdk`, `gh-release-cli`).
+  - `post-release-closeout.sh --apply --prune-merged` aligned primary `main` cleanly (`3dea3dff9`) and reclaimed disk across 12 merged `0.8.39` worktrees.
 
-- **Baseline observation (Slices `10`–`72`):**
-  - High quality and strong bug-prevention ROI (caught Slice `53` P1 `Arc<CandleBgeEmbedder>` post-`close()` leak, Slice `53` `representative10k` throughput regression preventing a bad default flip, Slices `64`/`68` duplicate JSON key bypasses, Slice `72` malformed quantile edge crashes and drop-on-full test race).
-  - Parallelizing disjoint slices (`60` + `64` + `68` in isolated worktrees) was the highest-leverage velocity pattern (~65 min wall time for all 3 slices, zero merge conflicts).
-  - Token-spend inefficiencies observed:
-    1. Re-sending `FIX-1` diffs to *both* `pro` reviewers even when one reviewer already returned `APPROVE` and `FIX-1` did not touch their core invariants (Slices `64`, `72`).
-    2. Uniform 2× `pro` review ceremony on bounded docs/packaging/micro-parity slices.
-    3. Long unrotated coordinator thread accumulating input-token overhead across 11+ slices instead of rotating every 2–3 slices.
-    4. Slice `53` 4-core `10k` CPU benchmark runs consumed ~2.5 h sequentially; short-circuiting redundant `representative10k` permutations once `PART A: DEFERRED` was proved saved ~30 min.
+## 2. What Went Very Well
 
-- **Active experiment applied from Slice `75` review through Slice `80` closeout:**
-  1. **Targeted `FIX-n` re-review (Lever #1):** When one reviewer returns `APPROVE` on Round 1 and `FIX-n` does not modify their core invariants, re-review only with the blocking reviewer(s).
-  2. **Tiered reviewer models (Lever #2):** Retain 2× `pro` adversarial review for Slice `75` (`ALMOST-ESCAPE-HUNT`, high-risk engine/security hardening); use tiered review (`1× pro` + `1× flash` on code/packaging diffs, or `1× pro` on doc-only passes) for Slice `80` (`QUALIFICATION-DOCS-AND-PREPUBLISH`).
+1. **Empirical spikes before locking ADRs (`3a`, `3b`):**
+   - Spike `3b` proved Node `24 LTS + 26 LTS` on real Jetson Orin hardware cleanly, letting Slice `52` ship smoothly on the first try.
+   - Spike `3a` + Slice `53` 5-caveat qualification prevented a bad default promotion: real `representative10k` CPU pacing regressed throughput under 4-core load, so `CpuBatchPacingConfig` shipped fail-closed opt-in (`enabled = false`) instead of silently degrading users.
+2. **Front-loaded Slice `10` security/CI baseline:** Clearing all 7 deferred Rust advisories (`rmcp = "=3.17.0"`, `serde_json`, `url`, `webpki-roots`, `rustix`) + `security-audit.yml` `if: always()` + `ci.yml` rerun overwrite fix in Slice `10` kept `security-audit.yml` green through the entire release and gave `0.8.40` a zero-advisory starting line.
+3. **Mid-release non-engine parity expansion (`seq-457`, Slices `60`/`64`/`68`/`72`):** Opening Slices `60`–`72` and running `60` (CLI) + `64` (MCP) + `68` (Inspector) in parallel isolated worktrees delivered all 3 surfaces in ~65 minutes wall time with zero merge conflicts and shipped `0.8.39` as a genuinely cohesive cross-surface release.
+4. **High-signal adversarial review + `$almost-escape-hunt` (Slice `75`):** Caught real production defects before tagging — `Arc<CandleBgeEmbedder>` post-`close()` leak (`Slice 53`), duplicate JSON key bypasses (`Slices 64`/`68`), malformed quantile crashes (`Slice 72`), `DEF-S75-01`/`02` & non-Linux `-D warnings` break (`Slice 75`), and the SQLite `3.54.1` `Both`-direction `EXPLAIN QUERY PLAN` `O(N^2)` timeout (`>360s -> 3.61s`, `Slice 80`).
+5. **Parallel hosted 5-platform `ci.yml` + local clean-tree `agent-verify.sh`:** Cut Slice `80` wall time by ~40+ minutes and surfaced cross-OS + 2-core SQLite issues immediately.
+6. **Levers #1 & #2 Token-Spend & Velocity Experiment (`Slices 75` & `80`) — PROVEN & ADOPTED:**
+   - **Lever #1 (Targeted `FIX-n` re-review):** Sending `FIX-n` diffs only to blocking reviewer(s) when another reviewer already returned `APPROVE` and their invariants are untouched cut redundant `pro` turns (`44s` in Slice `75`, `11s` in Slice `80`) with **zero missed regressions** in hosted 5-platform CI or post-release verification.
+   - **Lever #2 (Tiered `1× pro` + `1× flash` on docs/packaging/qualification slices; `2× pro` retained on high-risk engine/schema/security/hunt slices):** Cut `pro` review token spend by ~50% on Slice `80` while *widening* defect coverage — **zero overlap** between `flash` (`1 P1` + `4 P2` mechanical doc-pin and fixture-schema bugs in `~2m`) and `pro` (`1 P1` + `6 P2` deep SQL/EQP/API-truthfulness bugs in `~3–5m`).
 
-- **Slice `75` live observation (`ALMOST-ESCAPE-HUNT`):**
-  - Round 1 used full 2× `pro` review (`Reviewer A` caught `2 P1` + `4 P2` including a real non-Linux CI `-D warnings` break in `slice75_feature_gates.rs:11`, vacuous base64url vs. hex token tampering, and 5 remaining `StateDrifted` telemetry sites; `Reviewer B` returned `APPROVE` with `0 P1`, `0 P2`).
-  - Applying **Lever #1** on `FIX-1` (`22111e482..c8a3ebffc`) sent the diff only to `Reviewer A`, who completed verification and returned `APPROVE` in **44 seconds** (`04:58:39Z` -> `04:59:23Z`), saving 1 full redundant `pro` reviewer turn with zero quality loss.
-  - High-risk Slice `75` keeping 2× `pro` on Round 1 paid off strongly (`DEF-S75-01`, `DEF-S75-02`, plus `Reviewer A`'s cross-OS build break and oracle fixes).
+## 3. Friction Points & Missed Traps (Directly Addressed in `0.8.40`)
 
-- **Slice `80` live observation (`QUALIFICATION-DOCS-AND-PREPUBLISH` — Levers #1 & #2 Combined):**
-  - **Wave A (Axis W `0.8.39` bump + 69-file public docs sync) — Tiered `1× pro` + `1× flash`:**
-    - `Reviewer B` (`flash`, `2m18s`) caught `3` real `P2` stale `0.8.38` doc pins (`src/inspector/package/README.md`, `docs/use-cases.md`, `src/inspector/tools/README.md`, `docs/embedder.md`, `docs/operations/*`) + `CHANGELOG.md` `### Removed` nit, then confirmed `FIX-1` in **`15s`**.
-    - `Reviewer A` (`pro`, `5m04s`) caught `1 P1` (`0.8.39.md` Node `26.13.1`/Jetson phrasing) + `4 P2` (MCP `include_timings`/`ToolError` keys, `WriteValidationError` template, lockfile scopes), caught `CHANGELOG.md:129` `(Slice 64) -> (Slice 40)` in `FIX-1`, and confirmed targeted `FIX-2` (Lever #1 — Reviewer B skipped) in **`11s`**.
-    - **Zero overlap** between `pro` and `flash` findings; `flash` handled mechanical pin/manifest sweeps cleanly while `pro` focused deep attention on API/truthfulness exactness.
-  - **CI & Harness Remediation (`50ebc2f1f` + `FIX-1` `96751c878`) — Tiered `1× pro` + `1× flash`:**
-    - `Reviewer B` (`flash`, `1m38s`) caught `1 P1` (`test_m_wire.py` `COUNTS` fixture vs `CatalogCountsOut`) + `1 P2` (weak `m_wire.py` catalog/schema validation) and confirmed `FIX-1` in **`19s`**.
-    - `Reviewer A` (`pro`, `3m09s`) caught `2 P2`s in production `traversal.rs` (`EXPLAIN QUERY PLAN` index flip / `SCAN e` / `SCAN next_n` under keyset cursor + `ANALYZE`, and blind `EXPLAIN` test seam), leading to the `CROSS JOIN ... INDEXED BY` fix verified across all 24 bundled SQLite `3.54.1` combinations (`>360s` timeout -> `3.61s` on 2 cores), and confirmed `FIX-1` in **`26s`**.
-  - **Verdict on Levers #1 & #2 (`RECOMMEND ADOPT FOR 0.8.40+`):**
-    - **Lever #1 (Targeted `FIX-n` re-review)** saved 2 full redundant reviewer turns across Slices `75` and `80` (`44s` and `11s` targeted confirmations) with zero missed regressions.
-    - **Lever #2 (Tiered `1× pro` + `1× flash` on qualification/docs/harness slices, keeping 2× `pro` on high-risk engine/security/almost-escape-hunt slices)** cut `pro` review token spend by ~50% on Slice `80` while **actually increasing defect-catch breadth** (non-overlapping scopes: `flash` caught `1 P1` + `4 P2` mechanical/schema-pin issues in ~2 min; `pro` caught `1 P1` + `6 P2` deep SQL/EQP/API-truth issues), culminating in **`28/28` GREEN hosted 5-platform `ci.yml` (`51753178660`)**, **GREEN strict `security-audit.yml` (`51753200857`)**, and **`68/70` (`0` failed) local clean-tree `agent-verify.sh`**.
-  - **Additional high-leverage process findings for `0.8.40+`:**
-    1. **Dispatch hosted 5-platform `ci.yml` on `release/<ver>` in parallel with local `agent-verify.sh`:** Cut total Slice `80` wall time by ~40+ minutes and surfaced Windows (`0.8.22` wheel) + CI-only 2-core SQLite timeout (`traversal.rs` `Both` keyset `O(N^2)` bug) immediately.
-    2. **Check `STATUS-<ver>.md` hand-written ladder rows (`check-board-currency.sh --tip HEAD`) at every slice closeout** (not just `check-release-state-views.sh`), so the board never drifts behind `release-state-*.json`.
-    3. **Keep `experiments/sdk_registry.py` and `scripts/tests/slice65_managed_connection_owners.py` in the Slice 30/40/50 per-slice fast check list** so governed-op (`64 -> 66`) and `RuntimeProbe` census updates land in the originating slice rather than surfacing in Slice `80`.
+1. **Unrotated coordinator thread grew long across 13+ slices:** Carrying a single coordinator context past 2–3 slices increased input-token overhead and required compaction. **Fix for `0.8.40`:** Enforce strict coordinator rotation boundaries (`Gate 1`, after `10+20`, after `30+40`, after `50+65`, before `70`/publish).
+2. **Pre- vs. Post-`ANALYZE` SQLite query-plan flips (`traversal.rs` `Both` cliff):** SQLite `3.54.1` flipped index choices between fresh (`pre-ANALYZE`) and populated (`post-ANALYZE`) tables, causing a `>360s` 2-core timeout caught late in Slice `80` (and Spike `S2` later exposed a `337s`/`>600s` pre-`ANALYZE` `OR`-join cliff at `100k`/`1M`). **Fix for `0.8.40`:** Mandate BOTH pre- and post-`ANALYZE` `EXPLAIN QUERY PLAN` non-scan assertions in every SQL/index slice (`Slices 10`, `30`).
+3. **Cross-surface registry & board-currency lag surfaced late in Slice `80`:**
+   - `STATUS-0.8.39.md` hand-written ladder rows drifted behind `release-state-0.8.39.json` until Slice `80`. **Fix for `0.8.40`:** Run `scripts/check-board-currency.sh --tip HEAD` alongside `scripts/check-release-state-views.sh` at **every** slice closeout, and wire `check-board-currency.sh` into `agent-lint-md.sh` (`Slice 10`, `S7-01`).
+   - `experiments/sdk_registry.py` and `scripts/tests/slice65_managed_connection_owners.py` were caught in Slice `80` instead of the originating SDK slice. **Fix for `0.8.40`:** Include both in per-slice fast checks whenever governed ops or managed connections change.
+   - `src/inspector/{package,tools}/README.md` lacked `check-version-pins.py` coverage, and 5 `0.8.39` SDK reference docs lagged (`P-S6-01`). **Fix for `0.8.40`:** Add Inspector READMEs to `check-version-pins.py` (`S7-02`) and fix the 5 SDK reference docs in `Slice 10` (`W10-1`).
+4. **Disk & `/tmp` hygiene pressure:** Accumulated worktrees (`fathomdb-worktrees`, old experiment worktrees), `target/` caches, and `5,262` stale `/tmp/fathomdb-*` dirs required mid-release disk cleanup; `dev/` also reached `727 / 750` tracked files. **Fix for `0.8.40`:** Prune zero-reference historical `dev/` intermediates in `W10-1` (`S2-P02`), prune completed spike worktrees once research commits land, and route `100k`/`1M` scale scratch DBs to `/mnt/data/...` rather than unchecked `/tmp`.
+5. **Sequential 4-core CPU benchmark wall time (~2.5 h in Slice `53`) & bench-lock starvation (`Spike S2`):** Long unbudgeted benchmarks stall sibling work. **Fix for `0.8.40`:** Cap individual scale probes (`15s–60s` per locked slice), short-circuit redundant permutations once a Go/No-Go gate decides, and keep watchdog check-ins at `12–15 min` (replacing the too-noisy `8 min` timer from early `0.8.39`).
+6. **Public settings->behavior discoverability:** New opt-in/tunable behaviors (`CpuBatchPacingConfig` in `0.8.39`, and now `VectorRetentionMode` / `ActivateStagedSource` in `0.8.40`) need a single, easy-to-find **settings -> behavior** reference in public docs rather than scattered release-note mentions (explicit owner mandate for `0.8.40` Gate 1 Ruling #2).
 
-- **End-of-release retro evaluation questions:**
-  - Did Levers #1 and #2 measurably reduce subagent turns / `pro` token spend across Slices `75` and `80` without any missed defects or regressions in hosted 5-platform CI / post-release verification?
-  - Which additional `0.8.40`+ levers (batch-parallel disjoint slices, 2–3 slice coordinator rotation, scoped `FIX-n` test runs, early benchmark short-circuiting) should be codified into `dev/plans/prompts/RELEASE-AND-SLICE-PLANNING-TEMPLATE.md` and `dev/agent-memory/execution-and-review-traps.md`?
+## 4. Concrete Rules Carried Forward Into `0.8.40`
+
+| Lesson from `0.8.39` | Operational Rule for `0.8.40` |
+| --- | --- |
+| Levers #1 & #2 proven | `2× pro` on `10`, `20`, `30`, `40`, `50` code diffs, `65`; `1× pro` + `1× flash` on `70` & pure smoke/docs glue; targeted `FIX-n` re-review only to blocking reviewer(s). |
+| Coordinator bloat | Rotate cleanly after Gate 1, after `10+20`, after `30+40`, after `50+65`, and before `70`/publish. |
+| Shared-file serialization | Strictly serialize `10 -> 20 -> 30 -> 40 -> 50 -> 65 -> 70` (zero concurrent writers on shared engine modules). |
+| SQLite `3.54.1` EQP flips | Assert BOTH pre- and post-`ANALYZE` `EXPLAIN QUERY PLAN` non-scan seeks on every SQL/index change (`erasure.rs`, `traversal.rs`, `readiness.rs`, `graph.expand`). |
+| Board & registry drift | Run `check-board-currency.sh --tip HEAD`, `check-release-state-views.sh`, `sdk_registry.py`, and `slice65_managed_connection_owners.py` at every relevant slice closeout. |
+| Watchdog cadence | Use `12–15 min` check-in cadence (never silent `>15 min`, never noisy `8 min` polling). |
+| Slice `70` parallelization | Dispatch hosted 5-platform `ci.yml` on `release/0.8.40` in parallel with local clean-tree `agent-verify.sh` + `AGENT_LONG=1 check.sh`. |

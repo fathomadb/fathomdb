@@ -1,8 +1,8 @@
 ---
 title: Python SDK Interface (fathomdb)
-date: 2026-12-23
-target_release: 0.8.39
-desc: Public contract of the Python fathomdb package and its Python-specific deltas over shared capability contracts for 0.8.39
+date: 2026-12-31
+target_release: 0.8.40
+desc: Public contract of the Python fathomdb package and its Python-specific deltas over shared capability contracts for 0.8.40
 blast_radius: src/rust/crates/fathomdb-py/**; src/python/fathomdb/**; src/python/tests/**
 status: locked
 ---
@@ -72,19 +72,30 @@ owned by [`dev/interfaces/contracts/`](README.md):
   - `Engine.open(path, *, use_default_embedder=False, create_if_missing=True, migrate=False, migrate_backup_dir=None, config=None, ...)`
     accepts either an `EngineConfig` (with `scope_policy`, `sync_mode`,
     `wal_replication_mode: Literal["standard", "external_litestream"] | None = None`,
+    `vector_retention: Literal["all_revisions", "active_only"] | None = None`
+    [appended after `wal_replication_mode`; unknown strings raise `ValueError`;
+    explicit open mismatch raises `InvalidArgumentError`],
     `physical_erasure_policy`, `query_stop_words`, pool/executor settings) or
     per-knob keyword arguments; passing conflicting values fails before open.
   - `Engine.open_readonly(path, *, use_default_embedder=False, config=None, **engine_config)` (`0.8.38`):
-    opens an existing Schema `41` store read-only under a shared `<db>.rlock`
+    opens an existing Schema `42` store read-only under a shared `<db>.rlock`
     ([`contracts/open-config.md`](contracts/open-config.md#5-cross-process-read-only-open-engineopen_readonly-0838)).
     Write-only kwargs (`create_if_missing`, `migrate`, `migrate_backup_dir`)
     are intentionally excluded and raise `TypeError`; `engine.is_readonly`
     exposes a `bool` property (`True` on read-only handles, `False` on
-    read-write handles); mutation methods raise `ReadOnlyError`.
+    read-write handles); `engine.vector_retention() -> Literal["all_revisions", "active_only"]`
+    returns the store's persisted retention mode; mutation methods raise `ReadOnlyError`.
 - **Namespaces & non-command members:**
   - `engine.read.*`, `engine.graph.*`, `engine.admin.configure(...)` expose the
-    canonical `snake_case` governed operations.
-  - Non-command helpers: `is_readonly`, `status() -> EngineStatus`
+    canonical `snake_case` governed operations. `CompactReport` includes
+    `vector_chunks_compacted: int = 0`; `ActuationOperationV1` includes
+    `ActivateStagedSourceActuationV1` (`type: Literal["activate_staged_source"]`,
+    strict `bool` for optional `require_embedded` rejecting `None`/`int` with
+    `ActuationError`, paired supersede keys emitting `field_missing`, strict
+    allowed-key check). Under `collapse`, `fathomdb-py` `grouped_output.rs`
+    reserves `512 B`/key on property map slots within the shared `16 MiB` phase
+    envelope while keeping `EVIDENCE_REF_TOKEN_MAX_BYTES = 2_048`.
+  - Non-command helpers: `is_readonly`, `vector_retention()`, `status() -> EngineStatus`
     (frozen `@dataclass` returning `wal_bytes`, `wal_exists`,
     `wal_warning_threshold_bytes`, `wal_growth_warning`,
     `wal_replication_mode`, `is_readonly`; non-SQLite `lstat("-wal")` gauge that

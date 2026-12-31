@@ -1,8 +1,8 @@
 ---
 title: MCP Tools, Envelope & Field Census (fathomdb-mcp)
-date: 2026-12-24
-target_release: 0.8.39
-desc: Common tool arguments, compact text grammar, serialized field census, hints vocabulary, and all 7 read + 2 opt-in write tool schemas for fathomdb-mcp
+date: 2026-12-31
+target_release: 0.8.40
+desc: Common tool arguments, compact text grammar, serialized field census, hints vocabulary, opt-in bounded properties readback, activate_staged_source, and all 7 read + 2 opt-in write tool schemas for fathomdb-mcp
 blast_radius: src/rust/crates/fathomdb-mcp/**; dev/interfaces/mcp.md; docs/reference/mcp.md
 status: locked
 ---
@@ -43,12 +43,12 @@ exact UTF-8 bytes.
 | `use_store` | `default store: q`. |
 | `orient` | `orient store=q epoch=N validity_instant=N tokens=U/M[ cut]`, projection/readiness rows, `kinds: j`, `counts: j`, optional `edge_kinds: j` and `property_keys: j` (only when `include_schema: true`), `not_in_this_release=j`, `coverage: j`. |
 | `search` | `search store=q epoch=N validity_instant=N mode=<word> hits=N completeness=<word> [kind=q] [continuation=c] [continuation_exact=false] response_id=r tokens=U/M[ cut]`. |
-| search hit | `q arm=<word> score=<x.xxx> [ce=<x.xxx>] [anchor=<word>] [cut] [kind=q] [src=q] [hl=a-b,…] [scored_bytes=N] \| <snippet>` (whole anchor omitted; empty highlights `hl=[]`). |
+| search hit | `q arm=<word> score=<x.xxx> [ce=<x.xxx>] [anchor=<word>] [cut] [kind=q] [src=q] [hl=a-b,…] [scored_bytes=N] [props=j] [props_cut] \| <snippet>` (whole anchor omitted; empty highlights `hl=[]`; `props`/`props_cut` emitted only when `include_properties: true`). |
 | explanations | Indented (2 spaces) `explain: j` after hit (per-hit JSON); `explanation: j` once for trace or unavailable status. |
 | grouping | `grouping: j` once after hit/explanation lines when `collapse` was requested (omitted when ungrouped; never carries private witness fields). |
-| `fetch` | Header (`store/epoch/validity/items/[state=j]/tokens`), then `record q kind=q bytes=N[ cut][ rev=q]` + LF + exact `N` UTF-8 bytes + framing LF. |
+| `fetch` | Header (`store/epoch/validity/items/[state=j]/tokens`), then `record q kind=q bytes=N[ cut][ rev=q][ props=j][ props_cut]` + LF + exact `N` UTF-8 bytes + framing LF. |
 | `fetch` item error | `error q <class>/<code> message=q remedy=q [candidates=j] [detail=q] [category=q] [is_retryable=<bool>] [validation=j] [busy=j]`. |
-| `expand` | Header (`store/epoch/validity_instant/targets/complete/[bound]/[truncation_reason]/[next_cursor]/[frozen_context]/[state]/tokens`) + ordered `q kind=q hop=N edge=q[ cut] \| <body>` + degradation + hints. |
+| `expand` | Header (`store/epoch/validity_instant/targets/complete/[bound]/[truncation_reason]/[next_cursor]/[frozen_context]/[state]/tokens`) + ordered `q kind=q hop=N edge=q[ cut][ props=j][ props_cut] \| <body>` + degradation + hints. |
 | `feedback` | Header (`store/epoch/validity/status/[reason]/tokens`) + degradation. |
 | `actuate` / `put_latest_state` | `actuate store=q epoch=N validity_instant=N operation_id=q outcome=<word> [resulting_write_boundary=N] [state=j] tokens=U/M[ cut]`. |
 | top-level error | `error <class>/<code> message=q remedy=q [candidates=j] [detail=q] [category=q] [is_retryable=<bool>] [validation=j] [busy=j] [argument=q accepted=j] [refs_not_in_response=j] [refs_omitted=N]`. |
@@ -80,11 +80,11 @@ path below in structured mode (`ref` = serde name of reference fields):
 | `orient` projections | `projections[].{entity_class,name,roles[],fts,vector}`; `projection_status.projections[].{entity_class,name,dense_readiness}` | Joined by `(entity_class, name)` |
 | `orient` readiness | `embedding_readiness.{state,usable_embedder,pending_count,affected_kinds[]}`; `projection_status.{runtime_embedder_available,runtime_unavailability_reason,vector_unsupported_kinds[]}` | Explicit lines; JSON arrays |
 | `orient` coverage | `vector_coverage.{status,population,profile.{key,name,revision,dimension},records,known_records,unknown_records,truncated_known_records,known_body_bytes,unrepresented_known_bytes,unattributed_heads,reason,truncated_known_share.{numerator,denominator},unrepresented_known_byte_share.{numerator,denominator}}` | Compact `coverage: j` line |
-| `search` & hits | `mode`, `response_id`, `completeness`, `continuation`, `continuation_exact`, `frozen_context`; `results[].{ref,kind,snippet,snippet_cut,snippet_anchor,scored_bytes,highlights[][],source_id,score,arm,ce_score,evidence_ref,artifact_revision_id}` | Header + ordered hit rows |
+| `search` & hits | `mode`, `response_id`, `completeness`, `continuation`, `continuation_exact`, `frozen_context`; `results[].{ref,kind,snippet,snippet_cut,snippet_anchor,scored_bytes,highlights[][],source_id,score,arm,ce_score,evidence_ref,artifact_revision_id,properties,properties_cut}` | Header + ordered hit rows |
 | `explanation` | `explanation.trace.{query_chars,k,rerank_depth,pool_n,alpha,use_graph_arm,recency,embedder_id,ce_active,vector_hits,text_hits,graph_hits,dropped_edge_hits}`; opt-in `explanation.trace.timings_ms.{embed_wait_ms,embed_compute_ms,fts_node_ms,fts_edge_ms,vec_phase1_bit_ms,vec_phase2_f32_ms,graph_arm_ms,fusion_ms,rerank_ms,snapshot_wait_ms,total_tx_ms}`; optional `explanation.trace.graph_frontier.{seeds_considered,seeds_resolved,frontier_nonempty,graph_candidates_emitted,bound_reached}`; `explanation.per_hit[].{ref,arm,vector_rank,text_rank,graph_rank,fused_score,ce_score,blended}`; `explanation.{status,reason}` | Compact JSON lines |
 | `grouping` | `grouping.{schema_version,policy_id,max_per_group,returned_rows,returned_groups,selection_pruned,source_domains_complete}`; `grouping.sources[].{source,eligible_observations,retained_candidates,resident_groups,domain_complete,stop_reason}`; `grouping.stages[].{stage,considered,retained,resident_groups,pruned}` | Compact `grouping: j` line (present only when `collapse` active; no private witness fields) |
-| `fetch` | `items[].{ref,record.{kind,body,body_cut,artifact_revision_id?,source_id?,source_version_id?,source_revision_id?,evidence_text?,canonical_source_hash?,artifact_class?,source_lifecycle_state?}}` or `items[].{ref,error}` | Framed UTF-8 body / error row |
-| `expand` / `feedback` | `complete`, `bound`, `truncation_reason`, `next_cursor`, `frozen_context`, `targets[].{ref,kind,hop_count,terminal_edge_kind,body,body_cut,artifact_revision_id,graph_evidence_ref,terminal_edge_artifact_revision_id,terminal_edge_evidence_ref}`; `status`, `reason` | Header + target rows / status |
+| `fetch` | `items[].{ref,record.{kind,body,body_cut,artifact_revision_id?,source_id?,source_version_id?,source_revision_id?,evidence_text?,canonical_source_hash?,artifact_class?,source_lifecycle_state?,properties?,properties_cut?}}` or `items[].{ref,error}` | Framed UTF-8 body / error row |
+| `expand` / `feedback` | `complete`, `bound`, `truncation_reason`, `next_cursor`, `frozen_context`, `targets[].{ref,kind,hop_count,terminal_edge_kind,body,body_cut,artifact_revision_id,graph_evidence_ref,terminal_edge_artifact_revision_id,terminal_edge_evidence_ref,properties,properties_cut}`; `status`, `reason` | Header + target rows / status |
 | `actuate` / `put_latest_state` | `operation_id`, `request_sha256`, `outcome`, `affected_revision_ids[]`, `resulting_write_boundary`, `resulting_dependency_generation`, `pending_projection_write_cursors[]` | Compact actuation receipt |
 | `Hint` / `Error` | `hints[].{action,reason,refs[],refs_omitted,mode,arm,cause,continuation,max_tokens,store}`; `error.{class,code,message,remedy,candidates[],detail,category,is_retryable,validation.{field,reason},argument,accepted[],refs_not_in_response[],refs_omitted,observed_write_boundary,busy.{reason,in_flight,queued,abandoned,stuck}}` | Fixed-template hint/error lines |
 
@@ -141,7 +141,12 @@ Closed enums: `action` (`fetch | search | none`), `mode` (`text | hybrid`),
    `explain != true`, `mode: "text"`, or `continuation` fail closed with
    `invalid_request/bad_argument`; when `true` in hybrid `explain: true` mode,
    populates `explanation.trace.timings_ms` and is excluded from
-   `CanonicalSearch` / `response_id` / `continuation` hashes), `highlights`,
+   `CanonicalSearch` / `response_id` / `continuation` hashes), optional
+   `include_properties: bool` (default `false`; `null` or passing on
+   `continuation` fails closed with `invalid_request/bad_argument`; omitted from
+   `CanonicalSearch` when `false` to preserve `hints_off_baseline.jsonl` hashes,
+   and carried forward on standard & grouped continuations when `true`; see
+   bounded `properties` section below), `highlights`,
    `continuation`, optional closed `collapse`
    (`{collapse_by: string, max_per_group?: int 1..=100 default 1}`; `null`,
    unknown fields, invalid names/quotas, and pairing with
@@ -172,19 +177,29 @@ Closed enums: `action` (`fetch | search | none`), `mode` (`text | hybrid`),
    attribute predicate (exact known-work `0` because grouped SQL applies
    eligibility before delivery; this is distinct from the ungrouped legacy
    counterfactual census and does not imply zero SQL-excluded edges exist).
-5. **`fetch(refs, as_of?, include_superseded?, include_inactive?, max_tokens?, frozen_context?, evidence_refs?, graph_evidence_refs?)`:**
+5. **`fetch(refs, as_of?, include_superseded?, include_inactive?, include_properties?, max_tokens?, frozen_context?, evidence_refs?, graph_evidence_refs?)`:**
    Accepts `1..=50` `l:` refs (non-`l:` -> per-item `unsupported_ref`, missing ->
    `not_found`) and/or frozen `evidence_refs` / `graph_evidence_refs` resolved
    via `resolve_evidence_many` / `resolve_graph_evidence` returning exact UTF-8
-   bytes, `artifact_revision_id`, provenance, and typed `state_drift` / `erased`
-   / `truncated` / `unavailable` outcomes.
-6. **`expand(refs, direction?, max_depth?, limit?, edge_kinds?, target_kinds?, edge_predicates?, target_predicates?, as_of?, max_tokens?, frozen_context?, cursor?, include_evidence_refs?, hints?)`:**
+   bytes, `artifact_revision_id`, provenance, opt-in bounded `properties` /
+   `properties_cut` (populated from `NodeRecord.properties` for `refs` and
+   `ResolvedEvidenceV1.properties` for `evidence_refs`; omitted on
+   `graph_evidence_refs`), and typed `state_drift` / `erased` / `truncated` /
+   `unavailable` outcomes. Because `fetch` trims only `body` to fit
+   `max_tokens`, passing `include_properties: true` on a batch whose fixed
+   envelope + properties overhead exceeds `max_tokens` fails closed with
+   `invalid_request/bad_argument` (lower batch size or raise `max_tokens`).
+6. **`expand(refs, direction?, max_depth?, limit?, edge_kinds?, target_kinds?, edge_predicates?, target_predicates?, as_of?, include_properties?, max_tokens?, frozen_context?, cursor?, include_evidence_refs?, hints?)`:**
    `1..=10` `l:` seeds, `direction` (`out | in | both`), `max_depth` (`0..=3`,
-   default `1`), `limit` (`1..=50`, default `20`), `max_work_units = 10,000`.
+   default `1`), `limit` (`1..=50`, default `20`), `max_work_units = 10,000`
+   (with `0.8.40` depth-1 streaming pushdown paginating cleanly past `10,001+`
+   leaves without hitting the work-unit bound).
    Optional closed bounded `F3` `edge_predicates` and `target_predicates`
    (`null` invalid; top-level `property_predicates` remains rejected as
-   `unknown_argument`). Returns `targets[]` (`ref`, `kind`, `hop_count`,
-   `terminal_edge_kind`, `body`, `body_cut`, optional `graph_evidence_ref`),
+   `unknown_argument`), plus opt-in `include_properties: bool` (default `false`;
+   `null` rejected). Returns `targets[]` (`ref`, `kind`, `hop_count`,
+   `terminal_edge_kind`, `body`, `body_cut`, optional `graph_evidence_ref`,
+   optional bounded `properties` / `properties_cut`),
    truthful `complete`, `bound`
    (`result_limit | work_limit | cte_cap | budget | null`; retires
    `"unspecified"`), optional `truncation_reason`
@@ -223,7 +238,14 @@ mutation:
    Strict-only bounded `ActuationBatchV1` (`1..=128` operations per batch,
    matching the engine `actuate` contract) supporting `PutCanonicalNode`,
    `PutDerivedNode`, `PutDerivedEdge`, `RegisterSourceDependency`,
-   `TransitionLifecycle`, and `PutLatestState`. Optional `decision_policy_id`
+   `TransitionLifecycle`, `PutLatestState`, and `ActivateStagedSource`
+   (`op: "activate_staged_source"`, `0.8.40`, `ADR-0.8.40 #118`: strict allowed
+   keys `staged_logical_id`, `expected_staged_revision_id`, paired optional
+   `supersede_logical_id` / `expected_superseded_revision_id`, optional `reason`,
+   optional strict boolean `require_embedded` defaulting to `true` and rejecting
+   JSON `null`; `LifecycleRefused` at `/operations/{i}/requireEmbedded` emits an
+   actionable drain-first remedy explaining that staged chunks must finish
+   embedding or set `require_embedded: false`). Optional `decision_policy_id`
    attaches a caller policy identifier to the actuation receipt. Enforces
    `allowed_*` metadata, per-canonical-path write serialization
    (`AC32-MCP-SAFETY-01`), idempotent `(store, scope, operation_id)` replay
@@ -271,3 +293,26 @@ on every variant; `null` invalid; `[]` normalized as a no-op omitted from
 - **Membership leaf:** `{"key": string, "op": "in", "values": scalar[]}` (`1..=64` raw items checked before dedup; homogeneous variant tags keeping `Int` distinct from `Float`).
 - **Boolean group:** `{"op": "and"|"or", "predicates": predicate[]}` (`1..=8` raw branches checked before dedup; nesting depth `<= 2` with top-level implicit AND at depth `0`).
 - **Global bounds & canonicalization:** `<= 64` total leaf terms, `<= 512` raw bind values, non-empty keys `<= 65,536 B` without NUL or `\x1e`, string values without NUL or `\x1e`, `-0.0` canonicalized to `+0.0`, canonical `v2` sibling/value sorting and deduplication for deterministic `response_id`/`continuation`/cursor SHA-256 digests, and zero caller-data echo in error messages. Under `collapse`, engine `16,384 B` SQL/params and `49,152 B` preflight bounds and MCP `1 MiB` / `16 MiB` grouped continuation envelopes remain fail-closed without mutating session handles or evicting `frozen_context`.
+
+## Opt-in bounded `properties` readback (`0.8.40`, `ADR-0.8.40 #118` §3.3)
+
+`search`, `fetch`, and `expand` accept `include_properties: bool` (default
+`false`, zero extra output bytes when omitted/`false`; JSON `null` rejected as
+`invalid_request/bad_argument`). When `true`, records carrying inline properties
+emit deterministic sorted-key `properties` and optional `properties_cut: true`
+(never `false`) subject to strict per-record MCP bounds:
+
+- **`MAX_MCP_PROPERTY_STRING_BYTES = 512`:** UTF-8 char-boundary truncation per
+  string property value (sets `properties_cut: true`).
+- **`MAX_MCP_PROPERTIES_BYTES = 4_096` & `MAX_MCP_PROPERTIES_KEYS = 32`:**
+  Measured on actual serialized JSON bytes (accounting for JSON escaping of
+  control bytes). If the very first key alone exceeds `4,096 B`, returns
+  `properties` omitted with `properties_cut: true` so truncation is reported
+  truthfully without exceeding the ceiling.
+- **Accounting, rendering & `D01` nondisclosure:** Included in `max_tokens`
+  measurement across `search`, grouped search, `fetch`, and `expand`; rendered
+  deterministically (`props={...}` / `props_cut`) across all 4 compact text
+  renderers (`render_search`, `render_fetch`, `render_expand`, grouped
+  `write_search_text_view`); charged in grouped DOM (`1 + 2 * len + cut`) and
+  retained-page memory ledgers (`16 MiB` cap); populated strictly from
+  scope-filtered visible records (`D01` nondisclosure preserved).

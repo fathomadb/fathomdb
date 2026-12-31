@@ -57,19 +57,29 @@ rogue-table guards):
   `_fathomdb_erasure_pending_redactions`), and projection (`projection_mapping`,
   `_fathomdb_projection_pending`) tables key on `(scope, ...)`, defaulting
   single-scope stores to `scope = ""`.
-- **Path A packed-BLOB vector storage & spans (`ADR-0.8.36 #105`):** Replaces
+- **Path A packed-BLOB vector storage & spans (`ADR-0.8.36 #105`, amended `ADR-0.8.40 #116`):** Replaces
   `vec0` `vector_default` with `5` normal SQLite `OptInVector` tables:
   `_fathomdb_vector_chunks` (256-row default chunks configured via
   `_fathomdb_embedder_profiles.chunk_rows`, keyed by `(scope, kind, source_type)`,
-  packed `rowids_blob`, 1-bit `bin_blob`, `active_mask`, lifecycle/validity/status
-  columns), `_fathomdb_vector_chunk_sq8` (opt-in sibling SQ8 codes),
+  packed `rowids_blob`, 1-bit `bin_blob`, `active_mask`, `active_head_count`
+  zone map + partial index `_fathomdb_vector_chunks_active_head_idx WHERE active_head_count > 0`,
+  lifecycle/validity/status columns), `_fathomdb_vector_chunk_sq8` (opt-in sibling SQ8 codes),
   `_fathomdb_vector_chunk_attrs` (unbounded dynamic `Filterable` attributes),
   `_fathomdb_vector_row_loc`, and `_fathomdb_vector_f32` (uncentered `f32`
   payloads). `_fathomdb_embedder_profiles` adds `chunk_rows`, `quant_mode`
-  (`'bin1_f32'` default | `'bin1_sq8_f32'`), and `model_blob`.
+  (`'bin1_f32'` default | `'bin1_sq8_f32'`), `model_blob`, and Schema `42`
+  `vector_retention TEXT NOT NULL DEFAULT 'all_revisions' CHECK(vector_retention IN ('all_revisions', 'active_only'))`
+  (folded into `declaration_digest()` for `schema_version >= 42`).
   `_fathomdb_vector_spans` records per-vector UTF-8 head coverage (`NULL` =
   unknown); `_fathomdb_vector_kinds` holds opt-in custom node vector-kind
   enrollment.
+- **Schema `42` high-scale edge indexes (`ADR-0.8.40 #117`):** Replaces
+  active edge indexes with 4-column covering partial indexes
+  `canonical_edges_scope_{from,to}_active_idx(scope, from_id/to_id, kind, to_id/from_id) WHERE superseded_at IS NULL`,
+  adds partial body-bearing edge indexes (`WHERE body IS NOT NULL` on
+  `(scope, write_cursor)`, `(scope, t_invalid)`, and `(write_cursor)`), and
+  drops redundant non-partial `canonical_edges_scope_{from,to}_id_idx`
+  (`-26.4 MiB` net vs. Schema `41`).
 - **Typed inline properties & operational store:** Nullable `properties` columns
   store sorted-key flat primitive JSON (`Str | Int(i64) | finite Float | Bool`;
   `-0.0 -> 0.0`, `NULL` when omitted/empty) indexed in `WITHOUT ROWID`
@@ -157,7 +167,9 @@ Option A while requests and all nested sub-objects remain `schemaVersion: 1`):
   and mandatory `dependency_closures.ndjson`, plus opt-in `--include-audit` (`actuation_receipts.ndjson`,
   `actuation_receipt_source_refs.ndjson`) and opt-in `--include-vectors` (packed little-endian
   uncentered `vectors.f32.bin`, `vector_rows.ndjson`, `vector_spans.ndjson`, and content-free
-  `embed_probe.ndjson`; strictly omits `embedding_bin` and `mean_vec`).
+  `embed_probe.ndjson`; strictly omits `embedding_bin` and `mean_vec`). In `0.8.40`,
+  `ManifestEmbedderIdentityV2` carries `vector_retention` (default `"all_revisions"`,
+  allowlisted `"all_revisions" | "active_only"`) for lossless `ActiveOnly` export/import round-trip.
 
 ## Stateless evidence helper transport (0.8.37 candidate)
 
@@ -181,9 +193,11 @@ grouping is active. Absence preserves existing wire payloads unchanged. Shared
 copies, and JSON staging across PyO3, NAPI, and owned-stdio MCP (`F = I + P + 34`,
 `3F + 3*min(F, 2 MiB)`).
 
-No Schema `41` table, `FrozenReadContextV1` token field, `fdbev1.` grammar, or
-governed engine verb changes. `EvidenceRefV1` guarantees internal allocation
-capacity `<= 2,048 B`. The private 32-byte `GroupingDiagnostics` sequence
+No Schema `42` table count (`40`), `FrozenReadContextV1` token size (`492 B`
+unscoped / `556 B` scoped), `fdbev1.` grammar (`<= 2,048 B`), or governed
+engine verb count (`66` live ops / `110` allowlist members) changes in `0.8.40`.
+PyO3/NAPI `grouped_output.rs` tunes property-map slot reservation to `512 B`/key
+while `EvidenceRefV1` retains `EVIDENCE_REF_TOKEN_MAX_BYTES = 2_048`. The private 32-byte `GroupingDiagnostics` sequence
 witness is strictly Rust-internal (`#[serde(skip)]`) and never appears on any
 native, Python, TypeScript, or MCP wire surface.
 

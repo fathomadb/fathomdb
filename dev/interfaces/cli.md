@@ -1,15 +1,15 @@
 ---
 title: CLI Public Interface
-date: 2026-12-30
-target_release: 0.8.39
-desc: Current 0.8.39 operator CLI surface (doctor, recover, migrate, export, import, exit codes, JSON wrapping, and read-only lock coexistence)
+date: 2026-12-31
+target_release: 0.8.40
+desc: Current 0.8.40 operator CLI surface (doctor, recover, migrate, export, import, exit codes, JSON wrapping, and read-only lock coexistence)
 blast_radius: src/rust/crates/fathomdb-cli/src/lib.rs; dev/design/recovery.md; dev/design/errors.md
 status: locked
 ---
 
 # CLI Interface
 
-Public CLI surface for the `0.8.39` operator binary (`fathomdb`). Recovery
+Public CLI surface for the `0.8.40` operator binary (`fathomdb`). Recovery
 semantics are owned by [`recovery.md`](../design/recovery.md); shared open,
 erasure, and error theory live in [`contracts/open-config.md`](contracts/open-config.md),
 [`contracts/erasure-maintenance.md`](contracts/erasure-maintenance.md), and
@@ -37,8 +37,11 @@ verb. `--accept-data-loss` is declared on `recover` only (`doctor` rejects it).
   `snake_case` fields; non-flat reports like `IntegrityReport` nest
   `physical`/`logical`/`semantic`). `--pretty` is a human-only formatter where
   documented.
-- `doctor check-integrity --full` may emit `E_CORRUPT_INTEGRITY_CHECK`; owed
-  physical erasure closures emit redacted `E_ERASURE_INCOMPLETE`.
+- `doctor check-integrity --full` may emit `E_CORRUPT_INTEGRITY_CHECK`,
+  `E_CORRUPT_PROVENANCE_INTEGRITY` (out-of-band provenance/artifact tamper,
+  `ADR-0.8.40 #117`), and `E_CORRUPT_VECTOR_PROJECTION` (including tampered
+  `_fathomdb_vector_chunks.active_head_count`, `ADR-0.8.40 #116`); owed physical
+  erasure closures emit redacted `E_ERASURE_INCOMPLETE`.
 
 ## Exit-code classes
 
@@ -219,10 +222,13 @@ selected_uuid=<UUID|null>
   (`built`, `built_major`, `libraries` for `driver`/`cublas`/`cublasLt`/`curand`/`nvrtc`,
   `refusal`, `maps`). Exits `70` on refused library, else `0`.
 - **`doctor data-plane-integrity`:** Runs five read-only checks
-  (`dependency_chain`, `active_searchable_orphans`, `projection_generation`,
+  (`dependency_chain` [including `0.8.40` streaming provenance-integrity
+  verification catching `dependency_derived_owner_missing`],
+  `active_searchable_orphans`, `projection_generation`,
   `mutation_readiness`, `edge_endpoint_integrity` emitting
   `dangling_edge_endpoint` / `cross_scope_edge_endpoint`; `check-integrity`
-  emits `E_DANGLING_EDGE_ENDPOINT` / `E_CROSS_SCOPE_EDGE_ENDPOINT`) using
+  emits `E_DANGLING_EDGE_ENDPOINT` / `E_CROSS_SCOPE_EDGE_ENDPOINT` /
+  `E_CORRUPT_PROVENANCE_INTEGRITY` / `E_CORRUPT_VECTOR_PROJECTION`) using
   hardened canonical lock + `immutable=1` without `Engine::open`. Supports
   bounded resumable paging via `--resume <cursor>` (emitting opaque
   `nextCursor` when truncated) and full offline streaming via `--unbounded`
@@ -247,25 +253,29 @@ selected_uuid=<UUID|null>
   (`"corrupt"` / `"error"`), `path`, `code`, `message`. Exits `0` on verified
   match, `65` on hash/integrity mismatch, `70` on I/O or symlink/path refusal.
 - **`doctor compact [--max-pages <n>] [--json] <db_path>`:** Offline Day-2
-  incremental compaction (`PRAGMA incremental_vacuum(N)` in `<= 256`-page chunks
+  incremental compaction (repacking sparse `_fathomdb_vector_chunks` with lifted
+  chunk cap per `ADR-0.8.40 #116`, `PRAGMA incremental_vacuum(N)` in `<= 256`-page chunks
   and `PRAGMA wal_checkpoint(PASSIVE)`, never full `VACUUM`, preserving
   `secure_delete = ON`). Acquires hardened exclusive `.lock` and refuses
   symlinked database or sidecar files. Success JSON payload: `verb: "compact"`,
   `status: "ok"`, `db_path`, `auto_vacuum_mode`, `page_count_before`,
   `page_count_after`, `freelist_before`, `freelist_after`, `pages_reclaimed`,
-  `wal_busy`, `wal_log`, `wal_checkpointed` (failure JSON payload: `verb`,
-  `status`, `db_path`, `code`, `message`). Exits `0` on completion, `65` on
-  corruption, `71` if `.lock` held, `70` on other errors.
-- **`doctor status [--wal-warn-bytes <n>] [--json] <db_path>` (`0.8.38`, `ADR-0.8.38 #109`):**
+  `vector_chunks_compacted`, `wal_busy`, `wal_log`, `wal_checkpointed` (failure
+  JSON payload: `verb`, `status`, `db_path`, `code`, `message`). Exits `0` on
+  completion, `65` on corruption, `71` if `.lock` held, `70` on other errors.
+- **`doctor status [--wal-warn-bytes <n>] [--json] <db_path>` (`0.8.38`, `ADR-0.8.38 #109`, extended `0.8.40`):**
   Live read-only WAL-growth and GDPR-readiness health probe routed via
   `Engine::open_readonly` (coexists concurrently with an active writer).
   `--wal-warn-bytes` defaults to `67108864` (`64 MiB`) and rejects `0` at parse
   time (`exit 2`). JSON payload: `verb: "status"`, `status: "ok" | "warning"`
   (advisory `"warning"` exits `0` when `wal_bytes >= wal_warning_threshold_bytes`),
   `db_path`, `wal_bytes`, `wal_exists`, `wal_warning_threshold_bytes`,
-  `wal_growth_warning`, `is_readonly`, and persisted `physical_erasure_policy`
-  (`"autonomous"` | `"explicit_maintenance"`; intentionally omits non-persisted
-  `wal_replication_mode`). Exits `0` on ok/warning, `70` on absent/corrupt DB
+  `wal_growth_warning`, `is_readonly`, persisted `physical_erasure_policy`
+  (`"autonomous"` | `"explicit_maintenance"`), and persisted `vector_retention`
+  (`"all_revisions"` | `"active_only"`; intentionally omits non-persisted
+  `wal_replication_mode`). `doctor dump-profile` likewise emits persisted
+  `vector_retention` alongside `embedder_identity`, `embedder_dimension`, and
+  `vectorized_kinds`. Exits `0` on ok/warning, `70` on absent/corrupt DB
   (leaving zero sidecars) or non-regular `-wal`, `71` when an exclusive lock is
   held.
 - **`doctor catalog [--json] <db_path>` (`0.8.39`, `ADR-0.8.39 #112`):**
@@ -409,7 +419,8 @@ JSON schemas by mode:
 - **Offline compact (`fathomdb doctor compact`):** `verb: "compact"`,
   `status` (`"ok" | "error"`), `db_path`, `auto_vacuum_mode`,
   `page_count_before`, `page_count_after`, `freelist_before`, `freelist_after`,
-  `pages_reclaimed`, `wal_busy`, `wal_log`, and `wal_checkpointed` on success,
+  `pages_reclaimed`, `vector_chunks_compacted`, `wal_busy`, `wal_log`, and
+  `wal_checkpointed` on success,
   or `code`/`message` on error (`65` corruption, `71` lock held, `70` other).
 
 ## Streaming logical export & import (`fathomdb export` / `fathomdb import`, `0.8.34` Slice 30)

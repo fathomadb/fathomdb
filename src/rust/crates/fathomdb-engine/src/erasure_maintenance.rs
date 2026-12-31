@@ -70,6 +70,7 @@ pub(crate) fn validate_policy_before_open(
     requested: Option<PhysicalErasurePolicy>,
     wal_replication_mode: WalReplicationMode,
     prefer_immutable: bool,
+    requested_vector_retention: Option<crate::runtime_configuration::VectorRetentionMode>,
 ) -> Result<(), EngineOpenError> {
     if !path.exists() || std::fs::metadata(path).is_ok_and(|m| m.len() == 0) {
         return Ok(());
@@ -99,6 +100,57 @@ pub(crate) fn validate_policy_before_open(
         return Err(EngineOpenError::EngineConfiguration(
             EngineConfigurationError::ExternalLitestreamRequiresExplicitMaintenance,
         ));
+    }
+    if let Some(req_retention) = requested_vector_retention {
+        let user_version: i64 = c
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .map_err(|_| policy_open_error())?;
+        let has_col: bool = c
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('_fathomdb_embedder_profiles') \
+                 WHERE name = 'vector_retention')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(false);
+        let stored = if user_version >= 42 && has_col {
+            crate::vector_storage::vector_retention_mode_on_conn(&c).map_err(|_| {
+                EngineOpenError::Corruption(CorruptionDetail {
+                    kind: CorruptionKind::EmbedderIdentityDrift,
+                    stage: OpenStage::EmbedderIdentity,
+                    locator: CorruptionLocator::TableRow {
+                        table: "_fathomdb_embedder_profiles",
+                        rowid: 0,
+                    },
+                    recovery_hint: RecoveryHint {
+                        code: "E_CORRUPT_EMBEDDER_IDENTITY",
+                        doc_anchor: "design/recovery.md#embedder-identity-drift",
+                    },
+                })
+            })?
+        } else if user_version >= 42 {
+            // Schema >= 42 must carry `_fathomdb_embedder_profiles.vector_retention`.
+            return Err(EngineOpenError::Corruption(CorruptionDetail {
+                kind: CorruptionKind::EmbedderIdentityDrift,
+                stage: OpenStage::EmbedderIdentity,
+                locator: CorruptionLocator::TableRow {
+                    table: "_fathomdb_embedder_profiles",
+                    rowid: 0,
+                },
+                recovery_hint: RecoveryHint {
+                    code: "E_CORRUPT_EMBEDDER_IDENTITY",
+                    doc_anchor: "design/recovery.md#embedder-identity-drift",
+                },
+            }));
+        } else {
+            // Pre-Schema-42 stores always operated under AllRevisions semantics.
+            crate::runtime_configuration::VectorRetentionMode::AllRevisions
+        };
+        if req_retention != stored {
+            return Err(EngineOpenError::EngineConfiguration(
+                EngineConfigurationError::VectorRetentionMismatch,
+            ));
+        }
     }
     Ok(())
 }

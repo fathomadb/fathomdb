@@ -2884,7 +2884,10 @@ fn slice50_dpi_detects_row_loc_pointing_to_dead_chunk_slot() {
     // while keeping `_fathomdb_vector_row_loc`, `_fathomdb_vector_rows`, and `_fathomdb_vector_f32` intact.
     {
         let conn = rusqlite::Connection::open(&db).unwrap();
-        conn.execute("UPDATE _fathomdb_vector_chunks SET active_mask = X'00', live_count = 0", [])
+        conn.execute(
+            "UPDATE _fathomdb_vector_chunks SET active_mask = X'00', live_count = 0, active_head_count = 0",
+            [],
+        )
             .unwrap();
     }
 

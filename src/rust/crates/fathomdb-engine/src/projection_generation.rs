@@ -1485,9 +1485,18 @@ pub(crate) fn dense_member_kind_at(
     cursor: u64,
     effective_at: i64,
 ) -> Result<Option<String>, EngineError> {
-    let node: Option<(String, String, String, bool, bool, bool)> = connection
+    struct NodeDenseRow {
+        kind: String,
+        row_kind: String,
+        state: String,
+        superseded_at: Option<i64>,
+        registered: bool,
+        enrolled: bool,
+        edge_exists: bool,
+    }
+    let node: Option<NodeDenseRow> = connection
         .prepare_cached(
-            "SELECT n.kind,n.row_kind,n.state,\
+            "SELECT n.kind,n.row_kind,n.state,n.superseded_at,\
                     EXISTS(SELECT 1 FROM _fathomdb_artifact_revisions r \
                       JOIN _fathomdb_source_dependencies d \
                         ON d.scope=r.scope AND d.derived_revision_id=r.revision_id \
@@ -1498,13 +1507,35 @@ pub(crate) fn dense_member_kind_at(
         )
         .map_err(|_| EngineError::Storage)?
         .query_row([cursor], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?))
+            Ok(NodeDenseRow {
+                kind: row.get(0)?,
+                row_kind: row.get(1)?,
+                state: row.get(2)?,
+                superseded_at: row.get(3)?,
+                registered: row.get(4)?,
+                enrolled: row.get(5)?,
+                edge_exists: row.get(6)?,
+            })
         })
         .optional()
         .map_err(|_| EngineError::Storage)?;
-    if let Some((kind, row_kind, state, registered, enrolled, edge_exists)) = node {
+    if let Some(NodeDenseRow {
+        kind,
+        row_kind,
+        state,
+        superseded_at,
+        registered,
+        enrolled,
+        edge_exists,
+    }) = node
+    {
         if edge_exists {
             return Err(corruption());
+        }
+        if crate::vector_storage::is_active_only_superseded(connection, superseded_at.is_some())
+            .map_err(|_| EngineError::Storage)?
+        {
+            return Ok(None);
         }
         if (!enrolled
             && !super::vector_projection_declared(connection).map_err(|_| EngineError::Storage)?)
@@ -1537,9 +1568,14 @@ pub(crate) fn dense_member_kind_at(
         .query_row([cursor], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
         .optional()
         .map_err(|_| EngineError::Storage)?;
-    let Some((body, _superseded_at, t_invalid)) = edge else {
+    let Some((body, superseded_at, t_invalid)) = edge else {
         return Ok(None);
     };
+    if crate::vector_storage::is_active_only_superseded(connection, superseded_at.is_some())
+        .map_err(|_| EngineError::Storage)?
+    {
+        return Ok(None);
+    }
     if body.is_none()
         || t_invalid.is_some_and(|end| end <= effective_at)
         || !super::dependency_closure::projection_owner_is_eligible_at(
@@ -1567,7 +1603,10 @@ fn completion_aggregate_row(
     Ok((pending, failed, first_incomplete))
 }
 
-fn unregistered_node_completion_sql(scope: &crate::scope::ScopePredicate) -> String {
+fn unregistered_node_completion_sql(
+    scope: &crate::scope::ScopePredicate,
+    active_only: bool,
+) -> String {
     let builtin_kinds = super::VECTOR_COMMITTABLE_NODE_KIND_SOURCE_TYPES
         .iter()
         .map(|(kind, _)| format!("'{kind}'"))
@@ -1580,6 +1619,7 @@ fn unregistered_node_completion_sql(scope: &crate::scope::ScopePredicate) -> Str
         .collect::<Vec<_>>()
         .join(" ");
     let (scope_sql, _) = scope.sql_clause("n.scope", 3);
+    let active_only_flag = i64::from(active_only);
     format!(
         "WITH members AS (
         SELECT n.write_cursor AS cursor,
@@ -1589,7 +1629,8 @@ fn unregistered_node_completion_sql(scope: &crate::scope::ScopePredicate) -> Str
                CASE WHEN vf.rowid IS NOT NULL THEN vc.source_type END AS physical_source_type,
                CASE WHEN vf.rowid IS NOT NULL THEN vc.kind END AS physical_kind,
                (vrl.rowid IS NOT NULL OR vf_any.rowid IS NOT NULL) AS has_any_physical,
-               (vk.kind IS NOT NULL) AS enrolled
+               (vk.kind IS NOT NULL) AS enrolled,
+               ({active_only_flag} != 0 AND n.superseded_at IS NOT NULL) AS active_only_superseded
         FROM canonical_nodes n
         LEFT JOIN _fathomdb_projection_terminal pt ON pt.write_cursor=n.write_cursor
         LEFT JOIN _fathomdb_vector_rows vr ON vr.write_cursor=n.write_cursor
@@ -1610,16 +1651,24 @@ fn unregistered_node_completion_sql(scope: &crate::scope::ScopePredicate) -> Str
           )
       ), classified AS (
         SELECT cursor,
-          COALESCE(terminal='up_to_date' AND sidecar_rowid=cursor
-            AND sidecar_kind=expected_kind
-            AND physical_source_type=expected_source_type
-            AND physical_kind=expected_kind,0) AS complete,
+          CASE WHEN active_only_superseded THEN
+            COALESCE(terminal='up_to_date' AND sidecar_rowid IS NULL AND NOT has_any_physical, 0)
+          ELSE
+            COALESCE(terminal='up_to_date' AND sidecar_rowid=cursor
+              AND sidecar_kind=expected_kind
+              AND physical_source_type=expected_source_type
+              AND physical_kind=expected_kind,0)
+          END AS complete,
           COALESCE(terminal='failed' AND sidecar_rowid IS NULL
             AND NOT has_any_physical,0) AS failed,
-          COALESCE(((terminal IS NULL AND sidecar_rowid IS NULL
-              AND NOT has_any_physical AND enrolled)
-            OR (terminal='up_to_date' AND sidecar_rowid IS NULL
-              AND NOT has_any_physical AND NOT enrolled AND ?2=0)),0) AS pending
+          CASE WHEN active_only_superseded THEN
+            COALESCE(terminal IS NULL AND sidecar_rowid IS NULL AND NOT has_any_physical, 0)
+          ELSE
+            COALESCE(((terminal IS NULL AND sidecar_rowid IS NULL
+                AND NOT has_any_physical AND enrolled)
+              OR (terminal='up_to_date' AND sidecar_rowid IS NULL
+                AND NOT has_any_physical AND NOT enrolled AND ?2=0)),0)
+          END AS pending
         FROM members
       )
       SELECT COALESCE(SUM(pending),0),COALESCE(SUM(failed),0),
@@ -1635,7 +1684,10 @@ fn aggregate_unregistered_node_completion(
     node_arm_declared: bool,
     runtime_state: ProjectionRuntimeStateV1,
 ) -> Result<(u64, u64, Option<u64>), EngineError> {
-    let sql = unregistered_node_completion_sql(scope);
+    let active_only = crate::vector_storage::vector_retention_mode_on_conn(connection)
+        .map_err(|_| EngineError::Storage)?
+        == crate::VectorRetentionMode::ActiveOnly;
+    let sql = unregistered_node_completion_sql(scope, active_only);
     let mut binds = vec![
         rusqlite::types::Value::Integer(i64::from(node_arm_declared)),
         rusqlite::types::Value::Integer(i64::from(
@@ -1646,8 +1698,12 @@ fn aggregate_unregistered_node_completion(
     completion_aggregate_row(connection, &sql, rusqlite::params_from_iter(binds.iter()))
 }
 
-fn unregistered_edge_completion_sql(scope: &crate::scope::ScopePredicate) -> String {
+fn unregistered_edge_completion_sql(
+    scope: &crate::scope::ScopePredicate,
+    active_only: bool,
+) -> String {
     let (scope_sql, _) = scope.sql_clause("e.scope", 2);
+    let active_only_flag = i64::from(active_only);
     format!(
         "WITH members AS (
         SELECT e.write_cursor AS cursor,pt.state AS terminal,
@@ -1655,7 +1711,8 @@ fn unregistered_edge_completion_sql(scope: &crate::scope::ScopePredicate) -> Str
                CASE WHEN vf.rowid IS NOT NULL THEN vc.source_type END AS physical_source_type,
                CASE WHEN vf.rowid IS NOT NULL THEN vc.kind END AS physical_kind,
                (vrl.rowid IS NOT NULL OR vf_any.rowid IS NOT NULL) AS has_any_physical,
-               (vk.kind IS NOT NULL) AS enrolled
+               (vk.kind IS NOT NULL) AS enrolled,
+               ({active_only_flag} != 0 AND e.superseded_at IS NOT NULL) AS active_only_superseded
         FROM canonical_edges e
         LEFT JOIN _fathomdb_projection_terminal pt ON pt.write_cursor=e.write_cursor
         LEFT JOIN _fathomdb_vector_rows vr ON vr.write_cursor=e.write_cursor
@@ -1675,13 +1732,21 @@ fn unregistered_edge_completion_sql(scope: &crate::scope::ScopePredicate) -> Str
           )
       ), classified AS (
         SELECT cursor,
-          COALESCE(terminal='up_to_date' AND sidecar_rowid=cursor
-            AND sidecar_kind='edge_fact' AND physical_source_type='edge_fact'
-            AND physical_kind='edge_fact' AND enrolled,0) AS complete,
+          CASE WHEN active_only_superseded THEN
+            COALESCE(terminal='up_to_date' AND sidecar_rowid IS NULL AND NOT has_any_physical, 0)
+          ELSE
+            COALESCE(terminal='up_to_date' AND sidecar_rowid=cursor
+              AND sidecar_kind='edge_fact' AND physical_source_type='edge_fact'
+              AND physical_kind='edge_fact' AND enrolled,0)
+          END AS complete,
           COALESCE(terminal='failed' AND sidecar_rowid IS NULL
             AND NOT has_any_physical,0) AS failed,
-          COALESCE(terminal IS NULL AND sidecar_rowid IS NULL
-            AND NOT has_any_physical AND enrolled,0) AS pending
+          CASE WHEN active_only_superseded THEN
+            COALESCE(terminal IS NULL AND sidecar_rowid IS NULL AND NOT has_any_physical, 0)
+          ELSE
+            COALESCE(terminal IS NULL AND sidecar_rowid IS NULL
+              AND NOT has_any_physical AND enrolled,0)
+          END AS pending
         FROM members
       )
       SELECT COALESCE(SUM(pending),0),COALESCE(SUM(failed),0),
@@ -1696,7 +1761,10 @@ fn aggregate_unregistered_edge_completion(
     scope: &crate::scope::ScopePredicate,
     effective_at: i64,
 ) -> Result<(u64, u64, Option<u64>), EngineError> {
-    let sql = unregistered_edge_completion_sql(scope);
+    let active_only = crate::vector_storage::vector_retention_mode_on_conn(connection)
+        .map_err(|_| EngineError::Storage)?
+        == crate::VectorRetentionMode::ActiveOnly;
+    let sql = unregistered_edge_completion_sql(scope, active_only);
     let mut binds = vec![rusqlite::types::Value::Integer(effective_at)];
     scope.push_values(&mut binds);
     completion_aggregate_row(connection, &sql, rusqlite::params_from_iter(binds.iter()))
@@ -1773,6 +1841,18 @@ fn empty_physical_fast_path(
         return Ok(None);
     }
 
+    // When `terminal_rows == 0 && sidecar_rows == 0 && physical_rows == 0`, EVERY
+    // eligible node/edge — INCLUDING superseded rows under `ActiveOnly` (whose
+    // `'up_to_date'` terminal is still absent, matching the 4-way completion SQL's
+    // `CASE WHEN active_only_superseded THEN terminal IS NULL ... AS pending`) —
+    // is pending until terminalized. Under `ActiveOnly`, a superseded row with
+    // `terminal IS NULL` is pending even when its kind is unenrolled in
+    // `_fathomdb_vector_kinds` if the node arm is declared, so only count
+    // `unenrolled_nodes` as corruption on non-active-only-superseded rows.
+    let active_only = crate::vector_storage::vector_retention_mode_on_conn(connection)
+        .map_err(|_| EngineError::Storage)?
+        == crate::VectorRetentionMode::ActiveOnly;
+    let active_only_flag = i64::from(active_only);
     let has_explicit_node_enrolment: bool = connection
         .prepare_cached(
             "SELECT EXISTS(SELECT 1 FROM _fathomdb_vector_kinds WHERE kind <> 'edge_fact' LIMIT 1)",
@@ -1791,7 +1871,8 @@ fn empty_physical_fast_path(
         let mut node_binds = vec![rusqlite::types::Value::Integer(i64::from(node_arm_declared))];
         scope.push_values(&mut node_binds);
         let node_sql = format!(
-            "SELECT COUNT(*),MIN(n.write_cursor),COALESCE(SUM(vk.kind IS NULL),0)
+            "SELECT COUNT(*),MIN(n.write_cursor),
+                    COALESCE(SUM(vk.kind IS NULL AND NOT ({active_only_flag} != 0 AND n.superseded_at IS NOT NULL)),0)
                  FROM canonical_nodes n
                  LEFT JOIN _fathomdb_vector_kinds vk ON vk.kind=n.kind AND vk.kind<>'edge_fact'
                  WHERE ({node_scope_sql})
@@ -1810,16 +1891,18 @@ fn empty_physical_fast_path(
     let (edge_scope_sql, _) = scope.sql_clause("scope", 2);
     let mut edge_binds = vec![rusqlite::types::Value::Integer(effective_at)];
     scope.push_values(&mut edge_binds);
-    let (edge_count, first_edge): (u64, Option<u64>) = connection
+    let (edge_count, first_edge, non_superseded_edges): (u64, Option<u64>, u64) = connection
         .query_row(
             &format!(
-                "SELECT COUNT(*),MIN(write_cursor) FROM canonical_edges
+                "SELECT COUNT(*),MIN(write_cursor),
+                        COALESCE(SUM(NOT ({active_only_flag} != 0 AND superseded_at IS NOT NULL)),0)
+                 FROM canonical_edges
                  WHERE ({edge_scope_sql})
                    AND body IS NOT NULL
                    AND (t_invalid IS NULL OR t_invalid>?1)"
             ),
             rusqlite::params_from_iter(edge_binds.iter()),
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .map_err(|_| EngineError::Storage)?;
     let edge_enrolled: bool = connection
@@ -1829,7 +1912,7 @@ fn empty_physical_fast_path(
             |row| row.get(0),
         )
         .map_err(|_| EngineError::Storage)?;
-    if unenrolled_nodes != 0 || (edge_count != 0 && !edge_enrolled) {
+    if unenrolled_nodes != 0 || (non_superseded_edges != 0 && !edge_enrolled) {
         return Err(corruption());
     }
     let pending_count = node_count.checked_add(edge_count).ok_or(EngineError::Storage)?;
@@ -1912,18 +1995,21 @@ fn explain_status_query(
 pub(crate) fn status_query_plans_for_test(
     connection: &Connection,
 ) -> Result<Vec<String>, EngineError> {
+    let active_only = crate::vector_storage::vector_retention_mode_on_conn(connection)
+        .map_err(|_| EngineError::Storage)?
+        == crate::VectorRetentionMode::ActiveOnly;
     let unscoped = crate::scope::ScopePredicate::unscoped();
     let mut plans = Vec::new();
     plans.extend(explain_status_query(
         connection,
         "unregistered_node",
-        &unregistered_node_completion_sql(&unscoped),
+        &unregistered_node_completion_sql(&unscoped, active_only),
         vec![1_i64.into(), 1_i64.into(), "".to_string().into()],
     )?);
     plans.extend(explain_status_query(
         connection,
         "unregistered_edge",
-        &unregistered_edge_completion_sql(&unscoped),
+        &unregistered_edge_completion_sql(&unscoped, active_only),
         vec![current_epoch_seconds().into(), "".to_string().into()],
     )?);
     plans.extend(explain_status_query(
@@ -3489,5 +3575,53 @@ mod tests {
 
         let dv2: u64 = c.pragma_query_value(Some("main"), "data_version", |r| r.get(0)).unwrap();
         assert!(dv2 > dv1, "external write must bump PRAGMA main.data_version ({dv1} -> {dv2})");
+    }
+
+    #[test]
+    fn s20_empty_physical_fast_path_matches_four_way_sql_on_active_only_unterminated_superseded() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s20-empty-fast-path.sqlite");
+        let cfg = crate::EngineConfig::default()
+            .with_vector_retention(crate::VectorRetentionMode::ActiveOnly);
+        let opened =
+            Engine::open_with_choice_and_config(&path, crate::EmbedderChoice::None, cfg).unwrap();
+        opened.engine.configure_vector_kind_for_test("doc").unwrap();
+        opened.engine.close().unwrap();
+
+        let conn = Connection::open(&path).unwrap();
+        // Insert 1 superseded node + 1 active node with 0 rows in _fathomdb_projection_terminal
+        // and 0 physical vector rows (exact precondition for empty_physical_fast_path).
+        conn.execute(
+            "INSERT INTO canonical_nodes(write_cursor,kind,body,source_id,logical_id,superseded_at,row_kind,state,scope) \
+             VALUES(1,'doc','v1','test:s20','n1',2,'leaf','active','')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO canonical_nodes(write_cursor,kind,body,source_id,logical_id,superseded_at,row_kind,state,scope) \
+             VALUES(2,'doc','v2','test:s20','n1',NULL,'leaf','active','')",
+            [],
+        )
+        .unwrap();
+        let scope = crate::scope::ScopePredicate::unscoped();
+        let now = crate::current_epoch_seconds();
+        let fast = empty_physical_fast_path(&conn, &scope, now, false).unwrap().expect(
+            "empty_physical_fast_path must trigger when terminal & physical tables are empty",
+        );
+        let (sql_pending, sql_failed, sql_first) = aggregate_unregistered_node_completion(
+            &conn,
+            &scope,
+            false,
+            ProjectionRuntimeStateV1::Absent,
+        )
+        .unwrap();
+        assert_eq!(
+            fast.pending_count, sql_pending,
+            "empty_physical_fast_path must agree with 4-way completion SQL on unterminated ActiveOnly superseded rows"
+        );
+        assert_eq!(fast.pending_count, 2);
+        assert_eq!(fast.failed_count, sql_failed);
+        assert_eq!(fast.first_incomplete, sql_first);
+        assert_eq!(fast.first_incomplete, Some(1));
     }
 }

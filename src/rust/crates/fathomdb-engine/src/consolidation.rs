@@ -325,6 +325,9 @@ impl Engine {
                     )
                     .map_err(|_| EngineError::Storage)?;
                     if let Some(cursor) = active_cursor {
+                        // Native SQLite visibility triggers remain armed here (no
+                        // `VisibilityCoalescingGuard`), so any ActiveOnly vector retirement
+                        // automatically invalidates read visibility without a manual delta.
                         vector_storage::refresh_vector_eligibility_for_cursor(&tx, cursor)
                             .map_err(|_| EngineError::Storage)?;
                     }
@@ -344,6 +347,8 @@ impl Engine {
                     )
                     .map_err(|_| EngineError::Storage)?;
                     if let Some(active_cursor) = active_cursor {
+                        // Native SQLite visibility triggers remain armed here (no
+                        // `VisibilityCoalescingGuard`).
                         vector_storage::refresh_vector_eligibility_for_cursor(&tx, active_cursor)
                             .map_err(|_| EngineError::Storage)?;
                     }

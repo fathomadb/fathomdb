@@ -228,8 +228,48 @@ impl WalReplicationMode {
     }
 }
 
+/// Persisted Path A vector retention policy for superseded revisions (`ADR-0.8.40 #116`).
+///
+/// - [`Self::AllRevisions`] (default): Retains dense vectors across superseded revisions
+///   so `ReadView { include_superseded: true, .. }` can execute full historical dense recall.
+/// - [`Self::ActiveOnly`] (opt-in): Retires superseded vector slots inline under
+///   `PRAGMA secure_delete = ON` for bounded disk footprint on high-churn workloads;
+///   historical queries with `include_superseded = true` degrade cleanly to lexical search
+///   with `SoftFallback { branch: Vector }`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VectorRetentionMode {
+    /// Default retention of dense vectors across all revisions.
+    #[default]
+    AllRevisions,
+    /// Opt-in retention of dense vectors for active heads only (inline retirement on supersession).
+    ActiveOnly,
+}
+
+impl VectorRetentionMode {
+    /// Canonical lowercase persisted/wire spelling (`"all_revisions"` or `"active_only"`).
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::AllRevisions => "all_revisions",
+            Self::ActiveOnly => "active_only",
+        }
+    }
+
+    /// Parse a persisted/wire `vector_retention` value; rejects any unknown string.
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "all_revisions" => Some(Self::AllRevisions),
+            "active_only" => Some(Self::ActiveOnly),
+            _ => None,
+        }
+    }
+}
+
 /// Requested per-engine settings. `None` selects each documented default; an
-/// omitted physical-erasure policy honors the persisted policy on reopen.
+/// omitted physical-erasure policy or vector-retention mode honors the persisted
+/// setting on reopen.
 ///
 /// All values are validated before the open touches the filesystem or an embedder.
 /// This requested value is retained unchanged even if an effective setting is
@@ -238,6 +278,11 @@ impl WalReplicationMode {
 pub struct EngineConfig {
     /// Fresh-store policy request; omitted on reopen honors persisted policy.
     pub physical_erasure_policy: Option<super::PhysicalErasurePolicy>,
+    /// Fresh-store vector retention mode (`ADR-0.8.40 #116`); `None` resolves to
+    /// [`VectorRetentionMode::AllRevisions`] on fresh creation and honors the
+    /// persisted mode on reopen. Explicit mismatches fail closed at open before
+    /// CUDA pool claims or embedder initialization.
+    pub vector_retention: Option<VectorRetentionMode>,
     /// WAL durability sync mode (`ADR-0.8.32`); `None` resolves to
     /// [`SyncMode::Normal`]. Applied to both the writer and projection/runtime
     /// connections at open.
@@ -300,6 +345,13 @@ impl EngineConfig {
         self
     }
 
+    /// Builder helper setting [`Self::vector_retention`].
+    #[must_use]
+    pub fn with_vector_retention(mut self, mode: VectorRetentionMode) -> Self {
+        self.vector_retention = Some(mode);
+        self
+    }
+
     pub(crate) const fn cuda_pool_request(&self) -> fathomdb_embedder::CudaPoolRequest {
         fathomdb_embedder::CudaPoolRequest {
             mode: self.cuda_pool,
@@ -338,6 +390,9 @@ pub enum EngineConfigurationError {
     /// [`WalReplicationMode::ExternalLitestream`] requires persisted
     /// [`super::PhysicalErasurePolicy::ExplicitMaintenance`] (`ADR-0.8.38 #109`).
     ExternalLitestreamRequiresExplicitMaintenance,
+    /// An explicit [`EngineConfig::vector_retention`] differs from the store's
+    /// persisted `_fathomdb_embedder_profiles.vector_retention` (`ADR-0.8.40 #116`).
+    VectorRetentionMismatch,
 }
 
 impl Display for EngineConfigurationError {
@@ -361,6 +416,7 @@ impl Display for EngineConfigurationError {
                 "engine configuration wal_replication_mode=external_litestream requires \
                  physical_erasure_policy=explicit_maintenance"
             ),
+            Self::VectorRetentionMismatch => write!(f, "vector retention mode mismatch"),
         }
     }
 }
@@ -505,6 +561,12 @@ impl Engine {
     /// `None`; this does not reflect later effective-value setter calls.
     pub fn config(&self) -> &EngineConfig {
         &self.requested_config
+    }
+
+    /// Return the validated persisted vector retention mode honored by this open incarnation.
+    #[must_use]
+    pub fn vector_retention(&self) -> VectorRetentionMode {
+        self.vector_retention
     }
 }
 

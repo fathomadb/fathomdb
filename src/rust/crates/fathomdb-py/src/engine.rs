@@ -209,6 +209,7 @@ pub(super) fn engine_config_from_py(
             },
             "autonomous or explicit_maintenance",
         )?,
+        vector_retention: None,
         sync_mode: optional_engine_config_string(
             config,
             "sync_mode",

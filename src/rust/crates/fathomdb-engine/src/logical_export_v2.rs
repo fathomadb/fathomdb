@@ -3104,7 +3104,11 @@ fn build_and_verify_staged_db(
     // Phase 2: Stream-rebuild derived FTS5 / attribute / property projections in bounded
     // micro-transactions so FTS5 flushes inverted-index segments to disk instead of buffering
     // the entire corpus in RAM.
-    rebuild_derived_projections_streaming(&mut conn)?;
+    let manifest_active_only = manifest
+        .embedder_identity
+        .as_ref()
+        .is_some_and(|id| id.vector_retention == crate::VectorRetentionMode::ActiveOnly.as_str());
+    rebuild_derived_projections_streaming(&mut conn, manifest_active_only)?;
     let _ = conn.execute_batch("PRAGMA shrink_memory;");
 
     // Phase 3: Non-canonical terminal cursors, vectors, open_state, generation, audit, visibility.
@@ -3995,6 +3999,7 @@ fn import_actuation_receipt_source_refs(
 /// bounded under `16 MiB` RSS even when canonical rows contain multi-hundred-KiB bodies.
 fn rebuild_derived_projections_streaming(
     conn: &mut Connection,
+    active_only: bool,
 ) -> Result<(), LogicalExportV2Error> {
     const MAX_BATCH_ROWS: usize = 16;
     const MAX_BATCH_BYTES: usize = 1024 * 1024;
@@ -4007,6 +4012,15 @@ fn rebuild_derived_projections_streaming(
     })?;
     let now_epoch = current_epoch_seconds();
 
+    struct NodeRebuildRow {
+        cursor: u64,
+        kind: String,
+        body: String,
+        row_kind: RowKind,
+        attr_projected: bool,
+        superseded: bool,
+        properties: Option<PropertyMap>,
+    }
     let mut last_node_cursor: i64 = 0;
     loop {
         let mut batch_rows = 0usize;
@@ -4017,7 +4031,7 @@ fn rebuild_derived_projections_streaming(
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(|err| LogicalExportV2Error::storage("begin node projection batch", err))?;
             while batch_rows < MAX_BATCH_ROWS && batch_bytes < MAX_BATCH_BYTES {
-                let next_node: Option<(u64, String, String, RowKind, bool, Option<PropertyMap>)> = {
+                let next_node: Option<NodeRebuildRow> = {
                     let mut stmt = tx
                         .prepare_cached(
                             "SELECT write_cursor, kind, body, row_kind, superseded_at, state, properties \
@@ -4072,12 +4086,28 @@ fn rebuild_derived_projections_streaming(
                         })?;
                         let attr_projected = superseded_at.is_none() && state == "active";
                         last_node_cursor = cursor;
-                        Some((cursor as u64, kind, body, row_kind, attr_projected, properties))
+                        Some(NodeRebuildRow {
+                            cursor: cursor as u64,
+                            kind,
+                            body,
+                            row_kind,
+                            attr_projected,
+                            superseded: superseded_at.is_some(),
+                            properties,
+                        })
                     } else {
                         None
                     }
                 };
-                let Some((cursor, kind, body, row_kind, attr_projected, properties)) = next_node
+                let Some(NodeRebuildRow {
+                    cursor,
+                    kind,
+                    body,
+                    row_kind,
+                    attr_projected,
+                    superseded,
+                    properties,
+                }) = next_node
                 else {
                     done = true;
                     break;
@@ -4106,6 +4136,7 @@ fn rebuild_derived_projections_streaming(
                     None,
                     None,
                     None,
+                    active_only && superseded,
                 )
                 .map_err(|err| {
                     LogicalExportV2Error::import_sqlite("project canonical node", err)
@@ -4211,6 +4242,7 @@ fn rebuild_derived_projections_streaming(
                     Some(&registry),
                     None,
                     None,
+                    active_only && row.superseded_at.is_some(),
                 )
                 .map_err(|err| {
                     LogicalExportV2Error::import_sqlite("project canonical edge", err)
@@ -4510,12 +4542,17 @@ fn import_vectors_streaming(
 
     let mut node_owner_stmt = tx
         .prepare(
-            "SELECT kind, row_kind, body, properties FROM canonical_nodes WHERE write_cursor = ?1",
+            "SELECT kind, row_kind, body, properties, superseded_at \
+             FROM canonical_nodes WHERE write_cursor = ?1",
         )
         .map_err(|err| LogicalExportV2Error::storage("prepare vector node owner lookup", err))?;
     let mut edge_owner_stmt = tx
-        .prepare("SELECT body, properties FROM canonical_edges WHERE write_cursor = ?1")
+        .prepare(
+            "SELECT body, properties, superseded_at FROM canonical_edges WHERE write_cursor = ?1",
+        )
         .map_err(|err| LogicalExportV2Error::storage("prepare vector edge owner lookup", err))?;
+    let manifest_active_only = manifest_vector_retention
+        == crate::runtime_configuration::VectorRetentionMode::ActiveOnly.as_str();
     let now_epoch = current_epoch_seconds();
 
     for idx in 0..vec_count {
@@ -4591,14 +4628,30 @@ fn import_vectors_streaming(
 
         let (owner_body, owner_props): (String, Option<PropertyMap>) = if source_type == "edge_fact"
         {
-            let edge_opt: Option<(Option<String>, Option<PropertyMap>)> = edge_owner_stmt
-                .query_row([vr.write_cursor as i64], |row| {
-                    Ok((row.get::<_, Option<String>>(0)?, decode_properties_row_col(row, 1)?))
-                })
-                .optional()
-                .map_err(|err| LogicalExportV2Error::storage("query vector edge owner", err))?;
+            let edge_opt: Option<(Option<String>, Option<PropertyMap>, Option<i64>)> =
+                edge_owner_stmt
+                    .query_row([vr.write_cursor as i64], |row| {
+                        Ok((
+                            row.get::<_, Option<String>>(0)?,
+                            decode_properties_row_col(row, 1)?,
+                            row.get::<_, Option<i64>>(2)?,
+                        ))
+                    })
+                    .optional()
+                    .map_err(|err| LogicalExportV2Error::storage("query vector edge owner", err))?;
             match edge_opt {
-                Some((Some(body), props)) => (body, props),
+                Some((Some(body), props, superseded_at)) => {
+                    if manifest_active_only && superseded_at.is_some() {
+                        return Err(LogicalExportV2Error::new(
+                            LogicalExportV2ErrorCode::MalformedArchive,
+                            format!(
+                                "active_only archive carries forbidden vector row {} for superseded edge write_cursor {}",
+                                vr.rowid, vr.write_cursor
+                            ),
+                        ));
+                    }
+                    (body, props)
+                }
                 _ => {
                     return Err(LogicalExportV2Error::new(
                         LogicalExportV2ErrorCode::MalformedArchive,
@@ -4610,19 +4663,38 @@ fn import_vectors_streaming(
                 }
             }
         } else {
-            let node_opt: Option<(String, String, String, Option<PropertyMap>)> = node_owner_stmt
+            struct NodeOwnerRow {
+                kind: String,
+                row_kind: String,
+                body: String,
+                props: Option<PropertyMap>,
+                superseded_at: Option<i64>,
+            }
+            let node_opt: Option<NodeOwnerRow> = node_owner_stmt
                 .query_row([vr.write_cursor as i64], |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                        decode_properties_row_col(row, 3)?,
-                    ))
+                    Ok(NodeOwnerRow {
+                        kind: row.get::<_, String>(0)?,
+                        row_kind: row.get::<_, String>(1)?,
+                        body: row.get::<_, String>(2)?,
+                        props: decode_properties_row_col(row, 3)?,
+                        superseded_at: row.get::<_, Option<i64>>(4)?,
+                    })
                 })
                 .optional()
                 .map_err(|err| LogicalExportV2Error::storage("query vector node owner", err))?;
             match node_opt {
-                Some((kind, row_kind, body, props)) if kind == vr.kind && row_kind != "graph" => {
+                Some(NodeOwnerRow { kind, row_kind, body, props, superseded_at })
+                    if kind == vr.kind && row_kind != "graph" =>
+                {
+                    if manifest_active_only && superseded_at.is_some() {
+                        return Err(LogicalExportV2Error::new(
+                            LogicalExportV2ErrorCode::MalformedArchive,
+                            format!(
+                                "active_only archive carries forbidden vector row {} for superseded node write_cursor {}",
+                                vr.rowid, vr.write_cursor
+                            ),
+                        ));
+                    }
                     (body, props)
                 }
                 _ => {

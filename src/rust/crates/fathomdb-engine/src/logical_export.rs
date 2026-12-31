@@ -862,6 +862,7 @@ pub fn restore_logical_archive_v1(
             None,
             None,
             None,
+            false,
         )
         .map_err(|err| LogicalExportError::storage("project canonical node", err))?;
     }
@@ -916,6 +917,7 @@ pub fn restore_logical_archive_v1(
             Some(&registry),
             None,
             None,
+            false,
         )
         .map_err(|err| LogicalExportError::storage("project canonical edge", err))?;
     }
@@ -1071,6 +1073,19 @@ fn restore_vectors_in_tx(
     // embedder cleanly collects and persists fresh probe baselines.
     tx.execute("DELETE FROM _fathomdb_embed_probe", [])
         .map_err(|err| LogicalExportError::storage("clear _fathomdb_embed_probe", err))?;
+
+    // Refuse restoring a legacy v1 archive into an ActiveOnly store: v1 has no
+    // `vector_retention` metadata and may carry superseded vectors or overwrite
+    // the persisted retention policy with the default `'all_revisions'`.
+    if crate::vector_storage::vector_retention_mode_on_conn(tx)
+        .map_err(|err| LogicalExportError::storage("read target vector_retention", err))?
+        == crate::runtime_configuration::VectorRetentionMode::ActiveOnly
+    {
+        return Err(LogicalExportError::new(
+            LogicalExportErrorCode::MalformedArchive,
+            "cannot restore a logical-export/v1 archive into an active_only store; use logical-export/v2",
+        ));
+    }
 
     let Some(vectors) = vectors else {
         // Ensure a valid default embedder profile exists.

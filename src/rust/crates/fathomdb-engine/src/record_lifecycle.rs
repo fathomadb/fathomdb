@@ -332,8 +332,21 @@ impl Engine {
         .map_err(|_| EngineError::Storage)?;
 
         if let Some((_, cursor, _, body, _, props)) = &current {
-            vector_storage::refresh_vector_eligibility_for_cursor(&tx, *cursor)
-                .map_err(|_| EngineError::Storage)?;
+            if let Some((ret_scope, ret_kind)) =
+                vector_storage::refresh_vector_eligibility_for_cursor(&tx, *cursor)
+                    .map_err(|_| EngineError::Storage)?
+            {
+                if coalesce_visibility {
+                    let cursor_u64 = u64::try_from(*cursor).unwrap_or(0);
+                    visibility_delta.record_global_struct();
+                    visibility_delta.record_add(
+                        &ret_scope,
+                        format!("vector_ready:{ret_kind}"),
+                        cursor_u64,
+                    );
+                    visibility_delta.record_add(&ret_scope, "vector_ready_all", cursor_u64);
+                }
+            }
             purge_row_projections_for_cursor_in(
                 &tx,
                 *cursor,

@@ -2062,6 +2062,7 @@ struct LifecycleApplyOutcome {
     closure_id: Option<ClosureOperationId>,
     reopened: bool,
     enrolled_vk: bool,
+    vector_retired: Option<(String, String)>,
 }
 
 fn apply_lifecycle(
@@ -2145,8 +2146,9 @@ fn apply_lifecycle(
             params![operation.to_state.as_str(), new_reason, scope, operation.logical_id],
         )
         .map_err(|_| RefusalOrInfrastructure::Infrastructure(EngineError::Storage))?;
-    vector_storage::refresh_vector_eligibility_for_cursor(connection, write_cursor)
-        .map_err(|_| RefusalOrInfrastructure::Infrastructure(EngineError::Storage))?;
+    let vector_retired =
+        vector_storage::refresh_vector_eligibility_for_cursor(connection, write_cursor)
+            .map_err(|_| RefusalOrInfrastructure::Infrastructure(EngineError::Storage))?;
     purge_row_projections_for_cursor_in(
         connection,
         write_cursor,
@@ -2179,6 +2181,7 @@ fn apply_lifecycle(
         closure_id,
         reopened,
         enrolled_vk,
+        vector_retired,
     })
 }
 
@@ -2760,6 +2763,19 @@ impl Engine {
                                 }
                                 if outcome.enrolled_vk {
                                     visibility_delta.record_global_struct();
+                                }
+                                if let Some((ret_scope, ret_kind)) = outcome.vector_retired {
+                                    visibility_delta.record_global_struct();
+                                    visibility_delta.record_add(
+                                        &ret_scope,
+                                        format!("vector_ready:{ret_kind}"),
+                                        outcome.write_cursor,
+                                    );
+                                    visibility_delta.record_add(
+                                        &ret_scope,
+                                        "vector_ready_all",
+                                        outcome.write_cursor,
+                                    );
                                 }
                             }
                             if affected_set.insert(outcome.revision.clone()) {

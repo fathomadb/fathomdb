@@ -2843,3 +2843,420 @@ fn s40_packed_attr_inset_matching_contradictions_and_schema41_sentinels() {
     ])
     .is_empty());
 }
+
+#[test]
+fn s20_active_head_count_all_five_mutation_paths_and_underflow() {
+    let db = Connection::open_in_memory().unwrap();
+    // chunk_rows = 4 so we exercise append-to-open-chunk AND multi-row new-chunk slices.
+    PackedVectorStore::init_test_schema(&db, 4, 4, QuantMode::Bin1Sq8F32).unwrap();
+    let v = [1.0f32, 0.0, 0.0, 0.0];
+    let item = |rowid: i64, lc: u8| PackedVecItem {
+        rowid,
+        vector: &v,
+        lifecycle: lc,
+        valid_from: i64::MIN,
+        valid_until: i64::MAX,
+        created_at: 100 + rowid,
+        status: "",
+        attrs: &[("tag", "s:a")],
+    };
+
+    // Path 1a: new-chunk multi-row slice with mixed lifecycles (0, 1, 2, 3, 0, 0).
+    // Chunk 1 gets rows 1(lc=0), 2(lc=1), 3(lc=2), 4(lc=3) -> active_head_count = 1.
+    // Chunk 2 gets rows 5(lc=0), 6(lc=0) -> active_head_count = 2.
+    PackedVectorStore::upsert_batch_with_source_type_on_conn(
+        &db,
+        "s",
+        "doc",
+        "article",
+        &[item(1, 0), item(2, 1), item(3, 2), item(4, 3), item(5, 0), item(6, 0)],
+    )
+    .unwrap();
+    let counts = |conn: &Connection| -> Vec<(i64, i64, i64, i64)> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT chunk_id, row_count, live_count, active_head_count \
+                 FROM _fathomdb_vector_chunks ORDER BY chunk_id ASC",
+            )
+            .unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
+    };
+    let c0 = counts(&db);
+    assert_eq!(c0.len(), 2);
+    assert_eq!((c0[0].1, c0[0].2, c0[0].3), (4, 4, 1));
+    assert_eq!((c0[1].1, c0[1].2, c0[1].3), (2, 2, 2));
+    PackedVectorStore::verify_integrity(&db).unwrap();
+
+    // Path 1b: append to open chunk 2 with 1 active + 1 superseded -> active_head_count = 3.
+    PackedVectorStore::upsert_batch_with_source_type_on_conn(
+        &db,
+        "s",
+        "doc",
+        "article",
+        &[item(7, 0), item(8, 2)],
+    )
+    .unwrap();
+    let c1 = counts(&db);
+    assert_eq!((c1[1].1, c1[1].2, c1[1].3), (4, 4, 3));
+    PackedVectorStore::verify_integrity(&db).unwrap();
+
+    // Path 2: update_eligibility_for_rowid_on_conn transitions (0->2, 2->0, 1->0, 0->1, 2->1).
+    PackedVectorStore::update_eligibility_for_rowid_on_conn(&db, 1, 2, i64::MIN, i64::MAX).unwrap();
+    assert_eq!(counts(&db)[0].3, 0, "chunk 1 active_head_count 1 -> 0");
+    PackedVectorStore::update_eligibility_for_rowid_on_conn(&db, 2, 0, i64::MIN, i64::MAX).unwrap();
+    assert_eq!(counts(&db)[0].3, 1, "chunk 1 active_head_count 0 -> 1");
+    PackedVectorStore::update_eligibility_for_rowid_on_conn(&db, 3, 1, i64::MIN, i64::MAX).unwrap();
+    assert_eq!(counts(&db)[0].3, 1, "chunk 1 non-zero -> non-zero keeps 1");
+    PackedVectorStore::update_eligibility_for_rowid_on_conn(&db, 2, 1, i64::MIN, i64::MAX).unwrap();
+    assert_eq!(counts(&db)[0].3, 0, "chunk 1 active_head_count 1 -> 0");
+    PackedVectorStore::update_eligibility_for_rowid_on_conn(&db, 1, 0, i64::MIN, i64::MAX).unwrap();
+    assert_eq!(counts(&db)[0].3, 1, "chunk 1 active_head_count 0 -> 1");
+    PackedVectorStore::verify_integrity(&db).unwrap();
+
+    // Path 3: delete_rowid_by_conn (active decrements, non-active preserves).
+    assert!(PackedVectorStore::delete_rowid_by_conn(&db, 8).unwrap()); // lc=2 in chunk 2
+    assert_eq!(
+        (counts(&db)[1].2, counts(&db)[1].3),
+        (3, 3),
+        "deleting lc=2 preserves active_head_count"
+    );
+    assert!(PackedVectorStore::delete_rowid_by_conn(&db, 7).unwrap()); // lc=0 in chunk 2
+    assert_eq!(
+        (counts(&db)[1].2, counts(&db)[1].3),
+        (2, 2),
+        "deleting lc=0 decrements active_head_count"
+    );
+    PackedVectorStore::verify_integrity(&db).unwrap();
+
+    // Path 4: delete_rowids_batch_by_conn (mixed active + non-active in chunk 1).
+    assert_eq!(PackedVectorStore::delete_rowids_batch_by_conn(&db, &[1, 3]).unwrap(), 2);
+    assert_eq!((counts(&db)[0].2, counts(&db)[0].3), (2, 0), "chunk 1: deleted 1(lc=0) & 3(lc=1)");
+    PackedVectorStore::verify_integrity(&db).unwrap();
+
+    // Path 5: compact_dead_chunks_on_conn repacks chunk 1 (2 live, 0 active) and chunk 2 (2 live, 2 active)
+    // into one dense 4-row chunk with active_head_count = 2.
+    let retired = PackedVectorStore::compact_dead_chunks_on_conn(&db, 1, 4, None).unwrap();
+    assert_eq!(retired, 2);
+    let c_after = counts(&db);
+    assert_eq!(c_after.len(), 1);
+    assert_eq!((c_after[0].1, c_after[0].2, c_after[0].3), (4, 2 + 2, 2));
+    PackedVectorStore::verify_integrity(&db).unwrap();
+
+    // Fail-closed underflow / mismatch checks on tamper.
+    db.execute("UPDATE _fathomdb_vector_chunks SET active_head_count = 0", []).unwrap();
+    assert!(matches!(
+        PackedVectorStore::update_eligibility_for_rowid_on_conn(&db, 5, 2, i64::MIN, i64::MAX),
+        Err(PackedVecError::CorruptChunk { .. })
+    ));
+    assert!(matches!(
+        PackedVectorStore::delete_rowid_by_conn(&db, 5),
+        Err(PackedVecError::CorruptChunk { .. })
+    ));
+    assert!(matches!(
+        PackedVectorStore::delete_rowids_batch_by_conn(&db, &[5, 6]),
+        Err(PackedVecError::CorruptChunk { .. })
+    ));
+}
+
+#[test]
+fn s20_active_head_count_corruption_fails_closed() {
+    let db = Connection::open_in_memory().unwrap();
+    PackedVectorStore::init_test_schema(&db, 4, 8, QuantMode::Bin1F32).unwrap();
+    let v = [1.0f32, 0.0, 0.0, 0.0];
+    let item = |rowid: i64, lc: u8| PackedVecItem {
+        rowid,
+        vector: &v,
+        lifecycle: lc,
+        valid_from: i64::MIN,
+        valid_until: i64::MAX,
+        created_at: 10,
+        status: "",
+        attrs: &[],
+    };
+    PackedVectorStore::upsert_batch_with_source_type_on_conn(
+        &db,
+        "",
+        "doc",
+        "article",
+        &[item(1, 0), item(2, 0), item(3, 2)],
+    )
+    .unwrap();
+    let chunk_id: i64 = db
+        .query_row("SELECT chunk_id FROM _fathomdb_vector_chunks LIMIT 1", [], |r| r.get(0))
+        .unwrap();
+    PackedVectorStore::verify_integrity(&db).unwrap();
+
+    // Tamper active_head_count from 2 -> 1 (1-slot drift).
+    db.execute(
+        "UPDATE _fathomdb_vector_chunks SET active_head_count = 1 WHERE chunk_id = ?1",
+        [chunk_id],
+    )
+    .unwrap();
+    assert!(matches!(
+        PackedVectorStore::verify_integrity(&db),
+        Err(PackedVecError::CorruptChunk { .. })
+    ));
+    #[cfg(feature = "operator")]
+    assert!(matches!(
+        PackedVectorStore::verify_single_chunk_on_conn(&db, chunk_id),
+        Err(PackedVecError::CorruptChunk { .. })
+    ));
+
+    // Tamper active_head_count from 1 -> 3 (matches live_count=3, exceeds real active heads=2).
+    db.execute(
+        "UPDATE _fathomdb_vector_chunks SET active_head_count = 3 WHERE chunk_id = ?1",
+        [chunk_id],
+    )
+    .unwrap();
+    assert!(matches!(
+        PackedVectorStore::verify_integrity(&db),
+        Err(PackedVecError::CorruptChunk { .. })
+    ));
+    #[cfg(feature = "operator")]
+    assert!(matches!(
+        PackedVectorStore::verify_single_chunk_on_conn(&db, chunk_id),
+        Err(PackedVecError::CorruptChunk { .. })
+    ));
+}
+
+#[test]
+fn s20_active_head_count_eqp_uses_partial_index_pre_and_post_analyze() {
+    let db = Connection::open_in_memory().unwrap();
+    PackedVectorStore::init_test_schema(&db, 4, 4, QuantMode::Bin1F32).unwrap();
+    let v = [1.0f32, 0.0, 0.0, 0.0];
+    // Insert 20 chunks of superseded rows (active_head_count = 0) + 1 chunk of active heads.
+    for chunk_idx in 0..20_i64 {
+        let items: Vec<PackedVecItem<'_>> = (0..4)
+            .map(|j| PackedVecItem {
+                rowid: chunk_idx * 4 + j + 1,
+                vector: &v,
+                lifecycle: 2,
+                valid_from: i64::MIN,
+                valid_until: i64::MAX,
+                created_at: 10,
+                status: "",
+                attrs: &[],
+            })
+            .collect();
+        PackedVectorStore::upsert_batch_with_source_type_on_conn(&db, "", "doc", "article", &items)
+            .unwrap();
+    }
+    PackedVectorStore::upsert_batch_with_source_type_on_conn(
+        &db,
+        "",
+        "doc",
+        "article",
+        &[PackedVecItem {
+            rowid: 1000,
+            vector: &v,
+            lifecycle: 0,
+            valid_from: i64::MIN,
+            valid_until: i64::MAX,
+            created_at: 10,
+            status: "",
+            attrs: &[],
+        }],
+    )
+    .unwrap();
+
+    let explain_plan = |conn: &Connection| -> Vec<String> {
+        let mut stmt = conn
+            .prepare(
+                "EXPLAIN QUERY PLAN \
+                 SELECT chunk_id FROM _fathomdb_vector_chunks \
+                 WHERE active_head_count > 0 AND scope = ?1 AND kind = ?2 AND source_type = ?3",
+            )
+            .unwrap();
+        stmt.query_map(["", "doc", "article"], |r| r.get::<_, String>(3))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
+    };
+
+    let pre = explain_plan(&db);
+    assert!(
+        pre.iter().any(|line| line.contains("_fathomdb_vector_chunks_active_head_idx")),
+        "pre-ANALYZE EQP must use _fathomdb_vector_chunks_active_head_idx: {pre:?}"
+    );
+    db.execute_batch("ANALYZE;").unwrap();
+    let post = explain_plan(&db);
+    assert!(
+        post.iter().any(|line| line.contains("_fathomdb_vector_chunks_active_head_idx")),
+        "post-ANALYZE EQP must use _fathomdb_vector_chunks_active_head_idx: {post:?}"
+    );
+
+    // Default active-head search returns ONLY active head 1000.
+    let active_hits = PackedVectorStore::search_filtered_with_explain(
+        &db,
+        &PackedSearchFilter {
+            scopes: Some(&[""]),
+            kind: Some("doc"),
+            source_type: Some("article"),
+            include_out_of_window: true,
+            ..PackedSearchFilter::default()
+        },
+        &v,
+        10,
+        10,
+        false,
+    )
+    .unwrap();
+    assert_eq!(active_hits.iter().map(|h| h.rowid).collect::<Vec<_>>(), vec![1000]);
+
+    // Historical search (include_superseded = true) still uses live_count > 0 and finds superseded rows.
+    let hist_hits = PackedVectorStore::search_filtered_with_explain(
+        &db,
+        &PackedSearchFilter {
+            scopes: Some(&[""]),
+            kind: Some("doc"),
+            source_type: Some("article"),
+            include_superseded: true,
+            include_out_of_window: true,
+            ..PackedSearchFilter::default()
+        },
+        &v,
+        100,
+        100,
+        false,
+    )
+    .unwrap();
+    assert_eq!(hist_hits.len(), 81);
+}
+
+#[test]
+fn s20_update_attrs_for_chunk_batch_parity_and_pruning() {
+    let db = Connection::open_in_memory().unwrap();
+    PackedVectorStore::init_test_schema(&db, 4, 8, QuantMode::Bin1F32).unwrap();
+    let v = [1.0f32, 0.0, 0.0, 0.0];
+    PackedVectorStore::upsert_batch_with_source_type_on_conn(
+        &db,
+        "",
+        "doc",
+        "article",
+        &[
+            s20_packed_item_with_attr(1, &v, &[("old_key", "s:v1"), ("keep", "s:a")]),
+            s20_packed_item_with_attr(2, &v, &[("old_key", "s:v2"), ("keep", "s:b")]),
+            s20_packed_item_with_attr(3, &v, &[("keep", "s:c")]),
+        ],
+    )
+    .unwrap();
+    let chunk_id: i64 = db
+        .query_row("SELECT chunk_id FROM _fathomdb_vector_chunks LIMIT 1", [], |r| r.get(0))
+        .unwrap();
+
+    // Remove `old_key` from slots 0 and 1, update `keep`, and add late-appearing `new_key`.
+    let a0: &[(&str, &str)] = &[("keep", "s:a2"), ("new_key", "s:x")];
+    let a1: &[(&str, &str)] = &[("keep", "s:b2")];
+    PackedVectorStore::update_attrs_for_chunk_batch_on_conn(&db, chunk_id, &[(0, a0), (1, a1)])
+        .unwrap();
+
+    // `old_key` must be pruned completely (all slots None -> row deleted).
+    let old_key_count: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM _fathomdb_vector_chunk_attrs WHERE chunk_id = ?1 AND attr_key = 'old_key'",
+            [chunk_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(old_key_count, 0, "all-None attr key must be pruned");
+    assert_eq!(
+        PackedVectorStore::read_attr_for_slot_for_test(&db, chunk_id, "keep", 0)
+            .unwrap()
+            .as_deref(),
+        Some("s:a2")
+    );
+    assert_eq!(
+        PackedVectorStore::read_attr_for_slot_for_test(&db, chunk_id, "keep", 1)
+            .unwrap()
+            .as_deref(),
+        Some("s:b2")
+    );
+    assert_eq!(
+        PackedVectorStore::read_attr_for_slot_for_test(&db, chunk_id, "keep", 2)
+            .unwrap()
+            .as_deref(),
+        Some("s:c")
+    );
+    assert_eq!(
+        PackedVectorStore::read_attr_for_slot_for_test(&db, chunk_id, "new_key", 0)
+            .unwrap()
+            .as_deref(),
+        Some("s:x")
+    );
+    assert_eq!(
+        PackedVectorStore::read_attr_for_slot_for_test(&db, chunk_id, "new_key", 2).unwrap(),
+        None
+    );
+    PackedVectorStore::verify_integrity(&db).unwrap();
+    #[cfg(feature = "operator")]
+    PackedVectorStore::verify_single_chunk_on_conn(&db, chunk_id).unwrap();
+}
+
+#[test]
+fn s20_schema42_missing_active_head_count_fails_closed() {
+    crate::configure_runtime_for_open().unwrap();
+    let mut db = Connection::open_in_memory().unwrap();
+    PackedVectorStore::init_test_schema(&db, 8, 4, QuantMode::Bin1F32).unwrap();
+    let v = vec![0.25_f32; 8];
+    let mut tx = db.transaction().unwrap();
+    PackedVectorStore::upsert_batch(
+        &mut tx,
+        "s",
+        "doc",
+        &[PackedVecItem {
+            rowid: 1,
+            vector: &v,
+            lifecycle: 0,
+            valid_from: i64::MIN,
+            valid_until: i64::MAX,
+            created_at: 100,
+            status: "",
+            attrs: &[],
+        }],
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    let chunk_id: i64 = db
+        .query_row("SELECT chunk_id FROM _fathomdb_vector_chunks LIMIT 1", [], |r| r.get(0))
+        .unwrap();
+
+    // Recreate `_fathomdb_vector_chunks` WITHOUT `active_head_count` (exact Schema 41 table)
+    // while claiming Schema 42 (`PRAGMA user_version = 42`): MUST fail closed with CorruptMeta!
+    db.execute_batch(
+        "CREATE TABLE _tmp_chunks AS
+         SELECT chunk_id, scope, kind, source_type, row_count, live_count,
+                min_valid_from, max_valid_until, min_created_at, max_created_at,
+                rowids_blob, bin_blob, active_mask, lifecycle_blob,
+                valid_from_blob, valid_until_blob, created_at_blob, statuses_blob,
+                quant_factors_blob
+         FROM _fathomdb_vector_chunks;
+         DROP TABLE _fathomdb_vector_chunks;
+         ALTER TABLE _tmp_chunks RENAME TO _fathomdb_vector_chunks;
+         PRAGMA user_version = 42;",
+    )
+    .unwrap();
+
+    assert!(
+        matches!(PackedVectorStore::verify_integrity(&db), Err(PackedVecError::CorruptMeta(_))),
+        "verify_integrity must fail closed on Schema 42 missing active_head_count"
+    );
+    assert!(
+        matches!(
+            PackedVectorStore::verify_integrity_chunked(&db, None, 100),
+            Err(PackedVecError::CorruptMeta(_))
+        ),
+        "verify_integrity_chunked must fail closed on Schema 42 missing active_head_count"
+    );
+    #[cfg(feature = "operator")]
+    assert!(
+        matches!(
+            PackedVectorStore::verify_single_chunk_on_conn(&db, chunk_id),
+            Err(PackedVecError::CorruptMeta(_))
+        ),
+        "verify_single_chunk_on_conn must fail closed on Schema 42 missing active_head_count"
+    );
+    let _ = chunk_id;
+}

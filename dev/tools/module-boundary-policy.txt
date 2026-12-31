@@ -270,6 +270,7 @@ field stored_head_coverage root
 field subscribers root
 field telemetry telemetry
 field telemetry_enabled telemetry
+field vector_retention runtime_configuration
 field wal_attribution wal_attribution
 field writer_connection_registration root
 owner ReaderWorkerPool reader_pool

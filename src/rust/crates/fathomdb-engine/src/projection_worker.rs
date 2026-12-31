@@ -1440,6 +1440,7 @@ fn next_pending_projection_jobs(
                     })?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
                 let page_len = page.len();
+                let mut superseded_to_terminalize: Vec<u64> = Vec::new();
                 for job in page {
                     after_cursor = job.cursor;
                     if in_flight.contains(&job.cursor) {
@@ -1454,12 +1455,52 @@ fn next_pending_projection_jobs(
                     .as_deref()
                         != Some(job.kind.as_str())
                     {
+                        if crate::vector_storage::active_only_superseded_owner_for_cursor(
+                            connection, job.cursor,
+                        )?
+                        .is_some()
+                            && crate::projection_commit::terminal_state_for_cursor(
+                                connection, job.cursor,
+                            )?
+                            .is_none()
+                        {
+                            superseded_to_terminalize.push(job.cursor);
+                        }
                         continue;
                     }
                     jobs.push(job);
                     if jobs.len() >= max_jobs {
-                        return Ok(jobs);
+                        break;
                     }
+                }
+                if !superseded_to_terminalize.is_empty() {
+                    let tx = crate::frozen_read::begin_visibility_writer(connection)?;
+                    for cursor in superseded_to_terminalize {
+                        if crate::projection_commit::terminal_state_for_cursor(&tx, cursor)?
+                            .is_none()
+                            && crate::vector_storage::active_only_superseded_owner_for_cursor(
+                                &tx, cursor,
+                            )?
+                            .is_some()
+                        {
+                            if !crate::projection_commit::projection_physical_tuple_is_empty(
+                                &tx, cursor,
+                            )? {
+                                return Err(crate::projection_commit::projection_tuple_corruption());
+                            }
+                            crate::projection_commit::record_projection_terminal(
+                                &tx,
+                                cursor,
+                                "up_to_date",
+                                crate::ProjectionTerminalOwnerKind::Canonical,
+                            )?;
+                        }
+                    }
+                    advance_projection_cursor(&tx)?;
+                    tx.commit()?;
+                }
+                if jobs.len() >= max_jobs {
+                    return Ok(jobs);
                 }
                 if page_len < PROJECTION_CANDIDATE_PAGE {
                     break;

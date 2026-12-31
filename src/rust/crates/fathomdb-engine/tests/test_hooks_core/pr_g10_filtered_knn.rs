@@ -43,7 +43,7 @@ fn unfiltered_phase1_sql_applies_native_eligibility_before_cap() {
     let sql = vector_phase1_sql_for_test(None);
     assert_eq!(sql, vector_phase1_sql_for_test(Some(&SearchFilter::default())));
     assert!(sql.contains("FROM _fathomdb_vector_chunks"), "Path A chunk scan: {sql}");
-    for predicate in ["live_count > 0", "min_valid_from <= ?2", "max_valid_until >= ?2"] {
+    for predicate in ["active_head_count > 0", "min_valid_from <= ?2", "max_valid_until >= ?2"] {
         assert!(sql.contains(predicate), "{predicate} must prune chunks in Phase 1: {sql}");
     }
     assert!(!sql.contains("vector_default"), "Path A must not reference vector_default: {sql}");

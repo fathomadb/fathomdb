@@ -81,6 +81,8 @@ pub struct CompactReport {
     /// Total pages reclaimed across `PRAGMA incremental_vacuum` chunks (may differ
     /// from `page_count_before - page_count_after` under concurrent writes).
     pub pages_reclaimed: u64,
+    /// Number of sparse Path A vector chunks repacked during this compaction pass.
+    pub vector_chunks_compacted: u64,
     /// SQLite `PRAGMA wal_checkpoint(PASSIVE)` busy indicator (`0` = not blocked).
     pub wal_busy: u32,
     /// Total WAL frames observed by the passive checkpoint.
@@ -561,24 +563,49 @@ impl Engine {
         self.require_writable()?;
         let _operation = self.ensure_open()?;
 
-        let (auto_vacuum_raw, page_count_before, freelist_before) = {
+        const CHUNK_COMPACT_BATCH: usize = 64;
+
+        let (auto_vacuum_raw, page_count_before, freelist_before, initial_sparse_chunks) = {
             let guard = self.physical_writer(false)?;
             let conn = guard.as_ref().ok_or(EngineError::Closing)?;
-            let stats_before = read_page_stats(conn)?;
-            if max_pages > 0 {
-                // Bounded Path A sparse-chunk compaction (repacks chunks >= 25% dead)
-                // so deleted vector slots convert into reclaimable SQLite freelist pages.
-                let chunk_cap = usize::try_from(max_pages).unwrap_or(64).clamp(1, 64);
-                let _ = crate::packed_vector::PackedVectorStore::compact_dead_chunks_on_conn(
-                    conn,
-                    1,
-                    4,
-                    Some(chunk_cap),
-                )
-                .map_err(|_| EngineError::Storage)?;
-            }
-            stats_before
+            let (av, pc, fl) = read_page_stats(conn)?;
+            let sparse = if max_pages > 0 {
+                count_sparse_vector_chunks(conn, 1, 4).map_err(|_| EngineError::Storage)?
+            } else {
+                0
+            };
+            (av, pc, fl, sparse)
         };
+
+        let mut vector_chunks_compacted: u64 = 0;
+        if max_pages > 0 && initial_sparse_chunks > 0 {
+            let max_pages_cap = usize::try_from(max_pages).unwrap_or(usize::MAX);
+            let mut remaining = max_pages_cap.min(initial_sparse_chunks);
+            while remaining > 0 {
+                let batch_size = remaining.min(CHUNK_COMPACT_BATCH);
+                let compacted = {
+                    let mut guard = self.physical_writer(false)?;
+                    let conn = guard.as_mut().ok_or(EngineError::Closing)?;
+                    let tx = conn
+                        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                        .map_err(|_| EngineError::Storage)?;
+                    let n = crate::packed_vector::PackedVectorStore::compact_dead_chunks_on_conn(
+                        &tx,
+                        1,
+                        4,
+                        Some(batch_size),
+                    )
+                    .map_err(|_| EngineError::Storage)?;
+                    tx.commit().map_err(|_| EngineError::Storage)?;
+                    n
+                };
+                if compacted == 0 {
+                    break;
+                }
+                vector_chunks_compacted = vector_chunks_compacted.saturating_add(compacted as u64);
+                remaining = remaining.saturating_sub(compacted);
+            }
+        }
         let auto_vacuum_mode = auto_vacuum_mode_str(auto_vacuum_raw).to_string();
         let freelist_after_chunk_compact = {
             let guard = self.physical_writer(false)?;
@@ -633,6 +660,7 @@ impl Engine {
             freelist_before,
             freelist_after,
             pages_reclaimed: reclaimed_total,
+            vector_chunks_compacted,
             wal_busy,
             wal_log,
             wal_checkpointed,
@@ -1136,17 +1164,32 @@ pub fn compact_offline(
             message: "failed to read SQLite page statistics".to_string(),
         })?;
     let auto_vacuum_mode = auto_vacuum_mode_str(auto_vacuum_raw).to_string();
+    const CHUNK_COMPACT_BATCH: usize = 64;
+    let mut vector_chunks_compacted: u64 = 0;
     if max_pages > 0 {
-        let chunk_cap = usize::try_from(max_pages).unwrap_or(64).clamp(1, 64);
-        let _ = crate::packed_vector::PackedVectorStore::compact_dead_chunks_on_conn(
-            &conn,
-            1,
-            4,
-            Some(chunk_cap),
-        )
-        .map_err(|_| EngineOpenError::Io {
-            message: "failed to compact sparse Path A vector chunks".to_string(),
-        })?;
+        let initial_sparse_chunks =
+            count_sparse_vector_chunks(&conn, 1, 4).map_err(|_| EngineOpenError::Io {
+                message: "failed to count sparse Path A vector chunks".to_string(),
+            })?;
+        let max_pages_cap = usize::try_from(max_pages).unwrap_or(usize::MAX);
+        let mut remaining = max_pages_cap.min(initial_sparse_chunks);
+        while remaining > 0 {
+            let batch_size = remaining.min(CHUNK_COMPACT_BATCH);
+            let compacted = crate::packed_vector::PackedVectorStore::compact_dead_chunks_on_conn(
+                &conn,
+                1,
+                4,
+                Some(batch_size),
+            )
+            .map_err(|_| EngineOpenError::Io {
+                message: "failed to compact sparse Path A vector chunks".to_string(),
+            })?;
+            if compacted == 0 {
+                break;
+            }
+            vector_chunks_compacted = vector_chunks_compacted.saturating_add(compacted as u64);
+            remaining = remaining.saturating_sub(compacted);
+        }
     }
     let (_, _, freelist_after_chunk_compact) = read_page_stats(&conn).map_err(|_| {
         EngineOpenError::Io { message: "failed to read SQLite page statistics".to_string() }
@@ -1196,8 +1239,23 @@ pub fn compact_offline(
         freelist_before,
         freelist_after,
         pages_reclaimed: reclaimed_total,
+        vector_chunks_compacted,
         wal_busy,
         wal_log,
         wal_checkpointed,
     })
+}
+
+fn count_sparse_vector_chunks(
+    conn: &Connection,
+    min_dead_num: usize,
+    min_dead_den: usize,
+) -> rusqlite::Result<usize> {
+    let count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM _fathomdb_vector_chunks \
+         WHERE row_count > 0 AND (row_count - live_count) * ?2 >= row_count * ?1",
+        rusqlite::params![min_dead_num as i64, min_dead_den as i64],
+        |r| r.get(0),
+    )?;
+    Ok(usize::try_from(count).unwrap_or(0))
 }

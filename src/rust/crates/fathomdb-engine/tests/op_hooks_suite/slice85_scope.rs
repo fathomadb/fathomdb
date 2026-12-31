@@ -275,8 +275,8 @@ fn exclusive_complete_covers_dependency_four_fts_families_mapped_vectors_and_sur
         st_blob.extend_from_slice(&(st_bytes.len() as u16).to_le_bytes());
         st_blob.extend_from_slice(st_bytes);
         c.execute(
-            "INSERT INTO _fathomdb_vector_chunks(chunk_id,scope,kind,source_type,row_count,live_count,min_valid_from,max_valid_until,min_created_at,max_created_at,rowids_blob,bin_blob,active_mask,lifecycle_blob,valid_from_blob,valid_until_blob,created_at_blob,statuses_blob)
-             VALUES(900000,?1,?2,?3,1,1,?4,?5,?6,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
+            "INSERT INTO _fathomdb_vector_chunks(chunk_id,scope,kind,source_type,row_count,live_count,active_head_count,min_valid_from,max_valid_until,min_created_at,max_created_at,rowids_blob,bin_blob,active_mask,lifecycle_blob,valid_from_blob,valid_until_blob,created_at_blob,statuses_blob)
+             VALUES(900000,?1,?2,?3,1,1,1,?4,?5,?6,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
             rusqlite::params![
                 scope,
                 kind,

@@ -10,6 +10,7 @@ mod rebuild_report;
 mod rebuild_vec0;
 #[cfg(debug_assertions)]
 mod slice135_persistent_provider;
+mod slice20_superseded_vector_hygiene;
 mod slice38_erasure_and_audit;
 mod slice38_properties_and_indexes;
 mod slice38_vector_kinds;

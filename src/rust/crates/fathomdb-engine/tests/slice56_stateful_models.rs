@@ -12,19 +12,22 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
+use fathomdb_embedder_api::{Embedder, EmbedderError, EmbedderIdentity, Vector};
 use fathomdb_engine::{
-    inspect_data_plane_integrity, verify_export_file, ActuationBatchV1, ActuationErrorReason,
-    ActuationOperationV1, ActuationOutcomeV1, ActuationRefusalReasonV1, ArtifactRevisionId,
-    CanonicalHash, CleanupResult, DataPlaneIntegrityCheckV1, DataPlaneIntegrityRequestV1,
-    EmbedderChoice, Engine, EngineConfig, EngineError, ErasureBlocker, ErasurePhase,
-    EvidenceResolveManyRequestV1, EvidenceSearchRequestV1, GraphExpandRequestV1,
-    GraphExpansionErrorReasonV1, GraphReadContextV1, GraphSeedV1, IdSpace, InitialState,
-    LatestStateActuationV1, LifecycleActuationV1, LifecycleState, PageRequestV1,
+    export_logical_archive_v2, import_logical_archive_v2, inspect_data_plane_integrity,
+    verify_export_file, ActuationBatchV1, ActuationErrorReason, ActuationOperationV1,
+    ActuationOutcomeV1, ActuationRefusalReasonV1, ArtifactRevisionId, CanonicalHash, CleanupResult,
+    DataPlaneIntegrityCheckV1, DataPlaneIntegrityRequestV1, EmbedderChoice, Engine, EngineConfig,
+    EngineError, ErasureBlocker, ErasurePhase, EvidenceResolveManyRequestV1,
+    EvidenceSearchRequestV1, GraphExpandRequestV1, GraphExpansionErrorReasonV1, GraphReadContextV1,
+    GraphSeedV1, IdSpace, InitialState, LatestStateActuationV1, LifecycleActuationV1,
+    LifecycleState, LogicalExportV2Options, LogicalImportV2Options, PageRequestV1,
     PhysicalErasurePolicy, PhysicalErasureSelector, PreparedWrite, ProjectionRole, ProjectionSpec,
-    PropertyComparisonOp, PropertyEntityClass, PropertyMap, PropertyPredicate, PropertyValue,
-    ProvenancedEdgeV1, ProvenancedNodeV1, QueueResult, ReadContextV1, ReadView, ScopePolicy,
-    SearchFilter, SourceDependencyRegistrationV1, SourceId, SourceLocator, SourceRevisionId,
-    SourceVersionId, TraversalDirection, WalReplicationMode, WriteProvenanceV1,
+    ProjectionVector, PropertyComparisonOp, PropertyEntityClass, PropertyMap, PropertyPredicate,
+    PropertyValue, ProvenancedEdgeV1, ProvenancedNodeV1, QueueResult, ReadContextV1, ReadView,
+    ScopePolicy, SearchFilter, SoftFallbackBranch, SourceDependencyRegistrationV1, SourceId,
+    SourceLocator, SourceRevisionId, SourceVersionId, TestEmbedderChoice, TraversalDirection,
+    VectorRetentionMode, WalReplicationMode, WriteProvenanceV1,
     DEFAULT_WAL_WARNING_THRESHOLD_BYTES,
 };
 use proptest::prelude::*;
@@ -2746,4 +2749,364 @@ proptest! {
             query_order_flip,
         );
     }
+
+    #[test]
+    fn prop_s20_superseded_vector_hygiene_stateful_model(
+        active_only in any::<bool>(),
+        ops in prop::collection::vec(arb_s20_hygiene_op(), 10..=18),
+    ) {
+        run_s20_hygiene_stateful_model(active_only, ops);
+    }
+}
+
+#[derive(Clone, Debug)]
+struct S20ModelEmbedder {
+    calls: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl S20ModelEmbedder {
+    fn new() -> Self {
+        Self { calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)) }
+    }
+    fn call_count(&self) -> usize {
+        self.calls.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    fn reset_calls(&self) {
+        self.calls.store(0, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl Embedder for S20ModelEmbedder {
+    fn identity(&self) -> EmbedderIdentity {
+        EmbedderIdentity::new("s20-model-embedder", "rev-1", 8)
+    }
+    fn embed(&self, text: &str) -> Result<Vector, EmbedderError> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let mut h: u64 = 0xcbf29ce484222325;
+        for b in text.as_bytes() {
+            h ^= u64::from(*b);
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        let mut out = vec![0.0_f32; 8];
+        for (i, slot) in out.iter_mut().enumerate() {
+            h ^= (i as u64).wrapping_add(0x9e3779b97f4a7c15);
+            h = h.wrapping_mul(0x100000001b3);
+            *slot = (((h >> 40) as f32) / ((1u32 << 24) as f32)) * 2.0 - 1.0;
+        }
+        let norm = out.iter().map(|v| v * v).sum::<f32>().sqrt();
+        if norm > 0.0 {
+            for v in &mut out {
+                *v /= norm;
+            }
+        }
+        Ok(out)
+    }
+}
+
+#[derive(Clone, Debug)]
+enum S20HygieneOp {
+    WriteNewBody { slot: u8, body_rev: u8, src: u8, pending: bool },
+    MetadataOnlyUpdate { slot: u8, tag_rev: u8, pending: bool },
+    Drain,
+    Compact { max_pages: u32 },
+    Rebuild { include_fts: bool },
+    EraseSource { src: u8 },
+    Reopen,
+    SearchCheck,
+}
+
+fn arb_s20_hygiene_op() -> impl Strategy<Value = S20HygieneOp> {
+    prop_oneof![
+        4 => (0u8..6, 0u8..8, 0u8..3, any::<bool>()).prop_map(|(slot, body_rev, src, pending)| {
+            S20HygieneOp::WriteNewBody { slot, body_rev, src, pending }
+        }),
+        4 => (0u8..6, 0u8..8, any::<bool>()).prop_map(|(slot, tag_rev, pending)| {
+            S20HygieneOp::MetadataOnlyUpdate { slot, tag_rev, pending }
+        }),
+        3 => Just(S20HygieneOp::Drain),
+        2 => prop_oneof![Just(1u32), Just(64u32), Just(u32::MAX)]
+            .prop_map(|max_pages| S20HygieneOp::Compact { max_pages }),
+        1 => any::<bool>().prop_map(|include_fts| S20HygieneOp::Rebuild { include_fts }),
+        1 => (0u8..3).prop_map(|src| S20HygieneOp::EraseSource { src }),
+        1 => Just(S20HygieneOp::Reopen),
+        2 => Just(S20HygieneOp::SearchCheck),
+    ]
+}
+
+fn run_s20_hygiene_stateful_model(active_only: bool, ops: Vec<S20HygieneOp>) {
+    let dir = TempDir::new().expect("tempdir");
+    let db = dir.path().join("s20_model.sqlite");
+    let mode = if active_only {
+        VectorRetentionMode::ActiveOnly
+    } else {
+        VectorRetentionMode::AllRevisions
+    };
+    let det = Arc::new(S20ModelEmbedder::new());
+    let emb: Arc<dyn Embedder> = det.clone();
+    let cfg = EngineConfig::default().with_vector_retention(mode);
+
+    let open_engine = |c: EngineConfig| {
+        Engine::open_with_test_choice_and_config_for_test(
+            &db,
+            TestEmbedderChoice::Caller(Arc::clone(&emb)),
+            c,
+        )
+        .expect("open s20 model engine")
+        .engine
+    };
+
+    let mut engine = open_engine(cfg.clone());
+    engine
+        .configure_projections(
+            &[
+                ProjectionSpec {
+                    name: "tag".into(),
+                    roles: BTreeSet::from([ProjectionRole::Filterable]),
+                    source: None,
+                    fts: None,
+                    vector: None,
+                    entity_class: PropertyEntityClass::Node,
+                },
+                ProjectionSpec {
+                    name: "body".into(),
+                    roles: BTreeSet::from([ProjectionRole::Searchable]),
+                    source: None,
+                    fts: None,
+                    vector: Some(ProjectionVector {
+                        embedder: None,
+                        dense_readiness: None,
+                        kinds: Some(vec!["doc".into()]),
+                    }),
+                    entity_class: PropertyEntityClass::Node,
+                },
+            ],
+            &[],
+        )
+        .expect("configure_projections");
+
+    // Track per-slot current head: (body, src_id, is_drained_vector).
+    let mut heads: BTreeMap<u8, (String, String, bool)> = BTreeMap::new();
+
+    for op in ops {
+        match op {
+            S20HygieneOp::WriteNewBody { slot, body_rev, src, pending } => {
+                let lid = format!("doc-{slot}");
+                let body = format!("s20 model body slot_{slot} rev_{body_rev}");
+                let sid = format!("src:{src}");
+                let prior_same_body_drained = heads
+                    .get(&slot)
+                    .is_some_and(|(prev_body, _, drained)| prev_body == &body && *drained);
+                let all_drained = heads.values().all(|(_, _, d)| *d);
+                det.reset_calls();
+                let res = engine
+                    .write(&[PreparedWrite::Node {
+                        kind: "doc".to_string(),
+                        body: body.clone(),
+                        source_id: SourceId::new(&sid).unwrap(),
+                        logical_id: Some(lid),
+                        state: if pending { InitialState::Pending } else { InitialState::Active },
+                        reason: None,
+                        valid_from: None,
+                        valid_until: None,
+                        properties: None,
+                    }])
+                    .expect("write new body");
+                if prior_same_body_drained {
+                    if all_drained {
+                        assert_eq!(det.call_count(), 0, "P3 reuse must use 0 embeds");
+                    }
+                    let conn = Connection::open(&db).expect("check reused terminal");
+                    let term: Option<String> = conn
+                        .query_row(
+                            "SELECT state FROM _fathomdb_projection_terminal WHERE write_cursor = ?1",
+                            [res.cursor as i64],
+                            |r| r.get(0),
+                        )
+                        .ok();
+                    assert_eq!(
+                        term.as_deref(),
+                        Some("up_to_date"),
+                        "P3 reused write must be synchronously terminal at commit"
+                    );
+                }
+                heads.insert(slot, (body, sid, prior_same_body_drained));
+            }
+            S20HygieneOp::MetadataOnlyUpdate { slot, tag_rev, pending } => {
+                if let Some((body, sid, was_drained)) = heads.get(&slot).cloned() {
+                    let lid = format!("doc-{slot}");
+                    let mut props = PropertyMap::new();
+                    props.insert("tag".to_string(), PropertyValue::String(format!("t-{tag_rev}")));
+                    let all_drained = heads.values().all(|(_, _, d)| *d);
+                    det.reset_calls();
+                    let res = engine
+                        .write(&[PreparedWrite::Node {
+                            kind: "doc".to_string(),
+                            body: body.clone(),
+                            source_id: SourceId::new(&sid).unwrap(),
+                            logical_id: Some(lid),
+                            state: if pending {
+                                InitialState::Pending
+                            } else {
+                                InitialState::Active
+                            },
+                            reason: Some(format!("meta-{tag_rev}")),
+                            valid_from: None,
+                            valid_until: None,
+                            properties: Some(props),
+                        }])
+                        .expect("metadata-only update");
+                    if was_drained {
+                        if all_drained {
+                            assert_eq!(
+                                det.call_count(),
+                                0,
+                                "P3 metadata-only update on drained head must invoke 0 embeds"
+                            );
+                        }
+                        let conn = Connection::open(&db).expect("check reused terminal");
+                        let term: Option<String> = conn
+                            .query_row(
+                                "SELECT state FROM _fathomdb_projection_terminal WHERE write_cursor = ?1",
+                                [res.cursor as i64],
+                                |r| r.get(0),
+                            )
+                            .ok();
+                        assert_eq!(
+                            term.as_deref(),
+                            Some("up_to_date"),
+                            "P3 metadata-only update must be synchronously terminal at commit"
+                        );
+                    }
+                    heads.insert(slot, (body, sid, was_drained));
+                }
+            }
+            S20HygieneOp::Drain => {
+                engine.drain(15_000).expect("drain");
+                for (_, (_, _, drained)) in heads.iter_mut() {
+                    *drained = true;
+                }
+            }
+            S20HygieneOp::Compact { max_pages } => {
+                let _ = engine.compact(max_pages).expect("compact");
+            }
+            S20HygieneOp::Rebuild { include_fts } => {
+                if include_fts {
+                    engine.rebuild_projections().expect("rebuild_projections");
+                } else {
+                    engine.rebuild_vectors().expect("rebuild_vectors");
+                }
+                for (_, (_, _, drained)) in heads.iter_mut() {
+                    *drained = false;
+                }
+            }
+            S20HygieneOp::EraseSource { src } => {
+                let sid = format!("src:{src}");
+                let _ = engine.erase_source(&sid).expect("erase_source");
+                heads.retain(|_, (_, s, _)| s != &sid);
+            }
+            S20HygieneOp::Reopen => {
+                engine.close().expect("close before reopen");
+                engine = open_engine(EngineConfig::default());
+                assert_eq!(engine.vector_retention(), mode);
+            }
+            S20HygieneOp::SearchCheck => {
+                let _ = engine.search("s20 model body").expect("active search");
+                let hist = engine
+                    .search_view(
+                        "s20 model body",
+                        &ReadView { include_superseded: true, ..ReadView::default() },
+                    )
+                    .expect("historical search");
+                if active_only {
+                    assert!(
+                        hist.soft_fallback.iter().any(|sf| sf.branch == SoftFallbackBranch::Vector),
+                        "ActiveOnly include_superseded must report Vector SoftFallback"
+                    );
+                }
+            }
+        }
+    }
+
+    engine.drain(15_000).expect("final drain");
+    let st = engine.read_projection_generation_status().expect("final status");
+    assert_eq!(st.pending_count, 0);
+    assert_eq!(st.failed_count, 0);
+    let _ = engine.compact(u32::MAX).expect("final compact");
+    engine.close().expect("final close");
+
+    // Invariant 1: 0 DPI findings.
+    let dpi = inspect_data_plane_integrity(
+        &db,
+        DataPlaneIntegrityRequestV1::new_unbounded(None, 100).unwrap(),
+    )
+    .expect("dpi");
+    assert!(dpi.findings.is_empty(), "S20 stateful model DPI findings: {:?}", dpi.findings);
+
+    // Invariant 2: ActiveOnly has zero superseded vectors; active_head_count matches exact SQL active heads.
+    {
+        let conn = Connection::open(&db).expect("open sqlite");
+        let sum_active_heads: i64 = conn
+            .query_row(
+                "SELECT COALESCE(SUM(active_head_count), 0) FROM _fathomdb_vector_chunks",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let expected_active_heads: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM canonical_nodes \
+                 WHERE superseded_at IS NULL AND state = 'active'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(sum_active_heads, expected_active_heads, "active_head_count zone-map drift");
+        if active_only {
+            let live_vec_rows: i64 = conn
+                .query_row("SELECT COUNT(*) FROM _fathomdb_vector_rows", [], |r| r.get(0))
+                .unwrap();
+            let non_superseded_nodes: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM canonical_nodes WHERE superseded_at IS NULL",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(
+                live_vec_rows, non_superseded_nodes,
+                "ActiveOnly must retain vectors strictly for non-superseded heads"
+            );
+        }
+    }
+
+    // Invariant 3: logical-export/v2 preserves vector_retention and passes DPI cleanly.
+    let archive = dir.path().join("model_v2.tar.zst");
+    let imported = dir.path().join("model_imported.sqlite");
+    export_logical_archive_v2(
+        &db,
+        &archive,
+        LogicalExportV2Options { include_vectors: true, ..LogicalExportV2Options::default() },
+    )
+    .expect("export v2");
+    import_logical_archive_v2(
+        &archive,
+        &imported,
+        LogicalImportV2Options { reuse_vectors: true, ..LogicalImportV2Options::default() },
+    )
+    .expect("import v2");
+    let imported_eng = Engine::open_with_test_choice_and_config_for_test(
+        &imported,
+        TestEmbedderChoice::Caller(Arc::clone(&emb)),
+        EngineConfig::default(),
+    )
+    .expect("open imported")
+    .engine;
+    assert_eq!(imported_eng.vector_retention(), mode);
+    imported_eng.close().expect("close imported");
+    let dpi_imp = inspect_data_plane_integrity(
+        &imported,
+        DataPlaneIntegrityRequestV1::new_unbounded(None, 100).unwrap(),
+    )
+    .expect("dpi imported");
+    assert!(dpi_imp.findings.is_empty(), "imported DPI findings: {:?}", dpi_imp.findings);
 }

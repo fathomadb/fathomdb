@@ -8,6 +8,10 @@ fn main() {
         println!("{}", fixtures::comparison_policy(&dir).display());
         return;
     }
+    if std::env::args().nth(2).as_deref() == Some("parity-0840") {
+        println!("{}", fixtures::parity_0840(&dir).display());
+        return;
+    }
     #[cfg(feature = "cached-cpu")]
     if std::env::args().nth(2).as_deref() == Some("parity-0839-vector") {
         println!("{}", fixtures::parity_0839_vector(&dir).display());

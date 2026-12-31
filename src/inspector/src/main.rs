@@ -158,6 +158,11 @@ mod slice53_consumer_0839_tests;
 #[cfg(target_os = "linux")]
 mod parity_0839_tests;
 
+#[cfg(test)]
+#[path = "../tests/integration/parity_0840.rs"]
+#[cfg(target_os = "linux")]
+mod parity_0840_tests;
+
 #[cfg(target_os = "linux")]
 mod failure;
 

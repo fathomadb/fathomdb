@@ -7,6 +7,8 @@ import {
   formatMetricsCounter,
   formatHistogramSummary,
   parsePredicateDraft,
+  formatVectorRetention,
+  formatVectorChunks,
 } from "/presentation.mjs";
 import { entries, comparisonPage, canonicalCorrespondence } from "/comparison.mjs";
 const BUILD = "__INSPECTOR_BUILD__";
@@ -550,8 +552,8 @@ async function openMetrics(scopeOverride = undefined, pushHistory = true) {
 }
 function metricsList(parent, pairs) {
   const dl = el("dl");
-  for (const [label, value] of pairs) {
-    dl.append(el("dt", label), el("dd", value));
+  for (const [label, value, testId] of pairs) {
+    dl.append(el("dt", label), el("dd", value, testId ? { "data-testid": testId } : {}));
   }
   parent.append(dl);
 }
@@ -623,6 +625,23 @@ function renderMetrics() {
     ["Erasure incomplete by stage", JSON.stringify(sg.erasure_incomplete_by_stage ?? {})],
   ]);
   grid.append(storageCard);
+
+  const vcMetrics = formatVectorChunks(data.vector_chunks);
+  const vectorCard = el("section", null, {
+    class: "metrics-card",
+    "aria-label": "Vector retention and chunk hygiene",
+    "data-testid": "telemetry-vector-hygiene",
+  });
+  vectorCard.append(el("h3", "Vector retention & chunk hygiene"));
+  metricsList(vectorCard, [
+    ["Vector retention", formatVectorRetention(data.vector_retention), "telemetry-vector-retention"],
+    ["Chunks with active heads", vcMetrics.chunksRatio, "telemetry-vector-chunks-ratio"],
+    ["Live vectors", vcMetrics.liveVectors, "telemetry-live-vectors"],
+    ["Active head vectors", vcMetrics.activeHeadVectors, "telemetry-active-head-vectors"],
+    ["Non-active live vectors", vcMetrics.nonActiveLiveVectors, "telemetry-non-active-live-vectors"],
+    ["Dead slots", vcMetrics.deadSlots, "telemetry-dead-slots"],
+  ]);
+  grid.append(vectorCard);
 
   const qd = data.queues_and_devices ?? {};
   const queueCard = el("section", null, { class: "metrics-card", "aria-label": "Queues and model devices" });
@@ -1160,6 +1179,21 @@ function renderInventory() {
     healthSection.append(el("p", walHealth.warningText, { class: "warning", role: "alert" }));
   }
   panel.append(healthSection);
+  const vcInv = formatVectorChunks(data.database?.vector_chunks);
+  const vectorSection = el("section", null, {
+    class: "wal-health",
+    "aria-label": "Vector retention and chunk hygiene",
+    "data-testid": "inventory-vector-hygiene",
+  });
+  vectorSection.append(el("h3", "Vector retention & chunk hygiene"));
+  metricsList(vectorSection, [
+    ["Vector retention", formatVectorRetention(data.database?.vector_retention), "inventory-vector-retention"],
+    ["Chunks with active heads", vcInv.chunksRatio, "inventory-vector-chunks-ratio"],
+    ["Active head vectors", vcInv.activeHeadVectors, "inventory-active-head-vectors"],
+    ["Non-active live vectors", vcInv.nonActiveLiveVectors, "inventory-non-active-live-vectors"],
+    ["Dead slots", vcInv.deadSlots, "inventory-dead-slots"],
+  ]);
+  panel.append(vectorSection);
   metadata(panel, data.database);
   const counts = el("dl");
   for (const [k, v] of Object.entries(data.counts)) {
@@ -2606,7 +2640,7 @@ function renderGraph() {
         const accept=()=>token===navigation&&view===current&&current.data===owner;
         let nextData;
         try{
-          nextData=await api(nextPayload,true,accept,{localFailureCodes:["reference_expired","invalid_range","unsupported_constraint"]});
+          nextData=await api(nextPayload,false,accept,{localFailureCodes:["reference_expired","invalid_range","unsupported_constraint"]});
         }catch(error){
           if(error.silent||!accept())return;
           if(error.message==="reference_expired"){
@@ -2625,8 +2659,10 @@ function renderGraph() {
         }
         current.graphFeedback=null;
         const old=current.native,oldWorkspace=current.workspace;
+        releaseObservation(old);
+        observe(nextData,nextPayload);
         current.native=nextData;current.workspace=null;current.returnFocus=null;
-        scrubDOM(oldWorkspace);releaseObservation(old);render();
+        scrubDOM(oldWorkspace);render();
       }));
     }
     section.append(paginationBar);

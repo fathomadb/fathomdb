@@ -1013,6 +1013,71 @@ impl Reader {
             json!({"status":"complete","context":Self::finished(context),"scope":{"validated":count,"examined":100000-remaining,"limit":201,"snapshot":"this_request_only"}}),
         )
     }
+    pub(crate) fn read_vector_retention(c: &rusqlite::Connection) -> Result<String, &'static str> {
+        let stored: Option<String> = c
+            .query_row(
+                "SELECT vector_retention FROM _fathomdb_embedder_profiles WHERE profile = 'default'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|_| "storage")?;
+        Ok(stored.unwrap_or_else(|| "all_revisions".to_string()))
+    }
+    pub(crate) fn read_vector_chunks(
+        c: &rusqlite::Connection,
+        scope_filter: Option<&str>,
+    ) -> Result<Value, &'static str> {
+        let (total_chunks, chunks_with_active_heads, live_vectors, active_head_vectors, dead_slots): (
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+        ) = match scope_filter {
+            Some(scope) => c
+                .query_row(
+                    "SELECT \
+                        COUNT(*), \
+                        COALESCE(SUM(CASE WHEN active_head_count > 0 THEN 1 ELSE 0 END), 0), \
+                        COALESCE(SUM(live_count), 0), \
+                        COALESCE(SUM(active_head_count), 0), \
+                        COALESCE(SUM(row_count - live_count), 0) \
+                     FROM _fathomdb_vector_chunks \
+                     WHERE scope = ?1",
+                    params![scope],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+                )
+                .map_err(|_| "storage")?,
+            None => c
+                .query_row(
+                    "SELECT \
+                        COUNT(*), \
+                        COALESCE(SUM(CASE WHEN active_head_count > 0 THEN 1 ELSE 0 END), 0), \
+                        COALESCE(SUM(live_count), 0), \
+                        COALESCE(SUM(active_head_count), 0), \
+                        COALESCE(SUM(row_count - live_count), 0) \
+                     FROM _fathomdb_vector_chunks",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+                )
+                .map_err(|_| "storage")?,
+        };
+        let total_chunks = u64::try_from(total_chunks.max(0)).unwrap_or(0);
+        let chunks_with_active_heads = u64::try_from(chunks_with_active_heads.max(0)).unwrap_or(0);
+        let live_vectors = u64::try_from(live_vectors.max(0)).unwrap_or(0);
+        let active_head_vectors = u64::try_from(active_head_vectors.max(0)).unwrap_or(0);
+        let non_active_live_vectors = live_vectors.saturating_sub(active_head_vectors);
+        let dead_slots = u64::try_from(dead_slots.max(0)).unwrap_or(0);
+        Ok(json!({
+            "total_chunks": total_chunks,
+            "chunks_with_active_heads": chunks_with_active_heads,
+            "live_vectors": live_vectors,
+            "active_head_vectors": active_head_vectors,
+            "non_active_live_vectors": non_active_live_vectors,
+            "dead_slots": dead_slots,
+        }))
+    }
     #[allow(dead_code)]
     pub(crate) fn catalog(&mut self) -> Result<Value, &'static str> {
         self.catalog_scoped(None)
@@ -1405,8 +1470,10 @@ impl Reader {
                 })
             })
             .collect();
+        let vector_retention = Self::read_vector_retention(&c)?;
+        let vector_chunks = Self::read_vector_chunks(&c, scope_filter)?;
         let engine_status = self.session.engine()?.status().map_err(|_| "storage")?;
-        let result = json!({"status":if exact{"complete"}else{"partial"},"database":{"identity":self.session.database_id,"location":self.session.path,"schema":fathomdb_schema::SCHEMA_VERSION,"mode":"readonly_engine","is_readonly":engine_status.is_readonly,"immutable":self.session.immutable,"wal_exists":engine_status.wal_exists,"wal_bytes":engine_status.wal_bytes,"wal_warning_threshold_bytes":engine_status.wal_warning_threshold_bytes,"wal_growth_warning":engine_status.wal_growth_warning,"model_runtime":if self.session.cached_cpu{"available_cached_cpu"}else{"unavailable_no_model_loaded"},"model_support":if cfg!(feature="cached-cpu"){"compiled_cached_cpu"}else{"not_compiled"}},"context":Self::finished(context),"counts":counts,"scopes":scopes_list,"groups":groups,"collections":collections,"projections":projections,"scope":{"policy":self.session.policy,"active_scope":scope_filter,"scopes_complete":scopes_complete,"exact":exact,"examined":examined,"metadata_examined":metadata_examined,"work_deadline_millis":WORK_TIME.as_millis(),"time_capped":time_capped,"reason":if time_capped{Some("operation_work_deadline")}else if budget.partial{Some("shared_item_or_byte_cap")}else{None},"collections_complete":collections_complete,"projections_complete":projections_complete,"groups_complete":groups_complete,"returned_metadata_and_groups":budget.returned,"metadata_or_group_truncated":budget.partial||!collections_complete||!projections_complete||!groups_complete,"metadata_bytes_with_envelope_reserve":budget.bytes,"reserved_envelope_bytes":65536,"response_byte_cap":RESPONSE,"response_item_cap":200,"item_scope":"collection/declaration/group entries; fixed envelope and count facts separately bounded","row_cap":100000,"group_limit":200,"ordering":"declarations_then_class_keysets","observed_fields":"use bounded record tree; no exhaustive schema inference"}});
+        let result = json!({"status":if exact{"complete"}else{"partial"},"database":{"identity":self.session.database_id,"location":self.session.path,"schema":fathomdb_schema::SCHEMA_VERSION,"mode":"readonly_engine","is_readonly":engine_status.is_readonly,"immutable":self.session.immutable,"wal_exists":engine_status.wal_exists,"wal_bytes":engine_status.wal_bytes,"wal_warning_threshold_bytes":engine_status.wal_warning_threshold_bytes,"wal_growth_warning":engine_status.wal_growth_warning,"vector_retention":vector_retention,"vector_chunks":vector_chunks,"model_runtime":if self.session.cached_cpu{"available_cached_cpu"}else{"unavailable_no_model_loaded"},"model_support":if cfg!(feature="cached-cpu"){"compiled_cached_cpu"}else{"not_compiled"}},"context":Self::finished(context),"counts":counts,"scopes":scopes_list,"groups":groups,"collections":collections,"projections":projections,"scope":{"policy":self.session.policy,"active_scope":scope_filter,"scopes_complete":scopes_complete,"exact":exact,"examined":examined,"metadata_examined":metadata_examined,"work_deadline_millis":WORK_TIME.as_millis(),"time_capped":time_capped,"reason":if time_capped{Some("operation_work_deadline")}else if budget.partial{Some("shared_item_or_byte_cap")}else{None},"collections_complete":collections_complete,"projections_complete":projections_complete,"groups_complete":groups_complete,"returned_metadata_and_groups":budget.returned,"metadata_or_group_truncated":budget.partial||!collections_complete||!projections_complete||!groups_complete,"metadata_bytes_with_envelope_reserve":budget.bytes,"reserved_envelope_bytes":65536,"response_byte_cap":RESPONSE,"response_item_cap":200,"item_scope":"collection/declaration/group entries; fixed envelope and count facts separately bounded","row_cap":100000,"group_limit":200,"ordering":"declarations_then_class_keysets","observed_fields":"use bounded record tree; no exhaustive schema inference"}});
         if serde_json::to_vec(&result).map_err(|_| "storage")?.len() > RESPONSE {
             return Err("budget_exhausted");
         }
@@ -2191,14 +2258,22 @@ impl Reader {
             })
         }
 
+        if scope.is_some_and(|s| s.len() > 65536) {
+            return Err("unsupported_constraint");
+        }
         let target_scope = scope.unwrap_or("");
         self.switch_engine_scope(target_scope).map_err(|f| f.error)?;
         let started = crate::session::epoch_ms();
         let snap = self.session.engine()?.metrics_snapshot().map_err(|_| "storage")?;
+        let c = self.session.connection()?;
+        let vector_retention = Self::read_vector_retention(&c)?;
+        let vector_chunks = Self::read_vector_chunks(&c, scope)?;
         let ended = crate::session::epoch_ms();
         let fragmentation_ratio = snap.fragmentation_ratio.filter(|v| v.is_finite());
         let value = json!({
             "status": "complete",
+            "vector_retention": vector_retention,
+            "vector_chunks": vector_chunks,
             "scope": {
                 "engine_scope": self.session.engine_scope,
                 "storage_gauges_available": snap.storage_gauges_available,

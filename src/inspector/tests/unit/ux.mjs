@@ -94,3 +94,25 @@ test('telemetry and predicate draft helpers format counters, histograms, and val
  assert.equal(presentation.parsePredicateDraft('{"key":"tier","op":"eq","value":"gold"}').ok,false);
  assert.equal(presentation.parsePredicateDraft('["not-an-object"]').ok,false);
 });
+
+test('vector retention and chunk hygiene formatters surface Schema 42 metrics accurately',()=>{
+ assert.equal(presentation.formatVectorRetention('active_only'),'active_only (active heads only)');
+ assert.equal(presentation.formatVectorRetention('all_revisions'),'all_revisions (all revisions)');
+ assert.equal(presentation.formatVectorRetention(undefined),'all_revisions (all revisions)');
+
+ const summary=presentation.formatVectorChunks({
+  total_chunks:5,
+  chunks_with_active_heads:4,
+  live_vectors:14,
+  active_head_vectors:13,
+  non_active_live_vectors:1,
+  dead_slots:3,
+ });
+ assert.deepEqual(summary,{
+  chunksRatio:'4 / 5',
+  liveVectors:'14',
+  activeHeadVectors:'13',
+  nonActiveLiveVectors:'1',
+  deadSlots:'3',
+ });
+});

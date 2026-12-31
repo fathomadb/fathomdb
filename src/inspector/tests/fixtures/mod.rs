@@ -1574,3 +1574,442 @@ pub(crate) fn parity_0839_vector(dir: &Path) -> PathBuf {
     baseline.engine.close().unwrap();
     path
 }
+
+#[allow(dead_code)]
+pub(crate) fn parity_0840(dir: &Path) -> PathBuf {
+    use fathomdb_embedder_api::{Embedder, EmbedderError, EmbedderIdentity, Vector};
+    use fathomdb_engine::{
+        ActivateStagedSourceV1, ActuationBatchV1, ActuationOperationV1, ActuationOutcomeV1,
+        ArtifactRevisionId, CanonicalHash, PropertyMap, PropertyValue, ProvenancedNodeV1,
+        ScopePolicy, SourceDependencyRegistrationV1, SourceLocator, SourceRevisionId,
+        SourceVersionId, TestEmbedderChoice, VectorRetentionMode,
+    };
+    use sha2::{Digest, Sha256};
+    use std::sync::Arc;
+
+    #[derive(Clone, Debug)]
+    struct Parity0840Embedder {
+        dim: u32,
+    }
+
+    impl Embedder for Parity0840Embedder {
+        fn identity(&self) -> EmbedderIdentity {
+            EmbedderIdentity::new(
+                env!("INSPECTOR_DEFAULT_NAME"),
+                env!("INSPECTOR_DEFAULT_REVISION"),
+                self.dim,
+            )
+        }
+
+        fn embed(&self, text: &str) -> Result<Vector, EmbedderError> {
+            let mut out = vec![0.0_f32; self.dim as usize];
+            let mut h: u64 = 0xcbf29ce484222325;
+            for b in text.as_bytes() {
+                h ^= u64::from(*b);
+                h = h.wrapping_mul(0x100000001b3);
+            }
+            for (i, slot) in out.iter_mut().enumerate() {
+                h ^= (i as u64).wrapping_add(0x9e3779b97f4a7c15);
+                h = h.wrapping_mul(0x100000001b3);
+                let unit = ((h >> 40) as f32) / ((1u32 << 24) as f32);
+                *slot = (unit * 2.0) - 1.0;
+            }
+            let norm = out.iter().map(|v| v * v).sum::<f32>().sqrt();
+            if norm > 0.0 {
+                for v in &mut out {
+                    *v /= norm;
+                }
+            }
+            Ok(out)
+        }
+    }
+
+    configure_runtime(RuntimeSqliteMode::Diagnostics).unwrap();
+    let path = dir.join("parity-0840.sqlite");
+    let default_dim: u32 = env!("INSPECTOR_DEFAULT_DIMENSION").parse().unwrap();
+    let emb: Arc<dyn Embedder> = Arc::new(Parity0840Embedder { dim: default_dim });
+    let open_active_only = |scope_policy: ScopePolicy| {
+        let mut cfg =
+            EngineConfig::default().with_vector_retention(VectorRetentionMode::ActiveOnly);
+        cfg.scope_policy = scope_policy;
+        Engine::open_with_test_choice_and_config_for_test(
+            &path,
+            TestEmbedderChoice::Caller(Arc::clone(&emb)),
+            cfg,
+        )
+        .unwrap()
+    };
+
+    // 1. Initialize ActiveOnly Schema 42 DB and register vector kinds.
+    {
+        let opened = open_active_only(ScopePolicy::Unscoped);
+        opened.engine.configure_vector_kind_for_test("note").unwrap();
+        opened.engine.configure_vector_kind_for_test("chunk").unwrap();
+        opened.engine.close().unwrap();
+    }
+    // Use chunk_rows = 4 so small fixture batches create multiple chunks and real compaction.
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute(
+            "UPDATE _fathomdb_embedder_profiles SET chunk_rows = 4 WHERE profile = 'default'",
+            [],
+        )
+        .unwrap();
+    }
+
+    // 2. Default scope (""): ActiveOnly churn + compact + observable dead slots & non-active live
+    //    staged vector + post-ActivateStagedSource parent/chunks with inline properties +
+    //    high-fanout hub (105 active edges).
+    {
+        let opened = open_active_only(ScopePolicy::Unscoped);
+        let batch_v1: Vec<PreparedWrite> = (0..8_usize)
+            .map(|i| {
+                node_with(
+                    "note",
+                    Some(&format!("churn-{i}")),
+                    &format!("churn v1 body {i}"),
+                    "fixture:p0840-churn",
+                    InitialState::Active,
+                    None,
+                    None,
+                    None,
+                )
+            })
+            .collect();
+        opened.engine.write(&batch_v1).unwrap();
+        opened.engine.drain(30_000).unwrap();
+
+        // Supersede slots 1..4 of both 4-slot chunks (75% dead) -> compact() repacks them.
+        let batch_v2: Vec<PreparedWrite> = [1_usize, 2, 3, 5, 6, 7]
+            .into_iter()
+            .map(|i| {
+                node_with(
+                    "note",
+                    Some(&format!("churn-{i}")),
+                    &format!("churn v2 body {i}"),
+                    "fixture:p0840-churn",
+                    InitialState::Active,
+                    None,
+                    None,
+                    None,
+                )
+            })
+            .collect();
+        opened.engine.write(&batch_v2).unwrap();
+        opened.engine.drain(30_000).unwrap();
+
+        let compact_report = opened.engine.compact(64).unwrap();
+        assert!(
+            compact_report.vector_chunks_compacted > 0,
+            "parity-0840 fixture must exercise real vector chunk compaction"
+        );
+
+        // Supersede 1 note (`churn-0`) after compact() so that 2-slot chunk stays alive with
+        // an observable dead slot in default scope (alongside retired `chunk:v1-1`), and stage
+        // 1 Pending note so non_active_live_vectors > 0 is observable in UI/API.
+        opened
+            .engine
+            .write(&[
+                node_with(
+                    "note",
+                    Some("churn-0"),
+                    "churn v3 body 0 after compact",
+                    "fixture:p0840-churn",
+                    InitialState::Active,
+                    None,
+                    None,
+                    None,
+                ),
+                node_with(
+                    "note",
+                    Some("staged-pending-note"),
+                    "pending staged note with live non-active vector",
+                    "fixture:p0840-pending",
+                    InitialState::Pending,
+                    None,
+                    None,
+                    None,
+                ),
+            ])
+            .unwrap();
+        opened.engine.drain(30_000).unwrap();
+
+        // Post-ActivateStagedSource: v1 Active parent + derived chunk, then v2 Pending parent +
+        // 2 derived Pending chunks with inline properties, activated atomically with supersede.
+        let v1_body = "staged parent v1 canonical body";
+        let v1_digest: String =
+            Sha256::digest(v1_body.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+        let mut v1_props = PropertyMap::new();
+        v1_props.insert("edition".into(), PropertyValue::String("v1".into()));
+        v1_props.insert("status".into(), PropertyValue::String("retired_after_cutover".into()));
+
+        let v2_body = "staged parent v2 canonical body after atomic cutover";
+        let v2_digest: String =
+            Sha256::digest(v2_body.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+        let mut v2_props = PropertyMap::new();
+        v2_props.insert("edition".into(), PropertyValue::String("v2".into()));
+        v2_props.insert("stage_source".into(), PropertyValue::String("cutover_ok".into()));
+        v2_props.insert("rank".into(), PropertyValue::Int(42));
+
+        let mut c1_props = PropertyMap::new();
+        c1_props.insert("chunk_index".into(), PropertyValue::Int(0));
+        c1_props.insert("topic".into(), PropertyValue::String("staged-cutover".into()));
+
+        let mut c2_props = PropertyMap::new();
+        c2_props.insert("chunk_index".into(), PropertyValue::Int(1));
+        c2_props.insert("topic".into(), PropertyValue::String("staged-cutover".into()));
+
+        opened
+            .engine
+            .write(&[
+                PreparedWrite::ProvenancedNode(ProvenancedNodeV1 {
+                    kind: "document".into(),
+                    body: v1_body.into(),
+                    source_id: SourceId::new("fixture:p0840-staged-v1").unwrap(),
+                    logical_id: Some("doc:staged-parent".into()),
+                    state: InitialState::Active,
+                    reason: None,
+                    valid_from: None,
+                    valid_until: None,
+                    properties: Some(v1_props),
+                    provenance: WriteProvenanceV1::canonical(
+                        ArtifactRevisionId::new("rev:doc-v1").unwrap(),
+                        SourceVersionId::new("ver:doc-v1").unwrap(),
+                    ),
+                }),
+                PreparedWrite::ProvenancedNode(ProvenancedNodeV1 {
+                    kind: "chunk".into(),
+                    body: "v1 chunk one body".into(),
+                    source_id: SourceId::new("fixture:p0840-staged-v1").unwrap(),
+                    logical_id: Some("chunk:v1-1".into()),
+                    state: InitialState::Active,
+                    reason: None,
+                    valid_from: None,
+                    valid_until: None,
+                    properties: None,
+                    provenance: WriteProvenanceV1::derived(
+                        ArtifactRevisionId::new("rev:chunk-v1-1").unwrap(),
+                        SourceVersionId::new("ver:doc-v1").unwrap(),
+                        SourceRevisionId::new("rev:doc-v1").unwrap(),
+                        SourceLocator::whole_body(),
+                        CanonicalHash::sha256(v1_digest).unwrap(),
+                    ),
+                }),
+                PreparedWrite::ProvenancedNode(ProvenancedNodeV1 {
+                    kind: "document".into(),
+                    body: v2_body.into(),
+                    source_id: SourceId::new("fixture:p0840-staged-v2").unwrap(),
+                    logical_id: Some("doc:staged-parent-v2".into()),
+                    state: InitialState::Pending,
+                    reason: None,
+                    valid_from: None,
+                    valid_until: None,
+                    properties: Some(v2_props),
+                    provenance: WriteProvenanceV1::canonical(
+                        ArtifactRevisionId::new("rev:doc-v2").unwrap(),
+                        SourceVersionId::new("ver:doc-v2").unwrap(),
+                    ),
+                }),
+                PreparedWrite::ProvenancedNode(ProvenancedNodeV1 {
+                    kind: "chunk".into(),
+                    body: "v2 derived chunk one staged vector body".into(),
+                    source_id: SourceId::new("fixture:p0840-staged-v2").unwrap(),
+                    logical_id: Some("chunk:v2-1".into()),
+                    state: InitialState::Pending,
+                    reason: None,
+                    valid_from: None,
+                    valid_until: None,
+                    properties: Some(c1_props),
+                    provenance: WriteProvenanceV1::derived(
+                        ArtifactRevisionId::new("rev:chunk-v2-1").unwrap(),
+                        SourceVersionId::new("ver:doc-v2").unwrap(),
+                        SourceRevisionId::new("rev:doc-v2").unwrap(),
+                        SourceLocator::whole_body(),
+                        CanonicalHash::sha256(v2_digest.clone()).unwrap(),
+                    ),
+                }),
+                PreparedWrite::ProvenancedNode(ProvenancedNodeV1 {
+                    kind: "chunk".into(),
+                    body: "v2 derived chunk two staged vector body".into(),
+                    source_id: SourceId::new("fixture:p0840-staged-v2").unwrap(),
+                    logical_id: Some("chunk:v2-2".into()),
+                    state: InitialState::Pending,
+                    reason: None,
+                    valid_from: None,
+                    valid_until: None,
+                    properties: Some(c2_props),
+                    provenance: WriteProvenanceV1::derived(
+                        ArtifactRevisionId::new("rev:chunk-v2-2").unwrap(),
+                        SourceVersionId::new("ver:doc-v2").unwrap(),
+                        SourceRevisionId::new("rev:doc-v2").unwrap(),
+                        SourceLocator::whole_body(),
+                        CanonicalHash::sha256(v2_digest).unwrap(),
+                    ),
+                }),
+            ])
+            .unwrap();
+        for dep in [
+            SourceDependencyRegistrationV1::new("dep:p0840:v1:1", "rev:doc-v1", "rev:chunk-v1-1")
+                .unwrap(),
+            SourceDependencyRegistrationV1::new("dep:p0840:v2:1", "rev:doc-v2", "rev:chunk-v2-1")
+                .unwrap(),
+            SourceDependencyRegistrationV1::new("dep:p0840:v2:2", "rev:doc-v2", "rev:chunk-v2-2")
+                .unwrap(),
+        ] {
+            opened.engine.register_source_dependency(dep).unwrap();
+        }
+        opened.engine.drain(30_000).unwrap();
+
+        let batch = ActuationBatchV1::new(
+            "act:p0840-cutover-v2",
+            vec![ActuationOperationV1::ActivateStagedSource(
+                ActivateStagedSourceV1::new("doc:staged-parent-v2", "rev:doc-v2")
+                    .unwrap()
+                    .with_supersede("doc:staged-parent", "rev:doc-v1")
+                    .unwrap()
+                    .with_reason("0.8.40 inspector fixture cutover")
+                    .with_require_embedded(true),
+            )],
+        )
+        .unwrap();
+        let receipt = opened.engine.actuate(batch).unwrap();
+        assert!(
+            matches!(
+                receipt.outcome,
+                ActuationOutcomeV1::Committed | ActuationOutcomeV1::CommittedClosurePending
+            ),
+            "expected ActivateStagedSource commit, got {:?}",
+            receipt.outcome
+        );
+        opened.engine.drain(30_000).unwrap();
+
+        // High-fanout hub (> 100 active provenanced edges: 105 leaves) for multi-page graph_serving.
+        let hub_src_body = "high fanout hub 0840 canonical provenance source";
+        let hub_src_digest: String =
+            Sha256::digest(hub_src_body.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+        let hub_derived = |rev: &str| {
+            WriteProvenanceV1::derived(
+                ArtifactRevisionId::new(rev).unwrap(),
+                SourceVersionId::new("ver:hub-0840").unwrap(),
+                SourceRevisionId::new("rev:hub-0840-src").unwrap(),
+                SourceLocator::whole_body(),
+                CanonicalHash::sha256(hub_src_digest.clone()).unwrap(),
+            )
+        };
+        let mut hub_writes = Vec::with_capacity(212);
+        hub_writes.push(provenanced_node(
+            Some("hub-0840-src"),
+            hub_src_body,
+            "fixture:p0840-hub",
+            None,
+            WriteProvenanceV1::canonical(
+                ArtifactRevisionId::new("rev:hub-0840-src").unwrap(),
+                SourceVersionId::new("ver:hub-0840").unwrap(),
+            ),
+        ));
+        hub_writes.push(PreparedWrite::ProvenancedNode(ProvenancedNodeV1 {
+            kind: "document".into(),
+            body: "high fanout hub 0840 root".into(),
+            source_id: SourceId::new("fixture:p0840-hub").unwrap(),
+            logical_id: Some("hub-0840".into()),
+            state: InitialState::Active,
+            reason: None,
+            valid_from: None,
+            valid_until: None,
+            properties: None,
+            provenance: hub_derived("rev:hub-0840-root"),
+        }));
+        for i in 0..105_usize {
+            let leaf_id = format!("hub-leaf-{i:03}");
+            hub_writes.push(PreparedWrite::ProvenancedNode(ProvenancedNodeV1 {
+                kind: "document".into(),
+                body: format!("hub leaf {i:03} body"),
+                source_id: SourceId::new("fixture:p0840-hub").unwrap(),
+                logical_id: Some(leaf_id.clone()),
+                state: InitialState::Active,
+                reason: None,
+                valid_from: None,
+                valid_until: None,
+                properties: None,
+                provenance: hub_derived(&format!("rev:hub-leaf-{i:03}")),
+            }));
+            hub_writes.push(PreparedWrite::ProvenancedEdge(fathomdb_engine::ProvenancedEdgeV1 {
+                kind: "links".into(),
+                from: "hub-0840".into(),
+                to: leaf_id,
+                source_id: SourceId::new("fixture:p0840-hub").unwrap(),
+                logical_id: Some(format!("hub-edge-{i:03}")),
+                body: None,
+                t_valid: None,
+                t_invalid: None,
+                confidence: Some(0.9),
+                extractor_model_id: None,
+                temporal_fallback: None,
+                properties: None,
+                provenance: hub_derived(&format!("rev:hub-edge-{i:03}")),
+            }));
+        }
+        opened.engine.write(&hub_writes).unwrap();
+        opened.engine.drain(30_000).unwrap();
+        opened.engine.close().unwrap();
+    }
+
+    // 3. Second scope ("tenant-b") with distinct vector chunks to verify strict scope isolation.
+    {
+        let opened = open_active_only(ScopePolicy::single("tenant-b"));
+        opened
+            .engine
+            .write(&[
+                node_with(
+                    "note",
+                    Some("tb-note-0"),
+                    "tenant-b vector note zero",
+                    "fixture:p0840-tb",
+                    InitialState::Active,
+                    None,
+                    None,
+                    None,
+                ),
+                node_with(
+                    "note",
+                    Some("tb-note-1"),
+                    "tenant-b vector note one v1",
+                    "fixture:p0840-tb",
+                    InitialState::Active,
+                    None,
+                    None,
+                    None,
+                ),
+                node_with(
+                    "note",
+                    Some("tb-note-2"),
+                    "tenant-b vector note two",
+                    "fixture:p0840-tb",
+                    InitialState::Active,
+                    None,
+                    None,
+                    None,
+                ),
+            ])
+            .unwrap();
+        opened.engine.drain(30_000).unwrap();
+        // Supersede tb-note-1 -> retires 1 slot (dead_slots = 1), active_head_vectors = 3.
+        opened
+            .engine
+            .write(&[node_with(
+                "note",
+                Some("tb-note-1"),
+                "tenant-b vector note one v2",
+                "fixture:p0840-tb",
+                InitialState::Active,
+                None,
+                None,
+                None,
+            )])
+            .unwrap();
+        opened.engine.drain(30_000).unwrap();
+        opened.engine.close().unwrap();
+    }
+
+    path
+}

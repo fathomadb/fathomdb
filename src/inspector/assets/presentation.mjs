@@ -113,3 +113,27 @@ export function parsePredicateDraft(raw) {
   }
   return { ok: true, value: parsed };
 }
+
+/** Format Schema 42 vector_retention posture cleanly for Inventory & Telemetry views. */
+export function formatVectorRetention(value) {
+  if (value === 'active_only') return 'active_only (active heads only)';
+  if (value === 'all_revisions') return 'all_revisions (all revisions)';
+  return typeof value === 'string' && value ? value : 'all_revisions (all revisions)';
+}
+
+/** Format scope-isolated _fathomdb_vector_chunks hygiene counters. */
+export function formatVectorChunks(chunks) {
+  const total = Number(chunks?.total_chunks ?? 0);
+  const activeChunks = Number(chunks?.chunks_with_active_heads ?? 0);
+  const live = Number(chunks?.live_vectors ?? 0);
+  const active = Number(chunks?.active_head_vectors ?? 0);
+  const nonActive = Number(chunks?.non_active_live_vectors ?? Math.max(0, live - active));
+  const dead = Number(chunks?.dead_slots ?? 0);
+  return {
+    chunksRatio: `${activeChunks} / ${total}`,
+    liveVectors: String(live),
+    activeHeadVectors: String(active),
+    nonActiveLiveVectors: String(nonActive),
+    deadSlots: String(dead),
+  };
+}

@@ -584,15 +584,20 @@ impl Engine {
             while remaining > 0 {
                 let batch_size = remaining.min(CHUNK_COMPACT_BATCH);
                 let compacted = {
-                    let guard = self.physical_writer(false)?;
-                    let conn = guard.as_ref().ok_or(EngineError::Closing)?;
-                    crate::packed_vector::PackedVectorStore::compact_dead_chunks_on_conn(
-                        conn,
+                    let mut guard = self.physical_writer(false)?;
+                    let conn = guard.as_mut().ok_or(EngineError::Closing)?;
+                    let tx = conn
+                        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                        .map_err(|_| EngineError::Storage)?;
+                    let n = crate::packed_vector::PackedVectorStore::compact_dead_chunks_on_conn(
+                        &tx,
                         1,
                         4,
                         Some(batch_size),
                     )
-                    .map_err(|_| EngineError::Storage)?
+                    .map_err(|_| EngineError::Storage)?;
+                    tx.commit().map_err(|_| EngineError::Storage)?;
+                    n
                 };
                 if compacted == 0 {
                     break;

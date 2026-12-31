@@ -2366,3 +2366,320 @@ fn w30_4b_e2e_reliability_and_watermarked_status_avoids_full_scan() {
 
     engine.close().unwrap();
 }
+
+// ===========================================================================
+// W30-5: Streaming Day-2 Ops (`check_integrity`, `projection_rebuild`, DPI)
+// ===========================================================================
+
+#[test]
+fn w30_5_check_integrity_edge_endpoints_multibatch_4200_edges_and_nonpositive_cursor_parity() {
+    let dir = TempDir::new().unwrap();
+    let path = db_path(&dir, "w30-5-edge-endpoints");
+    let engine = open_fast(&path);
+
+    let mut writes = vec![
+        node_write("a", "entity", "active a"),
+        node_write("b", "entity", "active b"),
+        node_write("hist", "entity", "historical superseded-only"),
+    ];
+    for i in 0..4_200usize {
+        writes.push(edge_write_logical(&format!("ok-e-{i:04}"), "a", "b", "rel"));
+    }
+    writes.push(edge_write_logical("hist-edge", "a", "hist", "rel"));
+    writes.push(edge_write_logical("dangling-tail", "a", "b", "rel"));
+    engine.write(&writes).unwrap();
+
+    // Create a genuine historical superseded-only active node for `hist` (superseded_at IS NOT NULL,
+    // no superseded_at IS NULL row, state = 'active'), and inject:
+    // 1. A dangling active edge at write_cursor = -1 (tests non-positive signed cursor!).
+    // 2. A dangling active edge at write_cursor = 0.
+    // 3. A cross-scope active edge whose `to_id` only exists in scope `'other'`.
+    // 4. Make `dangling-tail` point to a nonexistent node past the 4,096 batch boundary!
+    engine
+        .execute_for_test(
+            "UPDATE canonical_nodes SET superseded_at = 100 WHERE logical_id = 'hist';\
+             INSERT INTO canonical_nodes(write_cursor, kind, body, source_id, logical_id, row_kind, state, scope) \
+               VALUES (900001, 'entity', 'other scope node', 'src:other', 'only-in-other', 'leaf', 'active', 'other');\
+             INSERT INTO canonical_edges(write_cursor, kind, from_id, to_id, source_id, logical_id, scope) \
+               VALUES (-1, 'rel', 'a', 'missing-neg1', 'src:neg', 'e-neg1', '');\
+             INSERT INTO canonical_edges(write_cursor, kind, from_id, to_id, source_id, logical_id, scope) \
+               VALUES (0, 'rel', 'a', 'missing-zero', 'src:zero', 'e-zero', '');\
+             INSERT INTO canonical_edges(write_cursor, kind, from_id, to_id, source_id, logical_id, scope) \
+               VALUES (900002, 'rel', 'a', 'only-in-other', 'src:xscope', 'e-xscope', '');\
+             UPDATE canonical_edges SET to_id = 'missing-tail' WHERE logical_id = 'dangling-tail';",
+        )
+        .unwrap();
+
+    let report = engine.check_integrity(CheckIntegrityOpts { full: false }).unwrap();
+    let Section::Findings(findings) = &report.semantic else {
+        panic!("expected semantic findings, got Clean");
+    };
+    let edge_findings: Vec<(&str, &str)> = findings
+        .iter()
+        .filter(|f| f.code == "E_DANGLING_EDGE_ENDPOINT" || f.code == "E_CROSS_SCOPE_EDGE_ENDPOINT")
+        .map(|f| (f.code, f.detail.as_str()))
+        .collect();
+
+    // Must find exactly 4 edge endpoint findings in ascending write_cursor order:
+    // -1 (dangling), 0 (dangling), dangling-tail (dangling, past 4096 boundary), 900002 (cross-scope).
+    // Must NOT flag `hist-edge` (historical superseded-only active node is admitted!).
+    assert_eq!(
+        edge_findings.len(),
+        4,
+        "expected exactly 4 edge endpoint findings (neg1, zero, tail, cross-scope): {edge_findings:#?}"
+    );
+    assert_eq!(edge_findings[0].0, "E_DANGLING_EDGE_ENDPOINT");
+    assert!(edge_findings[0].1.contains("write_cursor -1"));
+    assert_eq!(edge_findings[1].0, "E_DANGLING_EDGE_ENDPOINT");
+    assert!(edge_findings[1].1.contains("write_cursor 0"));
+    assert_eq!(edge_findings[2].0, "E_DANGLING_EDGE_ENDPOINT");
+    assert_eq!(edge_findings[3].0, "E_CROSS_SCOPE_EDGE_ENDPOINT");
+    assert!(edge_findings[3].1.contains("write_cursor 900002"));
+
+    engine.close().unwrap();
+}
+
+#[test]
+fn w30_5_projection_rebuild_batched_terminals_and_gated_eligibility_empty_and_nonempty_deps() {
+    for with_deps in [false, true] {
+        let dir = TempDir::new().unwrap();
+        let path =
+            db_path(&dir, if with_deps { "w30-5-rebuild-deps" } else { "w30-5-rebuild-nodeps" });
+        let engine = open_with_fixed_embedder(&path);
+        engine.configure_projections(&[w30_vector_spec()], &[]).unwrap();
+
+        if with_deps {
+            seed_provenanced_fixture(&engine);
+        }
+        // Write a mix of nodes (including superseded revisions) and bodyless + body-bearing edges.
+        let mut writes = Vec::new();
+        for i in 0..30 {
+            writes.push(node_write(&format!("rb-n-{i}"), "doc", &format!("rebuild doc {i}")));
+        }
+        for i in 0..25 {
+            writes.push(edge_write_logical(
+                &format!("rb-e-{i}"),
+                &format!("rb-n-{i}"),
+                &format!("rb-n-{}", i + 1),
+                "rel",
+            ));
+        }
+        writes.push(PreparedWrite::Edge {
+            logical_id: Some("rb-body-edge".into()),
+            kind: "rel".into(),
+            from: "rb-n-0".into(),
+            to: "rb-n-1".into(),
+            source_id: SourceId::new("test:slice30").unwrap(),
+            body: Some("rebuild body edge text".into()),
+            t_valid: None,
+            t_invalid: None,
+            confidence: None,
+            extractor_model_id: None,
+            temporal_fallback: None,
+            properties: None,
+        });
+        engine.write(&writes).unwrap();
+        // Supersede a few nodes & edges so ActiveOnly terminal batching is exercised on both loops.
+        engine
+            .write(&[
+                node_write("rb-n-0", "doc", "rebuild doc 0 v2"),
+                edge_write_logical("rb-e-0", "rb-n-0", "rb-n-2", "rel"),
+            ])
+            .unwrap();
+        engine.drain(30_000).unwrap();
+
+        engine.rebuild_projections().unwrap();
+        engine.drain(30_000).unwrap();
+
+        // Doctor data-plane-integrity MUST report 0 findings after rebuild + drain!
+        let dpi = engine
+            .check_data_plane_integrity(
+                DataPlaneIntegrityRequestV1::new(
+                    vec![
+                        DataPlaneIntegrityCheckV1::DependencyChain,
+                        DataPlaneIntegrityCheckV1::ActiveSearchableOrphans,
+                        DataPlaneIntegrityCheckV1::ProjectionGeneration,
+                        DataPlaneIntegrityCheckV1::EdgeEndpointIntegrity,
+                    ],
+                    10_000,
+                    100,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        assert!(
+            dpi.findings.is_empty(),
+            "rebuild(with_deps={with_deps}) must leave 0 DPI findings: {dpi:#?}"
+        );
+        engine.close().unwrap();
+    }
+}
+
+#[test]
+fn w30_5_dpi_chunk_pass_per_active_slot_work_units_and_resume_parity() {
+    let dir = TempDir::new().unwrap();
+    let path = db_path(&dir, "w30-5-dpi-chunks");
+    let engine = open_with_fixed_embedder(&path);
+
+    // Declare searchable vector projection + Node Filterable projection attribute (`tag`).
+    let filter_spec = ProjectionSpec {
+        name: "tag".into(),
+        roles: [ProjectionRole::Filterable].into_iter().collect(),
+        fts: None,
+        vector: None,
+        source: None,
+        entity_class: PropertyEntityClass::Node,
+    };
+    engine.configure_projections(&[w30_vector_spec(), filter_spec], &[]).unwrap();
+
+    // Write 600 embedded nodes (>= 3 chunks of 256 vectors each!) with property `tag`.
+    let mut writes = Vec::with_capacity(600);
+    for i in 0..600usize {
+        let mut props = PropertyMap::new();
+        props.insert("tag".into(), PropertyValue::String(format!("t-{}", i % 7)));
+        writes.push(PreparedWrite::Node {
+            kind: "doc".into(),
+            body: format!("chunk parity vector document {i}"),
+            source_id: SourceId::new("src:w30-5-chunks").unwrap(),
+            logical_id: Some(format!("cv-{i:04}")),
+            state: InitialState::Active,
+            reason: None,
+            valid_from: None,
+            valid_until: None,
+            properties: Some(props),
+        });
+    }
+    engine.write(&writes).unwrap();
+    engine.drain(60_000).unwrap();
+
+    // Inject controlled anomalies across chunks:
+    // 1. An unregistered `chunk_attrs` key on chunk 1 (chunk-level finding).
+    // 2. Delete sidecar `_fathomdb_vector_rows` for one mid-chunk slot (slot-level orphan finding).
+    // 3. Corrupt `canonical_nodes.properties` on a different mid-chunk slot (`write_cursor = 160`)
+    //    so `Node + Filterable` chunk_attrs value parity catches a mid-chunk attr mismatch!
+    // 4. An empty chunk (`chunk_id = 9001`, 0 active slots, valid zero-count chunk).
+    // 5. A corrupt chunk (`chunk_id = 9002`, invalid blob -> `verify_single_chunk_on_conn` Err).
+    engine
+        .execute_for_test(
+            "INSERT INTO _fathomdb_vector_chunk_attrs(chunk_id, attr_key, values_blob) \
+               SELECT chunk_id, 'unregistered_rogue_key', values_blob \
+               FROM _fathomdb_vector_chunk_attrs \
+               WHERE chunk_id = (SELECT MAX(chunk_id) FROM _fathomdb_vector_chunks) \
+                 AND attr_key = 'tag';\
+             DELETE FROM _fathomdb_vector_rows WHERE write_cursor = 150;\
+             UPDATE canonical_nodes SET properties = '{\"tag\":\"tampered-attr\"}' WHERE write_cursor = 160;\
+             INSERT INTO _fathomdb_vector_chunks(\
+               chunk_id, scope, kind, source_type, row_count, live_count,\
+               min_valid_from, max_valid_until, min_created_at, max_created_at,\
+               rowids_blob, bin_blob, active_mask, lifecycle_blob,\
+               valid_from_blob, valid_until_blob, created_at_blob, statuses_blob, quant_factors_blob\
+             ) VALUES (\
+               9001, '', 'doc', 'doc', 0, 0, 0, 0, 0, 0,\
+               X'', X'', X'', X'', X'', X'', X'', X'', NULL\
+             );\
+             INSERT INTO _fathomdb_vector_chunks(\
+               chunk_id, scope, kind, source_type, row_count, live_count,\
+               min_valid_from, max_valid_until, min_created_at, max_created_at,\
+               rowids_blob, bin_blob, active_mask, lifecycle_blob,\
+               valid_from_blob, valid_until_blob, created_at_blob, statuses_blob, quant_factors_blob\
+             ) VALUES (\
+               9002, '', 'doc', 'doc', 1, 1, 0, 0, 0, 0,\
+               X'deadbeef', X'00', X'01', X'00', X'00', X'00', X'00', X'00', NULL\
+             );",
+        )
+        .unwrap();
+
+    // Also verify `ProjectionGeneration` charges per active slot (600 active slots + empty + corrupt
+    // chunk = 602 units in `sp = 6`, vs only 5 chunk units before W30-5!).
+    let pg_unbounded = engine
+        .check_data_plane_integrity(
+            DataPlaneIntegrityRequestV1::new(
+                vec![DataPlaneIntegrityCheckV1::ProjectionGeneration],
+                10_000,
+                100,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    assert!(pg_unbounded.complete);
+    // ProjectionGeneration checks: sp0..sp5 (~3,000 units) + sp6 (chunks: 602 active-slot/empty/corrupt units) + sp8 (chunk_attrs).
+    // Before W30-5 (`1 unit per chunk`), `pg_unbounded.checked_count` is ~3,010; with per-active-slot
+    // accounting, it MUST be >= 3,550!
+    assert!(
+        pg_unbounded.checked_count >= 3_550,
+        "ProjectionGeneration must charge per active slot in sp_chunks (>= 3,550), got {}",
+        pg_unbounded.checked_count
+    );
+
+    // Unbounded reference run (max_work_units = 10_000).
+    let unbounded = engine
+        .check_data_plane_integrity(
+            DataPlaneIntegrityRequestV1::new(
+                vec![DataPlaneIntegrityCheckV1::ActiveSearchableOrphans],
+                10_000,
+                100,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    assert!(unbounded.complete, "unbounded run must complete within 10_000 units");
+    // Must charge per active slot (600 active slots + empty + corrupt chunk = 602 units in sp_chunks),
+    // NOT 1 unit per chunk (5 units total)! With 600 vectors across earlier subpasses (~3,600 units),
+    // per-active-slot accounting MUST yield >= 4,200 total work units!
+    assert!(
+        unbounded.checked_count >= 4_200,
+        "expected per-active-slot work units (>= 4,200 total including 602 chunk-slot units), got {}",
+        unbounded.checked_count
+    );
+    assert!(
+        unbounded.findings.len() >= 4,
+        "expected unregistered attr + missing sidecar + attr mismatch + corrupt chunk findings: {:#?}",
+        unbounded.findings
+    );
+
+    // Pause/resume parity at max_work_units = 1, 2, 7, 100, 256, 300!
+    // (For max_work_units = 1 and 2, run enough steps to cover the entire pass; all 600+ items.)
+    for step_budget in [1u32, 2, 7, 100, 256, 300] {
+        let mut findings = Vec::new();
+        let mut total_checked = 0u32;
+        let mut cursor: Option<String> = None;
+        loop {
+            let mut req = DataPlaneIntegrityRequestV1::new(
+                vec![DataPlaneIntegrityCheckV1::ActiveSearchableOrphans],
+                step_budget,
+                100,
+            )
+            .unwrap();
+            req.resume_cursor = cursor;
+            let step = engine.check_data_plane_integrity(req).unwrap();
+            assert!(
+                step.checked_count <= step_budget,
+                "step_budget={step_budget} exceeded budget: {}",
+                step.checked_count
+            );
+            total_checked += step.checked_count;
+            findings.extend(step.findings);
+            if step.complete {
+                break;
+            }
+            cursor = step.next_cursor;
+            assert!(cursor.is_some(), "incomplete step must emit next_cursor");
+        }
+        assert_eq!(
+            total_checked, unbounded.checked_count,
+            "step_budget={step_budget} checked_count mismatch"
+        );
+        assert_eq!(
+            findings.len(),
+            unbounded.findings.len(),
+            "step_budget={step_budget} finding count mismatch (no duplicates or skips!): {findings:#?} vs {:#?}",
+            unbounded.findings
+        );
+        let stepped_sig: Vec<_> = findings.iter().map(|f| (f.code, f.write_cursor)).collect();
+        let unbounded_sig: Vec<_> =
+            unbounded.findings.iter().map(|f| (f.code, f.write_cursor)).collect();
+        assert_eq!(stepped_sig, unbounded_sig, "step_budget={step_budget} finding parity mismatch");
+    }
+
+    engine.close().unwrap();
+}

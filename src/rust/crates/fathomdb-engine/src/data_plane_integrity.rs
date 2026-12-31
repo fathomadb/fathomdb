@@ -2038,45 +2038,93 @@ fn active_node_exists_in_scope(
 pub(crate) fn collect_operator_edge_endpoint_findings(
     connection: &Connection,
 ) -> rusqlite::Result<Vec<crate::Finding>> {
-    let mut findings = Vec::new();
-    let mut active_scopes_cache: Option<Vec<String>> = None;
-    let mut stmt = connection.prepare(
-        "SELECT e.rowid, e.write_cursor, e.scope, e.from_id, e.to_id \
+    const BATCH_SIZE: usize = 4_096;
+    const SQL_FIRST: &str = "SELECT e.rowid, e.write_cursor, e.scope, e.from_id, e.to_id, \
+         EXISTS(\
+             SELECT 1 FROM canonical_nodes n \
+             INDEXED BY canonical_nodes_scope_logical_active_idx \
+             WHERE n.scope=e.scope AND n.logical_id=e.from_id \
+               AND n.superseded_at IS NULL AND n.state='active'\
+         ) AS from_active, \
+         EXISTS(\
+             SELECT 1 FROM canonical_nodes n \
+             INDEXED BY canonical_nodes_scope_logical_active_idx \
+             WHERE n.scope=e.scope AND n.logical_id=e.to_id \
+               AND n.superseded_at IS NULL AND n.state='active'\
+         ) AS to_active \
          FROM canonical_edges e \
          INDEXED BY canonical_edges_write_cursor_idx \
          WHERE e.superseded_at IS NULL \
-         ORDER BY e.write_cursor",
-    )?;
-    let rows = stmt
-        .query_map([], |row| {
+         ORDER BY e.write_cursor \
+         LIMIT 4096";
+    const SQL_NEXT: &str = "SELECT e.rowid, e.write_cursor, e.scope, e.from_id, e.to_id, \
+         EXISTS(\
+             SELECT 1 FROM canonical_nodes n \
+             INDEXED BY canonical_nodes_scope_logical_active_idx \
+             WHERE n.scope=e.scope AND n.logical_id=e.from_id \
+               AND n.superseded_at IS NULL AND n.state='active'\
+         ) AS from_active, \
+         EXISTS(\
+             SELECT 1 FROM canonical_nodes n \
+             INDEXED BY canonical_nodes_scope_logical_active_idx \
+             WHERE n.scope=e.scope AND n.logical_id=e.to_id \
+               AND n.superseded_at IS NULL AND n.state='active'\
+         ) AS to_active \
+         FROM canonical_edges e \
+         INDEXED BY canonical_edges_write_cursor_idx \
+         WHERE e.superseded_at IS NULL AND e.write_cursor > ?1 \
+         ORDER BY e.write_cursor \
+         LIMIT 4096";
+
+    let mut findings = Vec::new();
+    let mut active_scopes_cache: Option<Vec<String>> = None;
+    let mut last_cursor: Option<i64> = None;
+
+    loop {
+        let map_row = |row: &rusqlite::Row<'_>| {
             Ok((
                 row.get::<_, i64>(0)?,
                 row.get::<_, i64>(1)?,
                 row.get::<_, String>(2)?,
                 row.get::<_, String>(3)?,
                 row.get::<_, String>(4)?,
+                row.get::<_, bool>(5)?,
+                row.get::<_, bool>(6)?,
             ))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-
-    for (rowid, write_cursor, edge_scope, from_id, to_id) in rows {
-        for (endpoint_role, endpoint) in [("from", from_id.as_str()), ("to", to_id.as_str())] {
-            // `check_integrity` (and `fathomdb migrate` post-upgrade verification)
-            // admits either a current active node (`superseded_at IS NULL AND state='active'`)
-            // OR a genuine historical superseded-only active node (no `superseded_at IS NULL`
-            // row, at least one `superseded_at IS NOT NULL AND state='active'` row), hitting
-            // both Schema-39 partial `(scope, logical_id)` indexes in O(log N) while still
-            // flagging missing, `pending`, `deleted`, `purged`, or cross-scope endpoints.
-            // Strict non-superseded active verification lives in `edge_endpoint_findings`
-            // (`doctor data-plane-integrity --check edge_endpoint_integrity`).
-            let present_in_scope: bool = connection
-                .prepare_cached(
-                    "SELECT \
-                         EXISTS(\
-                             SELECT 1 FROM canonical_nodes \
-                             WHERE scope=?1 AND logical_id=?2 AND superseded_at IS NULL AND state='active'\
-                         ) \
-                         OR (\
+        };
+        let rows: Vec<(i64, i64, String, String, String, bool, bool)> = match last_cursor {
+            None => connection
+                .prepare_cached(SQL_FIRST)?
+                .query_map([], map_row)?
+                .collect::<rusqlite::Result<Vec<_>>>()?,
+            Some(cursor) => connection
+                .prepare_cached(SQL_NEXT)?
+                .query_map([cursor], map_row)?
+                .collect::<rusqlite::Result<Vec<_>>>()?,
+        };
+        if rows.is_empty() {
+            break;
+        }
+        let batch_len = rows.len();
+        for (rowid, write_cursor, edge_scope, from_id, to_id, from_active, to_active) in rows {
+            last_cursor = Some(write_cursor);
+            for (endpoint_role, endpoint, is_active) in
+                [("from", from_id.as_str(), from_active), ("to", to_id.as_str(), to_active)]
+            {
+                if is_active {
+                    continue;
+                }
+                // `check_integrity` (and `fathomdb migrate` post-upgrade verification)
+                // admits either a current active node (already checked in SQL above) OR a
+                // genuine historical superseded-only active node (no `superseded_at IS NULL`
+                // row, at least one `superseded_at IS NOT NULL AND state='active'` row), hitting
+                // both Schema-39 partial `(scope, logical_id)` indexes in O(log N) while still
+                // flagging missing, `pending`, `deleted`, `purged`, or cross-scope endpoints.
+                // Strict non-superseded active verification lives in `edge_endpoint_findings`
+                // (`doctor data-plane-integrity --check edge_endpoint_integrity`).
+                let present_historical: bool = connection
+                    .prepare_cached(
+                        "SELECT \
                              NOT EXISTS(\
                                  SELECT 1 FROM canonical_nodes \
                                  WHERE scope=?1 AND logical_id=?2 AND superseded_at IS NULL\
@@ -2084,63 +2132,73 @@ pub(crate) fn collect_operator_edge_endpoint_findings(
                              AND EXISTS(\
                                  SELECT 1 FROM canonical_nodes \
                                  WHERE scope=?1 AND logical_id=?2 AND superseded_at IS NOT NULL AND state='active'\
-                             )\
-                         )",
-                )?
-                .query_row(rusqlite::params![&edge_scope, endpoint], |row| row.get(0))?;
-            if present_in_scope {
-                continue;
-            }
-            let mut cross_scope = false;
-            if other_active_node_scope_exists(connection, &edge_scope)? {
-                if active_scopes_cache.is_none() {
-                    let mut scopes = Vec::new();
-                    let mut prev: Option<String> = None;
-                    while let Some(scope) = next_active_node_scope(connection, prev.as_deref())? {
-                        prev = Some(scope.clone());
-                        scopes.push(scope);
-                    }
-                    active_scopes_cache = Some(scopes);
-                }
-                for other_scope in active_scopes_cache.as_deref().unwrap_or(&[]) {
-                    if other_scope == &edge_scope {
-                        continue;
-                    }
-                    let present_elsewhere: bool = connection
-                        .prepare_cached(
-                            "SELECT EXISTS(\
-                                 SELECT 1 FROM canonical_nodes \
-                                 WHERE scope=?1 AND logical_id=?2 AND superseded_at IS NULL AND state='active'\
                              )",
-                        )?
-                        .query_row(rusqlite::params![other_scope, endpoint], |row| row.get(0))?;
-                    if present_elsewhere {
-                        cross_scope = true;
-                        break;
+                    )?
+                    .query_row(rusqlite::params![&edge_scope, endpoint], |row| row.get(0))?;
+                if present_historical {
+                    continue;
+                }
+                let mut cross_scope = false;
+                if other_active_node_scope_exists(connection, &edge_scope)? {
+                    if active_scopes_cache.is_none() {
+                        let mut scopes = Vec::new();
+                        let mut prev: Option<String> = None;
+                        while let Some(scope) = next_active_node_scope(connection, prev.as_deref())?
+                        {
+                            prev = Some(scope.clone());
+                            scopes.push(scope);
+                        }
+                        active_scopes_cache = Some(scopes);
+                    }
+                    for other_scope in active_scopes_cache.as_deref().unwrap_or(&[]) {
+                        if other_scope == &edge_scope {
+                            continue;
+                        }
+                        let present_elsewhere: bool = connection
+                            .prepare_cached(
+                                "SELECT EXISTS(\
+                                     SELECT 1 FROM canonical_nodes \
+                                     WHERE scope=?1 AND logical_id=?2 AND superseded_at IS NULL AND state='active'\
+                                 )",
+                            )?
+                            .query_row(rusqlite::params![other_scope, endpoint], |row| row.get(0))?;
+                        if present_elsewhere {
+                            cross_scope = true;
+                            break;
+                        }
                     }
                 }
+                if cross_scope {
+                    findings.push(crate::Finding {
+                        code: "E_CROSS_SCOPE_EDGE_ENDPOINT",
+                        stage: "semantic",
+                        locator: crate::CorruptionLocator::TableRow {
+                            table: "canonical_edges",
+                            rowid,
+                        },
+                        doc_anchor: "design/recovery.md#e-cross-scope-edge-endpoint",
+                        detail: format!(
+                            "active edge at write_cursor {write_cursor} has {endpoint_role} endpoint resolving only in another scope"
+                        ),
+                    });
+                } else {
+                    findings.push(crate::Finding {
+                        code: "E_DANGLING_EDGE_ENDPOINT",
+                        stage: "semantic",
+                        locator: crate::CorruptionLocator::TableRow {
+                            table: "canonical_edges",
+                            rowid,
+                        },
+                        doc_anchor: "design/recovery.md#e-dangling-edge-endpoint",
+                        detail: format!(
+                            "active edge at write_cursor {write_cursor} has unresolved {endpoint_role} endpoint"
+                        ),
+                    });
+                }
             }
-            if cross_scope {
-                findings.push(crate::Finding {
-                    code: "E_CROSS_SCOPE_EDGE_ENDPOINT",
-                    stage: "semantic",
-                    locator: crate::CorruptionLocator::TableRow { table: "canonical_edges", rowid },
-                    doc_anchor: "design/recovery.md#e-cross-scope-edge-endpoint",
-                    detail: format!(
-                        "active edge at write_cursor {write_cursor} has {endpoint_role} endpoint resolving only in another scope"
-                    ),
-                });
-            } else {
-                findings.push(crate::Finding {
-                    code: "E_DANGLING_EDGE_ENDPOINT",
-                    stage: "semantic",
-                    locator: crate::CorruptionLocator::TableRow { table: "canonical_edges", rowid },
-                    doc_anchor: "design/recovery.md#e-dangling-edge-endpoint",
-                    detail: format!(
-                        "active edge at write_cursor {write_cursor} has unresolved {endpoint_role} endpoint"
-                    ),
-                });
-            }
+        }
+        if batch_len < BATCH_SIZE {
+            break;
         }
     }
     Ok(findings)

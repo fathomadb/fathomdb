@@ -1204,12 +1204,12 @@ fn run_projection_job(shared: &ProjectionRuntimeShared, job: &ProjectionJob) -> 
 /// row-eligibility predicates above are not, and are shared.
 fn pending_edge_projection_from_where(now_idx: usize) -> String {
     format!(
-        "FROM canonical_edges ce
-         JOIN _fathomdb_vector_kinds
-           ON _fathomdb_vector_kinds.kind = 'edge_fact'
+        "FROM _fathomdb_vector_kinds
+         CROSS JOIN canonical_edges ce INDEXED BY canonical_edges_write_cursor_body_idx
          LEFT JOIN _fathomdb_projection_terminal pt
            ON pt.write_cursor = ce.write_cursor
-         WHERE ce.body IS NOT NULL
+         WHERE _fathomdb_vector_kinds.kind = 'edge_fact'
+           AND ce.body IS NOT NULL
            {}
            AND pt.write_cursor IS NULL",
         edge_validity_sql("ce", now_idx)
@@ -1274,6 +1274,46 @@ pub(crate) fn scheduler_scan_sql() -> String {
         // `?1` is the page cursor and the edge validity instant binds at `?2`.
         edge_arm = pending_edge_projection_from_where(2),
     )
+}
+
+#[cfg(feature = "test-hooks")]
+impl Engine {
+    /// Slice 30 (`W30-4`) test seam — return `EXPLAIN QUERY PLAN` lines for both
+    /// `candidate_page_sql()` (backing `pending_projection_members_in_range`,
+    /// `first_pending_projection_member_in_range`, `lowest_pending_projection_member_at_or_below`,
+    /// and `connection_has_pending_projection_work`) and `scheduler_scan_sql()`.
+    #[doc(hidden)]
+    pub fn explain_pending_edge_projection_for_test(
+        &self,
+    ) -> Result<(Vec<String>, Vec<String>), EngineError> {
+        let _operation = self.ensure_open()?;
+        let connection = self.connection.lock().map_err(|_| EngineError::Storage)?;
+        let connection = connection.as_ref().ok_or(EngineError::Closing)?;
+        let explain = |sql: &str,
+                       params: &[rusqlite::types::Value]|
+         -> Result<Vec<String>, EngineError> {
+            let mut stmt = connection
+                .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                .map_err(|_| EngineError::Storage)?;
+            let rows = stmt
+                .query_map(rusqlite::params_from_iter(params.iter()), |row| row.get::<_, String>(3))
+                .map_err(|_| EngineError::Storage)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|_| EngineError::Storage)
+        };
+        let cand_plan = explain(
+            &candidate_page_sql(),
+            &[
+                rusqlite::types::Value::Integer(0),
+                rusqlite::types::Value::Null,
+                rusqlite::types::Value::Integer(1_750_000_000),
+            ],
+        )?;
+        let sched_plan = explain(
+            &scheduler_scan_sql(),
+            &[rusqlite::types::Value::Integer(0), rusqlite::types::Value::Integer(1_750_000_000)],
+        )?;
+        Ok((cand_plan, sched_plan))
+    }
 }
 
 fn pending_projection_candidate_page(

@@ -612,6 +612,20 @@ fn semantic_section(connection: &Connection, full: bool) -> Section {
             detail: format!("edge endpoint integrity probe failed: {err}"),
         }),
     }
+    if full {
+        match crate::data_plane_integrity::collect_operator_provenance_integrity_findings(
+            connection,
+        ) {
+            Ok(prov_findings) => findings.extend(prov_findings),
+            Err(err) => findings.push(Finding {
+                code: "E_CORRUPT_SCHEMA",
+                stage: "ProvenanceIntegrity",
+                locator: locator_from_rusqlite_error(&err),
+                doc_anchor: "design/recovery.md#e-corrupt-provenance-integrity",
+                detail: format!("provenance integrity probe failed: {err}"),
+            }),
+        }
+    }
     if crate::vector_spans::validate(connection, None).is_err() {
         findings.push(Finding {
             code: "E_CORRUPT_VECTOR_SPANS",

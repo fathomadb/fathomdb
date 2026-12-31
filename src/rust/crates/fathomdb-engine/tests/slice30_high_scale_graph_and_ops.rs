@@ -14,12 +14,13 @@ use std::sync::Mutex;
 
 use fathomdb_engine::{
     set_slice41_sql_trace_enabled_for_test, take_slice41_sql_trace_for_test, ArtifactRevisionId,
-    CanonicalHash, EmbedderChoice, Engine, EngineConfig, GraphArmOptions,
+    CanonicalHash, DataPlaneIntegrityCheckV1, DataPlaneIntegrityFindingCodeV1,
+    DataPlaneIntegrityRequestV1, EmbedderChoice, Engine, EngineConfig, GraphArmOptions,
     GraphEvidenceResolveRequestV1, GraphExpandRequestV1, GraphReadContextV1, GraphSeedV1,
     GraphTruncationReasonV1, IdSpace, InitialState, PreparedWrite, PropertyComparisonOp,
     PropertyMap, PropertyPredicate, PropertyValue, ProvenancedEdgeV1, ProvenancedNodeV1,
-    ReadContextV1, ReadView, ScopePolicy, SearchFilter, SourceId, SourceLocator, SourceRevisionId,
-    SourceVersionId, TraversalDirection, WriteProvenanceV1,
+    ReadContextV1, ReadView, ScopePolicy, SearchFilter, Section, SourceId, SourceLocator,
+    SourceRevisionId, SourceVersionId, TraversalDirection, WriteProvenanceV1,
 };
 use fathomdb_schema::SQLITE_SUFFIX;
 use rusqlite::Connection;
@@ -1109,6 +1110,242 @@ fn w30_3_graph_arm_eqp_pre_and_post_analyze_active_and_superseded() {
                     }
                 }
             }
+        }
+        engine.close().unwrap();
+    }
+}
+
+// ===========================================================================
+// W30-4a: `pending_edge_projection_from_where`, `doctor` `DependencyChain`
+//         `sp = 2/3`, and `Engine::check_integrity(full = true)` (FIRST per Gate 1 #4)
+// ===========================================================================
+
+#[test]
+fn w30_4a_doctor_dependency_chain_sp2_sp3_and_check_integrity_full_detect_all_provenance_corruption(
+) {
+    let dir = TempDir::new().unwrap();
+    let path = db_path(&dir, "w30-4a-provenance");
+    let engine = open_fast(&path);
+
+    let source_body = "canonical provenance source body";
+    let digest_hex: String =
+        Sha256::digest(source_body.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+    let derived = |rev: &str| {
+        WriteProvenanceV1::derived(
+            ArtifactRevisionId::new(rev).unwrap(),
+            SourceVersionId::new("sv-w30").unwrap(),
+            SourceRevisionId::new("sr-w30").unwrap(),
+            SourceLocator::whole_body(),
+            CanonicalHash::sha256(digest_hex.clone()).unwrap(),
+        )
+    };
+    engine
+        .write(&[
+            PreparedWrite::ProvenancedNode(ProvenancedNodeV1 {
+                logical_id: Some("src-node".into()),
+                kind: "document".into(),
+                body: source_body.into(),
+                source_id: SourceId::new("src:w30-4a").unwrap(),
+                state: InitialState::Active,
+                reason: None,
+                valid_from: None,
+                valid_until: None,
+                provenance: WriteProvenanceV1::canonical(
+                    ArtifactRevisionId::new("sr-w30").unwrap(),
+                    SourceVersionId::new("sv-w30").unwrap(),
+                ),
+                properties: None,
+            }),
+            PreparedWrite::ProvenancedNode(ProvenancedNodeV1 {
+                logical_id: Some("derived-node".into()),
+                kind: "claim".into(),
+                body: "derived claim".into(),
+                source_id: SourceId::new("src:w30-4a").unwrap(),
+                state: InitialState::Active,
+                reason: None,
+                valid_from: None,
+                valid_until: None,
+                provenance: derived("dr-node-1"),
+                properties: None,
+            }),
+            PreparedWrite::ProvenancedEdge(ProvenancedEdgeV1 {
+                logical_id: Some("derived-edge".into()),
+                kind: "supports".into(),
+                from: "src-node".into(),
+                to: "derived-node".into(),
+                source_id: SourceId::new("src:w30-4a").unwrap(),
+                body: None,
+                t_valid: None,
+                t_invalid: None,
+                confidence: None,
+                extractor_model_id: None,
+                temporal_fallback: None,
+                provenance: derived("dr-edge-1"),
+                properties: None,
+            }),
+        ])
+        .unwrap();
+
+    // Clean baseline: both doctor DependencyChain and check_integrity(full=true) are clean.
+    let clean_dpi = engine
+        .check_data_plane_integrity(
+            DataPlaneIntegrityRequestV1::new(
+                vec![DataPlaneIntegrityCheckV1::DependencyChain],
+                10_000,
+                100,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    assert!(clean_dpi.findings.is_empty(), "clean store must have 0 findings: {clean_dpi:#?}");
+    let clean_ci =
+        engine.check_integrity(fathomdb_engine::CheckIntegrityOpts { full: true }).unwrap();
+    assert!(matches!(clean_ci.semantic, Section::Clean), "clean store check_integrity(full=true)");
+
+    // 1. Delete the provenanced canonical edge (no _fathomdb_source_dependencies row!) -> sp=3 & check_integrity(full=true) MUST catch it!
+    engine.execute_for_test("DELETE FROM canonical_edges WHERE logical_id='derived-edge'").unwrap();
+    let dpi_edge = engine
+        .check_data_plane_integrity(
+            DataPlaneIntegrityRequestV1::new(
+                vec![DataPlaneIntegrityCheckV1::DependencyChain],
+                10_000,
+                100,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    assert!(
+        dpi_edge
+            .findings
+            .iter()
+            .any(|f| f.code == DataPlaneIntegrityFindingCodeV1::DependencyDerivedOwnerMissing
+                && f.artifact_revision_ids.iter().any(|r| r == "dr-edge-1")),
+        "doctor DependencyChain sp=3 must detect missing canonical edge owner: {dpi_edge:#?}"
+    );
+    let ci_edge =
+        engine.check_integrity(fathomdb_engine::CheckIntegrityOpts { full: true }).unwrap();
+    let Section::Findings(sem_findings) = &ci_edge.semantic else {
+        panic!("check_integrity(full=true) must detect missing canonical edge provenance owner");
+    };
+    assert!(
+        sem_findings.iter().any(|f| f.code == "E_CORRUPT_PROVENANCE_INTEGRITY"),
+        "expected E_CORRUPT_PROVENANCE_INTEGRITY in {sem_findings:#?}"
+    );
+
+    // 2. Inject an orphan _fathomdb_source_links row at rowid = i64::MIN (testing full signed rowid domain!).
+    engine
+        .execute_for_test(
+            "INSERT INTO _fathomdb_source_links(\
+               rowid, schema_version, scope, artifact_revision_id, source_id, source_version_id,\
+               source_revision_id, locator_kind, start_byte, end_byte, hash_algorithm, hash_digest\
+             ) VALUES (\
+               -9223372036854775808, 1, '', 'orphan-link-min-rowid', 'src:w30-4a', 'sv-w30',\
+               'missing-source-rev', 'whole_body', NULL, NULL, 'sha256',\
+               '0000000000000000000000000000000000000000000000000000000000000000'\
+             )",
+        )
+        .unwrap();
+
+    // Unbounded vs max_work_units = 1 resumable pagination across sp = 0 -> 1 -> 2 -> 3 MUST match!
+    let unbounded_req = DataPlaneIntegrityRequestV1::new(
+        vec![DataPlaneIntegrityCheckV1::DependencyChain],
+        10_000,
+        100,
+    )
+    .unwrap();
+    let unbounded_res = engine.check_data_plane_integrity(unbounded_req).unwrap();
+    assert!(
+        unbounded_res.findings.iter().any(|f| {
+            f.code == DataPlaneIntegrityFindingCodeV1::DependencySourceLinkMismatch
+                && f.artifact_revision_ids.iter().any(|r| r == "orphan-link-min-rowid")
+        }),
+        "doctor DependencyChain sp=2 must detect orphan link at rowid=i64::MIN: {unbounded_res:#?}"
+    );
+
+    let mut stepped_findings = Vec::new();
+    let mut cursor: Option<String> = None;
+    let mut total_checked = 0u32;
+    loop {
+        let mut req = DataPlaneIntegrityRequestV1::new(
+            vec![DataPlaneIntegrityCheckV1::DependencyChain],
+            1,
+            100,
+        )
+        .unwrap();
+        req.resume_cursor = cursor;
+        let step = engine.check_data_plane_integrity(req).unwrap();
+        total_checked += step.checked_count;
+        stepped_findings.extend(step.findings);
+        if step.complete {
+            break;
+        }
+        cursor = step.next_cursor;
+        assert!(cursor.is_some());
+    }
+    assert_eq!(total_checked, unbounded_res.checked_count);
+    assert_eq!(stepped_findings.len(), unbounded_res.findings.len());
+    let stepped_codes: Vec<_> = stepped_findings.iter().map(|f| f.code).collect();
+    let unbounded_codes: Vec<_> = unbounded_res.findings.iter().map(|f| f.code).collect();
+    assert_eq!(stepped_codes, unbounded_codes);
+
+    engine.close().unwrap();
+}
+
+#[test]
+fn w30_4a_pending_edge_projection_eqp_pre_and_post_analyze_uses_body_index_zero_temp_btree() {
+    let dir = TempDir::new().unwrap();
+    let path = db_path(&dir, "w30-4a-edge-proj-eqp");
+    {
+        let engine = open_fast(&path);
+        let mut writes = vec![node_write("a", "entity", "a"), node_write("b", "entity", "b")];
+        for i in 0..200 {
+            writes.push(edge_write("a", "b", &format!("bodyless-{i}")));
+        }
+        // Write 3 body-bearing edges to register `edge_fact` and populate `write_cursor_body_idx`.
+        for i in 0..3 {
+            writes.push(PreparedWrite::Edge {
+                logical_id: Some(format!("body-edge-{i}")),
+                kind: "rel".into(),
+                from: "a".into(),
+                to: "b".into(),
+                source_id: SourceId::new("test:slice30").unwrap(),
+                body: Some(format!("edge body text {i}")),
+                t_valid: None,
+                t_invalid: None,
+                confidence: None,
+                extractor_model_id: None,
+                temporal_fallback: None,
+                properties: None,
+            });
+        }
+        engine.write(&writes).unwrap();
+        engine.close().unwrap();
+    }
+
+    for phase in ["pre-ANALYZE", "post-ANALYZE"] {
+        if phase == "post-ANALYZE" {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch("ANALYZE;").unwrap();
+        }
+        let engine = open_fast(&path);
+        let (cand_plan, sched_plan) = engine.explain_pending_edge_projection_for_test().unwrap();
+        for (label, plan) in [("candidate_page_sql", cand_plan), ("scheduler_scan_sql", sched_plan)]
+        {
+            let joined = plan.join("\n");
+            assert!(
+                plan.iter().any(|l| l.contains("canonical_edges_write_cursor_body_idx")),
+                "{phase} {label} must seek canonical_edges_write_cursor_body_idx:\n{joined}"
+            );
+            assert!(
+                !plan.iter().any(|l| l.contains("SCAN ce") || l.contains("SCAN canonical_edges")),
+                "{phase} {label} must not SCAN canonical_edges:\n{joined}"
+            );
+            assert!(
+                !plan
+                    .iter()
+                    .any(|l| l.contains("USE TEMP B-TREE FOR ORDER BY") && l.contains("ce")),
+                "{phase} {label} edge arm must not use temp B-tree:\n{joined}"
+            );
         }
         engine.close().unwrap();
     }

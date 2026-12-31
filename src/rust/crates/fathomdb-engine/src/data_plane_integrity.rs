@@ -803,8 +803,8 @@ fn dependency_findings_resumable(
 
     let start = budget.checked;
     let start_sp = resume_pos.map_or(0, |p| p.sp);
-    let mut last_rowid = resume_pos.map_or(0_i64, |p| p.li);
-    let mut has_cursor = resume_pos.is_some_and(|p| p.sp >= 1 && p.si > 0);
+    let mut last_rowid = if start_sp == 1 { resume_pos.map_or(0_i64, |p| p.li) } else { 0_i64 };
+    let mut has_cursor = resume_pos.is_some_and(|p| p.sp == 1 && p.si > 0);
     let mut last_key: Option<(Option<String>, Option<String>)> = if has_cursor {
         connection
             .prepare_cached(
@@ -830,54 +830,55 @@ fn dependency_findings_resumable(
             push_finding(findings, item, max_findings).map_err(StepAbort::Error)?;
         }
     }
-    loop {
-        let next_row: Option<(
-            i64,
-            Option<i64>,
-            Option<String>,
-            Option<String>,
-            Option<i64>,
-            Option<String>,
-        )> = if !has_cursor {
-            connection
-                .prepare_cached(
-                    "SELECT rowid,schema_version,dependency_id,derived_revision_id,\
+    if start_sp <= 1 {
+        loop {
+            let next_row: Option<(
+                i64,
+                Option<i64>,
+                Option<String>,
+                Option<String>,
+                Option<i64>,
+                Option<String>,
+            )> = if !has_cursor {
+                connection
+                    .prepare_cached(
+                        "SELECT rowid,schema_version,dependency_id,derived_revision_id,\
                             registered_dependency_generation,scope \
                      FROM _fathomdb_source_dependencies \
                      ORDER BY scope, dependency_id, rowid LIMIT 1",
-                )
-                .map_err(|_| EngineError::Storage)?
-                .query_row([], |row| {
-                    Ok((
-                        row.get::<_, i64>(0)?,
-                        integer_value(row, 1),
-                        text_value(row, 2),
-                        text_value(row, 3),
-                        integer_value(row, 4),
-                        text_value(row, 5),
-                    ))
-                })
-                .optional()
-                .map_err(|_| EngineError::Storage)?
-        } else if let Some((Some(prev_scope), Some(prev_dep_id))) = last_key.as_ref() {
-            connection
-                .prepare_cached(DEP_KEYSET_NEXT_SQL)
-                .map_err(|_| EngineError::Storage)?
-                .query_row(rusqlite::params![prev_scope, prev_dep_id, last_rowid], |row| {
-                    Ok((
-                        row.get::<_, i64>(0)?,
-                        integer_value(row, 1),
-                        text_value(row, 2),
-                        text_value(row, 3),
-                        integer_value(row, 4),
-                        text_value(row, 5),
-                    ))
-                })
-                .optional()
-                .map_err(|_| EngineError::Storage)?
-        } else {
-            // Corrupt-table fallback only when a previous row had NULL `scope` or `dependency_id`.
-            connection
+                    )
+                    .map_err(|_| EngineError::Storage)?
+                    .query_row([], |row| {
+                        Ok((
+                            row.get::<_, i64>(0)?,
+                            integer_value(row, 1),
+                            text_value(row, 2),
+                            text_value(row, 3),
+                            integer_value(row, 4),
+                            text_value(row, 5),
+                        ))
+                    })
+                    .optional()
+                    .map_err(|_| EngineError::Storage)?
+            } else if let Some((Some(prev_scope), Some(prev_dep_id))) = last_key.as_ref() {
+                connection
+                    .prepare_cached(DEP_KEYSET_NEXT_SQL)
+                    .map_err(|_| EngineError::Storage)?
+                    .query_row(rusqlite::params![prev_scope, prev_dep_id, last_rowid], |row| {
+                        Ok((
+                            row.get::<_, i64>(0)?,
+                            integer_value(row, 1),
+                            text_value(row, 2),
+                            text_value(row, 3),
+                            integer_value(row, 4),
+                            text_value(row, 5),
+                        ))
+                    })
+                    .optional()
+                    .map_err(|_| EngineError::Storage)?
+            } else {
+                // Corrupt-table fallback only when a previous row had NULL `scope` or `dependency_id`.
+                connection
                 .prepare_cached(
                     "SELECT d.rowid,d.schema_version,d.dependency_id,d.derived_revision_id,\
                             d.registered_dependency_generation,d.scope \
@@ -903,54 +904,54 @@ fn dependency_findings_resumable(
                 })
                 .optional()
                 .map_err(|_| EngineError::Storage)?
-        };
-        let Some((rowid, schema, dep_id_raw, derived_raw, registered_generation, dep_scope)) =
-            next_row
-        else {
-            break;
-        };
-        budget.take(CursorPosition {
-            ci,
-            sp: 1,
-            li: last_rowid,
-            si: u32::from(has_cursor),
-            ..CursorPosition::default()
-        })?;
-        last_rowid = rowid;
-        last_key = Some((dep_scope.clone(), dep_id_raw.clone()));
-        has_cursor = true;
+            };
+            let Some((rowid, schema, dep_id_raw, derived_raw, registered_generation, dep_scope)) =
+                next_row
+            else {
+                break;
+            };
+            budget.take(CursorPosition {
+                ci,
+                sp: 1,
+                li: last_rowid,
+                si: u32::from(has_cursor),
+                ..CursorPosition::default()
+            })?;
+            last_rowid = rowid;
+            last_key = Some((dep_scope.clone(), dep_id_raw.clone()));
+            has_cursor = true;
 
-        let dependency_id = dep_id_raw.filter(|value| crate::valid_caller_identity(value));
-        let derived_revision = derived_raw.filter(|value| crate::valid_caller_identity(value));
-        if schema != Some(1)
-            || dependency_id.is_none()
-            || derived_revision.is_none()
-            || registered_generation.is_none_or(|value| value < 0)
-            || dep_scope.is_none()
-        {
-            let mut item = finding(
-                DataPlaneIntegrityFindingCodeV1::DependencyRowInvalid,
-                DataPlaneIntegritySeverityV1::Error,
-            );
-            item.dependency_id = dependency_id;
-            push_finding(findings, item, max_findings)?;
-            continue;
-        }
-        let dependency_id = dependency_id.expect("validated dependency id");
-        let derived_revision = derived_revision.expect("validated derived revision");
-        let registered_generation = registered_generation.expect("validated generation");
-        let dep_scope = dep_scope.expect("validated scope");
-        let mut item = None;
-        let derived_owner = load_artifact_owner(connection, &dep_scope, &derived_revision)?;
-        if item.is_none() && derived_owner.is_none() {
-            item = Some(finding(
-                DataPlaneIntegrityFindingCodeV1::DependencyDerivedOwnerMissing,
-                DataPlaneIntegritySeverityV1::Critical,
-            ));
-        }
-        if item.is_none() {
-            let owner = derived_owner.as_ref().expect("owner presence checked");
-            let owner_exists = match (owner.class.as_deref(), owner.cursor) {
+            let dependency_id = dep_id_raw.filter(|value| crate::valid_caller_identity(value));
+            let derived_revision = derived_raw.filter(|value| crate::valid_caller_identity(value));
+            if schema != Some(1)
+                || dependency_id.is_none()
+                || derived_revision.is_none()
+                || registered_generation.is_none_or(|value| value < 0)
+                || dep_scope.is_none()
+            {
+                let mut item = finding(
+                    DataPlaneIntegrityFindingCodeV1::DependencyRowInvalid,
+                    DataPlaneIntegritySeverityV1::Error,
+                );
+                item.dependency_id = dependency_id;
+                push_finding(findings, item, max_findings)?;
+                continue;
+            }
+            let dependency_id = dependency_id.expect("validated dependency id");
+            let derived_revision = derived_revision.expect("validated derived revision");
+            let registered_generation = registered_generation.expect("validated generation");
+            let dep_scope = dep_scope.expect("validated scope");
+            let mut item = None;
+            let derived_owner = load_artifact_owner(connection, &dep_scope, &derived_revision)?;
+            if item.is_none() && derived_owner.is_none() {
+                item = Some(finding(
+                    DataPlaneIntegrityFindingCodeV1::DependencyDerivedOwnerMissing,
+                    DataPlaneIntegritySeverityV1::Critical,
+                ));
+            }
+            if item.is_none() {
+                let owner = derived_owner.as_ref().expect("owner presence checked");
+                let owner_exists = match (owner.class.as_deref(), owner.cursor) {
                 (Some("node"), Some(cursor)) => connection
                     .prepare_cached(
                         "SELECT EXISTS(SELECT 1 FROM canonical_nodes WHERE write_cursor=?1 AND scope=?2)",
@@ -967,22 +968,22 @@ fn dependency_findings_resumable(
                     .map_err(|_| EngineError::Storage)?,
                 _ => false,
             };
-            if !owner_exists {
-                item = Some(finding(
-                    DataPlaneIntegrityFindingCodeV1::DependencyDerivedOwnerMissing,
-                    DataPlaneIntegritySeverityV1::Critical,
-                ));
-            } else if owner.schema != Some(1)
-                || owner.role.as_deref() != Some("derived_semantic")
-                || owner.completeness.as_deref() != Some("complete")
-            {
-                item = Some(finding(
-                    DataPlaneIntegrityFindingCodeV1::DependencyDerivedRoleInvalid,
-                    DataPlaneIntegritySeverityV1::Error,
-                ));
+                if !owner_exists {
+                    item = Some(finding(
+                        DataPlaneIntegrityFindingCodeV1::DependencyDerivedOwnerMissing,
+                        DataPlaneIntegritySeverityV1::Critical,
+                    ));
+                } else if owner.schema != Some(1)
+                    || owner.role.as_deref() != Some("derived_semantic")
+                    || owner.completeness.as_deref() != Some("complete")
+                {
+                    item = Some(finding(
+                        DataPlaneIntegrityFindingCodeV1::DependencyDerivedRoleInvalid,
+                        DataPlaneIntegritySeverityV1::Error,
+                    ));
+                }
             }
-        }
-        let link: Option<StoredSourceLink> = connection
+            let link: Option<StoredSourceLink> = connection
             .prepare_cached(
                 "SELECT schema_version,source_id,source_version_id,source_revision_id,locator_kind,\
                         start_byte,end_byte,hash_algorithm,hash_digest \
@@ -1007,148 +1008,148 @@ fn dependency_findings_resumable(
             })
             .optional()
             .map_err(|_| EngineError::Storage)?;
-        if item.is_none() && link.is_none() {
-            item = Some(finding(
-                DataPlaneIntegrityFindingCodeV1::DependencySourceLinkMissing,
-                DataPlaneIntegritySeverityV1::Critical,
-            ));
-        }
-        if item.is_none() {
-            let link = link.as_ref().unwrap();
-            if link.source_revision.as_deref() == Some(derived_revision.as_str()) {
+            if item.is_none() && link.is_none() {
                 item = Some(finding(
-                    DataPlaneIntegrityFindingCodeV1::DependencyDerivedRoleInvalid,
-                    DataPlaneIntegritySeverityV1::Error,
-                ));
-            }
-        }
-        if item.is_none() {
-            let link = link.as_ref().unwrap();
-            let whole_body = link.locator.as_deref() == Some("whole_body")
-                && link.start == NullableValue::Null
-                && link.end == NullableValue::Null;
-            let byte_range = matches!(
-                (&link.locator, &link.start, &link.end),
-                (
-                    Some(locator),
-                    NullableValue::Value(start),
-                    NullableValue::Value(end)
-                ) if locator == "utf8_bytes" && *start >= 0 && *end > *start
-            );
-            let link_valid = link.schema == Some(1)
-                && link.source_id.is_some()
-                && link.version_id.is_some()
-                && link.source_revision.is_some()
-                && (whole_body || byte_range)
-                && link.algorithm.as_deref() == Some("sha256")
-                && link.digest.as_ref().is_some_and(|digest| digest.len() == 64)
-                && link.digest.as_ref().is_some_and(|digest| {
-                    digest
-                        .bytes()
-                        .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
-                });
-            if !link_valid {
-                item = Some(finding(
-                    DataPlaneIntegrityFindingCodeV1::DependencySourceLinkMismatch,
+                    DataPlaneIntegrityFindingCodeV1::DependencySourceLinkMissing,
                     DataPlaneIntegritySeverityV1::Critical,
                 ));
-            } else {
-                let source_id = link.source_id.as_ref().expect("validated source id");
-                let version_id = link.version_id.as_ref().expect("validated source version");
-                let source_revision =
-                    link.source_revision.as_ref().expect("validated source revision");
-                let locator = link.locator.as_deref().expect("validated locator");
-                let start = match link.start {
-                    NullableValue::Value(value) => Some(value),
-                    NullableValue::Null | NullableValue::Invalid => None,
-                };
-                let end = match link.end {
-                    NullableValue::Value(value) => Some(value),
-                    NullableValue::Null | NullableValue::Invalid => None,
-                };
-                let digest = link.digest.as_ref().expect("validated digest");
-                let cache_hit = cached_source.as_ref().is_some_and(|c| {
-                    c.scope == dep_scope
-                        && c.source_revision == *source_revision
-                        && (locator == "whole_body" || c.body.is_some())
-                });
-                if !cache_hit {
-                    let source_owner =
-                        load_artifact_owner(connection, &dep_scope, source_revision)?;
-                    let canonical_node =
-                        match source_owner.as_ref().map(|o| (o.class.as_deref(), o.cursor)) {
-                            Some((Some("node"), Some(cursor))) => {
-                                load_canonical_node(connection, &dep_scope, cursor)?
-                            }
-                            _ => None,
-                        };
-                    let (src_id, body_opt, sha_opt) = match canonical_node {
-                        Some(node) => {
-                            let sha = node.body.as_ref().map(|body| {
-                                Sha256::digest(body.as_bytes())
-                                    .iter()
-                                    .map(|byte| format!("{byte:02x}"))
-                                    .collect::<String>()
-                            });
-                            (node.source_id, node.body, sha)
-                        }
-                        None => (None, None, None),
-                    };
-                    let self_link =
-                        load_canonical_self_link(connection, &dep_scope, source_revision)?;
-                    cached_source = Some(CachedSourceCheck {
-                        scope: dep_scope.clone(),
-                        source_revision: source_revision.clone(),
-                        owner: source_owner,
-                        source_id: src_id,
-                        body: body_opt,
-                        body_sha256: sha_opt,
-                        self_link,
-                    });
+            }
+            if item.is_none() {
+                let link = link.as_ref().unwrap();
+                if link.source_revision.as_deref() == Some(derived_revision.as_str()) {
+                    item = Some(finding(
+                        DataPlaneIntegrityFindingCodeV1::DependencyDerivedRoleInvalid,
+                        DataPlaneIntegritySeverityV1::Error,
+                    ));
                 }
-                let src = cached_source.as_ref().expect("populated source cache");
-                if let Some(owner) = src.owner.as_ref() {
-                    let has_canonical_node = src.body.is_some()
-                        || src.source_id.is_some()
-                        || matches!((owner.class.as_deref(), owner.cursor), (Some("node"), Some(cursor)) if load_canonical_node(connection, &dep_scope, cursor)?.is_some());
-                    if has_canonical_node {
-                        if owner.schema != Some(1)
-                            || owner.role.as_deref() != Some("canonical_source")
-                            || owner.completeness.as_deref() != Some("complete")
-                        {
-                            item = Some(finding(
-                                DataPlaneIntegrityFindingCodeV1::DependencySourceRoleInvalid,
-                                DataPlaneIntegritySeverityV1::Error,
-                            ));
-                        } else {
-                            let locator_valid = match (locator, start, end) {
-                                ("whole_body", None, None) => src.body_sha256.is_some(),
-                                ("utf8_bytes", Some(start), Some(end)) => {
-                                    src.body.as_deref().is_some_and(|body| {
-                                        usize::try_from(start)
-                                            .ok()
-                                            .zip(usize::try_from(end).ok())
-                                            .is_some_and(|(start, end)| {
-                                                start <= end
-                                                    && end <= body.len()
-                                                    && body.is_char_boundary(start)
-                                                    && body.is_char_boundary(end)
-                                            })
-                                    })
+            }
+            if item.is_none() {
+                let link = link.as_ref().unwrap();
+                let whole_body = link.locator.as_deref() == Some("whole_body")
+                    && link.start == NullableValue::Null
+                    && link.end == NullableValue::Null;
+                let byte_range = matches!(
+                    (&link.locator, &link.start, &link.end),
+                    (
+                        Some(locator),
+                        NullableValue::Value(start),
+                        NullableValue::Value(end)
+                    ) if locator == "utf8_bytes" && *start >= 0 && *end > *start
+                );
+                let link_valid = link.schema == Some(1)
+                    && link.source_id.is_some()
+                    && link.version_id.is_some()
+                    && link.source_revision.is_some()
+                    && (whole_body || byte_range)
+                    && link.algorithm.as_deref() == Some("sha256")
+                    && link.digest.as_ref().is_some_and(|digest| digest.len() == 64)
+                    && link.digest.as_ref().is_some_and(|digest| {
+                        digest
+                            .bytes()
+                            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+                    });
+                if !link_valid {
+                    item = Some(finding(
+                        DataPlaneIntegrityFindingCodeV1::DependencySourceLinkMismatch,
+                        DataPlaneIntegritySeverityV1::Critical,
+                    ));
+                } else {
+                    let source_id = link.source_id.as_ref().expect("validated source id");
+                    let version_id = link.version_id.as_ref().expect("validated source version");
+                    let source_revision =
+                        link.source_revision.as_ref().expect("validated source revision");
+                    let locator = link.locator.as_deref().expect("validated locator");
+                    let start = match link.start {
+                        NullableValue::Value(value) => Some(value),
+                        NullableValue::Null | NullableValue::Invalid => None,
+                    };
+                    let end = match link.end {
+                        NullableValue::Value(value) => Some(value),
+                        NullableValue::Null | NullableValue::Invalid => None,
+                    };
+                    let digest = link.digest.as_ref().expect("validated digest");
+                    let cache_hit = cached_source.as_ref().is_some_and(|c| {
+                        c.scope == dep_scope
+                            && c.source_revision == *source_revision
+                            && (locator == "whole_body" || c.body.is_some())
+                    });
+                    if !cache_hit {
+                        let source_owner =
+                            load_artifact_owner(connection, &dep_scope, source_revision)?;
+                        let canonical_node =
+                            match source_owner.as_ref().map(|o| (o.class.as_deref(), o.cursor)) {
+                                Some((Some("node"), Some(cursor))) => {
+                                    load_canonical_node(connection, &dep_scope, cursor)?
                                 }
-                                _ => false,
+                                _ => None,
                             };
-                            let selected_digest =
-                                locator_valid.then_some(src.body_sha256.as_deref()).flatten();
-                            if src.source_id.as_deref() != Some(source_id)
-                                || selected_digest != Some(digest.as_str())
+                        let (src_id, body_opt, sha_opt) = match canonical_node {
+                            Some(node) => {
+                                let sha = node.body.as_ref().map(|body| {
+                                    Sha256::digest(body.as_bytes())
+                                        .iter()
+                                        .map(|byte| format!("{byte:02x}"))
+                                        .collect::<String>()
+                                });
+                                (node.source_id, node.body, sha)
+                            }
+                            None => (None, None, None),
+                        };
+                        let self_link =
+                            load_canonical_self_link(connection, &dep_scope, source_revision)?;
+                        cached_source = Some(CachedSourceCheck {
+                            scope: dep_scope.clone(),
+                            source_revision: source_revision.clone(),
+                            owner: source_owner,
+                            source_id: src_id,
+                            body: body_opt,
+                            body_sha256: sha_opt,
+                            self_link,
+                        });
+                    }
+                    let src = cached_source.as_ref().expect("populated source cache");
+                    if let Some(owner) = src.owner.as_ref() {
+                        let has_canonical_node = src.body.is_some()
+                            || src.source_id.is_some()
+                            || matches!((owner.class.as_deref(), owner.cursor), (Some("node"), Some(cursor)) if load_canonical_node(connection, &dep_scope, cursor)?.is_some());
+                        if has_canonical_node {
+                            if owner.schema != Some(1)
+                                || owner.role.as_deref() != Some("canonical_source")
+                                || owner.completeness.as_deref() != Some("complete")
                             {
                                 item = Some(finding(
+                                    DataPlaneIntegrityFindingCodeV1::DependencySourceRoleInvalid,
+                                    DataPlaneIntegritySeverityV1::Error,
+                                ));
+                            } else {
+                                let locator_valid = match (locator, start, end) {
+                                    ("whole_body", None, None) => src.body_sha256.is_some(),
+                                    ("utf8_bytes", Some(start), Some(end)) => {
+                                        src.body.as_deref().is_some_and(|body| {
+                                            usize::try_from(start)
+                                                .ok()
+                                                .zip(usize::try_from(end).ok())
+                                                .is_some_and(|(start, end)| {
+                                                    start <= end
+                                                        && end <= body.len()
+                                                        && body.is_char_boundary(start)
+                                                        && body.is_char_boundary(end)
+                                                })
+                                        })
+                                    }
+                                    _ => false,
+                                };
+                                let selected_digest =
+                                    locator_valid.then_some(src.body_sha256.as_deref()).flatten();
+                                if src.source_id.as_deref() != Some(source_id)
+                                    || selected_digest != Some(digest.as_str())
+                                {
+                                    item = Some(finding(
                                     DataPlaneIntegrityFindingCodeV1::DependencySourceLinkMismatch,
                                     DataPlaneIntegritySeverityV1::Critical,
                                 ));
-                            }
-                            let version_matches: bool = connection
+                                }
+                                let version_matches: bool = connection
                                 .prepare_cached(
                                     "SELECT EXISTS(SELECT 1 FROM _fathomdb_source_versions \
                                      WHERE scope=?1 AND source_revision_id=?2 AND source_id=?3 AND source_version_id=?4 \
@@ -1165,24 +1166,30 @@ fn dependency_findings_resumable(
                                     |row| row.get(0),
                                 )
                                 .map_err(|_| EngineError::Storage)?;
-                            if item.is_none() && !version_matches {
-                                item = Some(finding(
+                                if item.is_none() && !version_matches {
+                                    item = Some(finding(
                                     DataPlaneIntegrityFindingCodeV1::DependencySourceVersionMismatch,
                                     DataPlaneIntegritySeverityV1::Critical,
                                 ));
-                            } else if item.is_none()
-                                && !src.self_link.as_ref().is_some_and(|values| {
-                                    values[0].as_deref() == Some(source_id)
-                                        && values[1].as_deref() == Some(version_id)
-                                        && values[2].as_deref() == Some("sha256")
-                                        && values[3].as_ref() == src.body_sha256.as_ref()
-                                })
-                            {
-                                item = Some(finding(
+                                } else if item.is_none()
+                                    && !src.self_link.as_ref().is_some_and(|values| {
+                                        values[0].as_deref() == Some(source_id)
+                                            && values[1].as_deref() == Some(version_id)
+                                            && values[2].as_deref() == Some("sha256")
+                                            && values[3].as_ref() == src.body_sha256.as_ref()
+                                    })
+                                {
+                                    item = Some(finding(
                                     DataPlaneIntegrityFindingCodeV1::DependencySourceSelfLinkMismatch,
                                     DataPlaneIntegritySeverityV1::Critical,
                                 ));
+                                }
                             }
+                        } else {
+                            item = Some(finding(
+                                DataPlaneIntegrityFindingCodeV1::DependencySourceOwnerMissing,
+                                DataPlaneIntegritySeverityV1::Critical,
+                            ));
                         }
                     } else {
                         item = Some(finding(
@@ -1190,78 +1197,284 @@ fn dependency_findings_resumable(
                             DataPlaneIntegritySeverityV1::Critical,
                         ));
                     }
-                } else {
-                    item = Some(finding(
-                        DataPlaneIntegrityFindingCodeV1::DependencySourceOwnerMissing,
-                        DataPlaneIntegritySeverityV1::Critical,
-                    ));
-                }
-                // Keep RSS strictly O(1): never retain >512 KiB source bodies across iterations.
-                if let Some(c) = cached_source.as_mut() {
-                    if c.body.as_ref().is_some_and(|b| b.len() > MAX_CACHED_SOURCE_BODY_BYTES) {
-                        c.body = None;
+                    // Keep RSS strictly O(1): never retain >512 KiB source bodies across iterations.
+                    if let Some(c) = cached_source.as_mut() {
+                        if c.body.as_ref().is_some_and(|b| b.len() > MAX_CACHED_SOURCE_BODY_BYTES) {
+                            c.body = None;
+                        }
                     }
                 }
             }
-        }
-        if item.is_none()
-            && generation.is_some_and(|generation| {
-                u64::try_from(registered_generation)
-                    .ok()
-                    .is_none_or(|value| value == 0 || value > generation)
-            })
-        {
-            item = Some(finding(
-                DataPlaneIntegrityFindingCodeV1::DependencyGenerationMismatch,
-                DataPlaneIntegritySeverityV1::Critical,
-            ));
-        }
-        if let Some(mut item) = item {
-            if crate::valid_caller_identity(&dependency_id) {
-                item.dependency_id = Some(dependency_id);
+            if item.is_none()
+                && generation.is_some_and(|generation| {
+                    u64::try_from(registered_generation)
+                        .ok()
+                        .is_none_or(|value| value == 0 || value > generation)
+                })
+            {
+                item = Some(finding(
+                    DataPlaneIntegrityFindingCodeV1::DependencyGenerationMismatch,
+                    DataPlaneIntegritySeverityV1::Critical,
+                ));
             }
-            let source_revision = link.as_ref().and_then(|stored| stored.source_revision.as_ref());
-            match item.code {
-                DataPlaneIntegrityFindingCodeV1::DependencyDerivedOwnerMissing
-                | DataPlaneIntegrityFindingCodeV1::DependencyDerivedRoleInvalid
-                | DataPlaneIntegrityFindingCodeV1::DependencySourceLinkMissing => {
-                    item.artifact_revision_ids.push(derived_revision);
+            if let Some(mut item) = item {
+                if crate::valid_caller_identity(&dependency_id) {
+                    item.dependency_id = Some(dependency_id);
                 }
-                DataPlaneIntegrityFindingCodeV1::DependencySourceLinkMismatch => {
-                    item.artifact_revision_ids.push(derived_revision);
-                    item.artifact_revision_ids.extend(source_revision.cloned());
+                let source_revision =
+                    link.as_ref().and_then(|stored| stored.source_revision.as_ref());
+                match item.code {
+                    DataPlaneIntegrityFindingCodeV1::DependencyDerivedOwnerMissing
+                    | DataPlaneIntegrityFindingCodeV1::DependencyDerivedRoleInvalid
+                    | DataPlaneIntegrityFindingCodeV1::DependencySourceLinkMissing => {
+                        item.artifact_revision_ids.push(derived_revision);
+                    }
+                    DataPlaneIntegrityFindingCodeV1::DependencySourceLinkMismatch => {
+                        item.artifact_revision_ids.push(derived_revision);
+                        item.artifact_revision_ids.extend(source_revision.cloned());
+                    }
+                    DataPlaneIntegrityFindingCodeV1::DependencySourceOwnerMissing
+                    | DataPlaneIntegrityFindingCodeV1::DependencySourceRoleInvalid
+                    | DataPlaneIntegrityFindingCodeV1::DependencySourceVersionMismatch
+                    | DataPlaneIntegrityFindingCodeV1::DependencySourceSelfLinkMismatch => {
+                        item.artifact_revision_ids.extend(source_revision.cloned());
+                    }
+                    DataPlaneIntegrityFindingCodeV1::DependencyGenerationMismatch
+                    | DataPlaneIntegrityFindingCodeV1::DependencyRowInvalid
+                    | DataPlaneIntegrityFindingCodeV1::NodeBodyFtsMissing
+                    | DataPlaneIntegrityFindingCodeV1::NodeBodyFtsV2Missing
+                    | DataPlaneIntegrityFindingCodeV1::EdgeBodyFtsMissing
+                    | DataPlaneIntegrityFindingCodeV1::CanonicalAttributeMissing
+                    | DataPlaneIntegrityFindingCodeV1::PropertyFtsMissing
+                    | DataPlaneIntegrityFindingCodeV1::SearchProjectionOwnerMissing
+                    | DataPlaneIntegrityFindingCodeV1::SearchProjectionOutsideMembership
+                    | DataPlaneIntegrityFindingCodeV1::SearchProjectionIdentityMismatch
+                    | DataPlaneIntegrityFindingCodeV1::DenseProjectionOwnerMissing
+                    | DataPlaneIntegrityFindingCodeV1::DenseProjectionPartial
+                    | DataPlaneIntegrityFindingCodeV1::DenseProjectionIdentityMismatch
+                    | DataPlaneIntegrityFindingCodeV1::DenseProjectionOutsideMembership
+                    | DataPlaneIntegrityFindingCodeV1::ProjectionGenerationCorrupt
+                    | DataPlaneIntegrityFindingCodeV1::ProjectionMemberCorrupt
+                    | DataPlaneIntegrityFindingCodeV1::MutationReceiptCorrupt
+                    | DataPlaneIntegrityFindingCodeV1::MutationReadinessUnavailable
+                    | DataPlaneIntegrityFindingCodeV1::MutationReadinessCorrupt
+                    | DataPlaneIntegrityFindingCodeV1::DanglingEdgeEndpoint
+                    | DataPlaneIntegrityFindingCodeV1::CrossScopeEdgeEndpoint => {}
                 }
-                DataPlaneIntegrityFindingCodeV1::DependencySourceOwnerMissing
-                | DataPlaneIntegrityFindingCodeV1::DependencySourceRoleInvalid
-                | DataPlaneIntegrityFindingCodeV1::DependencySourceVersionMismatch
-                | DataPlaneIntegrityFindingCodeV1::DependencySourceSelfLinkMismatch => {
-                    item.artifact_revision_ids.extend(source_revision.cloned());
-                }
-                DataPlaneIntegrityFindingCodeV1::DependencyGenerationMismatch
-                | DataPlaneIntegrityFindingCodeV1::DependencyRowInvalid
-                | DataPlaneIntegrityFindingCodeV1::NodeBodyFtsMissing
-                | DataPlaneIntegrityFindingCodeV1::NodeBodyFtsV2Missing
-                | DataPlaneIntegrityFindingCodeV1::EdgeBodyFtsMissing
-                | DataPlaneIntegrityFindingCodeV1::CanonicalAttributeMissing
-                | DataPlaneIntegrityFindingCodeV1::PropertyFtsMissing
-                | DataPlaneIntegrityFindingCodeV1::SearchProjectionOwnerMissing
-                | DataPlaneIntegrityFindingCodeV1::SearchProjectionOutsideMembership
-                | DataPlaneIntegrityFindingCodeV1::SearchProjectionIdentityMismatch
-                | DataPlaneIntegrityFindingCodeV1::DenseProjectionOwnerMissing
-                | DataPlaneIntegrityFindingCodeV1::DenseProjectionPartial
-                | DataPlaneIntegrityFindingCodeV1::DenseProjectionIdentityMismatch
-                | DataPlaneIntegrityFindingCodeV1::DenseProjectionOutsideMembership
-                | DataPlaneIntegrityFindingCodeV1::ProjectionGenerationCorrupt
-                | DataPlaneIntegrityFindingCodeV1::ProjectionMemberCorrupt
-                | DataPlaneIntegrityFindingCodeV1::MutationReceiptCorrupt
-                | DataPlaneIntegrityFindingCodeV1::MutationReadinessUnavailable
-                | DataPlaneIntegrityFindingCodeV1::MutationReadinessCorrupt
-                | DataPlaneIntegrityFindingCodeV1::DanglingEdgeEndpoint
-                | DataPlaneIntegrityFindingCodeV1::CrossScopeEdgeEndpoint => {}
+                push_finding(findings, item, max_findings).map_err(StepAbort::Error)?;
             }
-            push_finding(findings, item, max_findings).map_err(StepAbort::Error)?;
         }
     }
+
+    // Sub-pass 2 (ADR #117 / Gate 1 Ruling #4): stream `_fathomdb_source_links` verifying
+    // both `(scope, artifact_revision_id)` and `(scope, source_revision_id)` exist in
+    // `_fathomdb_artifact_revisions`, deduplicating revisions already diagnosed in `sp = 1`.
+    if start_sp <= 2 {
+        let mut link_last_rowid = if start_sp == 2 {
+            resume_pos.map_or(FIRST_SQLITE_ROWID, |p| p.li)
+        } else {
+            FIRST_SQLITE_ROWID
+        };
+        let mut link_has_cursor = start_sp == 2 && resume_pos.is_some_and(|p| p.si > 0);
+        let already_covered_by_sp1 = |scope: &str, missing_rev: &str| -> Result<bool, StepAbort> {
+            connection
+                .prepare_cached(
+                    "SELECT EXISTS(\
+                       SELECT 1 FROM _fathomdb_source_dependencies d \
+                       WHERE d.scope = ?1 AND d.derived_revision_id = ?2\
+                     ) OR EXISTS(\
+                       SELECT 1 FROM _fathomdb_source_dependencies d \
+                       JOIN _fathomdb_artifact_revisions ar \
+                         ON ar.scope = d.scope AND ar.revision_id = d.derived_revision_id \
+                       JOIN _fathomdb_source_links dl \
+                         ON dl.scope = d.scope AND dl.artifact_revision_id = d.derived_revision_id \
+                       WHERE d.scope = ?1 AND dl.source_revision_id = ?2\
+                     )",
+                )
+                .map_err(|_| EngineError::Storage)?
+                .query_row(rusqlite::params![scope, missing_rev], |row| row.get(0))
+                .map_err(|_| StepAbort::Error(EngineError::Storage))
+        };
+        loop {
+            let sql = if link_has_cursor {
+                "SELECT rowid, scope, artifact_revision_id, source_revision_id \
+                 FROM _fathomdb_source_links WHERE rowid > ?1 ORDER BY rowid LIMIT 1"
+            } else {
+                "SELECT rowid, scope, artifact_revision_id, source_revision_id \
+                 FROM _fathomdb_source_links WHERE rowid >= ?1 ORDER BY rowid LIMIT 1"
+            };
+            let next_link: Option<(i64, Option<String>, Option<String>, Option<String>)> =
+                connection
+                    .prepare_cached(sql)
+                    .map_err(|_| EngineError::Storage)?
+                    .query_row([link_last_rowid], |row| {
+                        Ok((
+                            row.get::<_, i64>(0)?,
+                            text_value(row, 1),
+                            text_value(row, 2),
+                            text_value(row, 3),
+                        ))
+                    })
+                    .optional()
+                    .map_err(|_| EngineError::Storage)?;
+            let Some((rowid, link_scope, art_rev_raw, src_rev_raw)) = next_link else {
+                break;
+            };
+            budget.take(CursorPosition {
+                ci,
+                sp: 2,
+                li: link_last_rowid,
+                si: u32::from(link_has_cursor),
+                ..CursorPosition::default()
+            })?;
+            link_last_rowid = rowid;
+            link_has_cursor = true;
+
+            let art_rev_opt = art_rev_raw.filter(|v| crate::valid_caller_identity(v));
+            let src_rev_opt = src_rev_raw.filter(|v| crate::valid_caller_identity(v));
+            let (Some(scope), Some(art_rev), Some(src_rev)) =
+                (link_scope.as_ref(), art_rev_opt.as_ref(), src_rev_opt.as_ref())
+            else {
+                if let (Some(sc), Some(ar)) = (link_scope.as_deref(), art_rev_opt.as_deref()) {
+                    if already_covered_by_sp1(sc, ar)? {
+                        continue;
+                    }
+                }
+                let mut item = finding(
+                    DataPlaneIntegrityFindingCodeV1::DependencySourceLinkMismatch,
+                    DataPlaneIntegritySeverityV1::Critical,
+                );
+                if let Some(a) = art_rev_opt {
+                    item.artifact_revision_ids.push(a);
+                }
+                if let Some(s) = src_rev_opt {
+                    if !item.artifact_revision_ids.contains(&s) {
+                        item.artifact_revision_ids.push(s);
+                    }
+                }
+                push_finding(findings, item, max_findings).map_err(StepAbort::Error)?;
+                continue;
+            };
+            let art_exists: bool = connection
+                .prepare_cached(
+                    "SELECT EXISTS(SELECT 1 FROM _fathomdb_artifact_revisions WHERE scope=?1 AND revision_id=?2)",
+                )
+                .map_err(|_| EngineError::Storage)?
+                .query_row(rusqlite::params![&scope, art_rev], |r| r.get(0))
+                .map_err(|_| EngineError::Storage)?;
+            let src_exists: bool = if src_rev == art_rev {
+                art_exists
+            } else {
+                connection
+                    .prepare_cached(
+                        "SELECT EXISTS(SELECT 1 FROM _fathomdb_artifact_revisions WHERE scope=?1 AND revision_id=?2)",
+                    )
+                    .map_err(|_| EngineError::Storage)?
+                    .query_row(rusqlite::params![&scope, src_rev], |r| r.get(0))
+                    .map_err(|_| EngineError::Storage)?
+            };
+            let missing_art_uncovered = !art_exists && !already_covered_by_sp1(&scope, art_rev)?;
+            let missing_src_uncovered = !src_exists && !already_covered_by_sp1(&scope, src_rev)?;
+            if missing_art_uncovered || missing_src_uncovered {
+                let mut item = finding(
+                    DataPlaneIntegrityFindingCodeV1::DependencySourceLinkMismatch,
+                    DataPlaneIntegritySeverityV1::Critical,
+                );
+                item.artifact_revision_ids.push(art_rev.clone());
+                if src_rev != art_rev {
+                    item.artifact_revision_ids.push(src_rev.clone());
+                }
+                push_finding(findings, item, max_findings).map_err(StepAbort::Error)?;
+            }
+        }
+    }
+
+    // Sub-pass 3 (ADR #117 / Gate 1 Ruling #4): stream `_fathomdb_artifact_revisions`
+    // verifying every registered artifact's owning `canonical_nodes` / `canonical_edges` row exists.
+    if start_sp <= 3 {
+        let mut art_last_rowid = if start_sp == 3 {
+            resume_pos.map_or(FIRST_SQLITE_ROWID, |p| p.li)
+        } else {
+            FIRST_SQLITE_ROWID
+        };
+        let mut art_has_cursor = start_sp == 3 && resume_pos.is_some_and(|p| p.si > 0);
+        loop {
+            let sql = if art_has_cursor {
+                "SELECT rowid, scope, revision_id, artifact_class, write_cursor, artifact_role \
+                 FROM _fathomdb_artifact_revisions WHERE rowid > ?1 ORDER BY rowid LIMIT 1"
+            } else {
+                "SELECT rowid, scope, revision_id, artifact_class, write_cursor, artifact_role \
+                 FROM _fathomdb_artifact_revisions WHERE rowid >= ?1 ORDER BY rowid LIMIT 1"
+            };
+            let next_art: Option<(
+                i64,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+                Option<i64>,
+                Option<String>,
+            )> = connection
+                .prepare_cached(sql)
+                .map_err(|_| EngineError::Storage)?
+                .query_row([art_last_rowid], |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        text_value(row, 1),
+                        text_value(row, 2),
+                        text_value(row, 3),
+                        integer_value(row, 4),
+                        text_value(row, 5),
+                    ))
+                })
+                .optional()
+                .map_err(|_| EngineError::Storage)?;
+            let Some((rowid, art_scope, rev_id_raw, art_class, write_cursor, art_role)) = next_art
+            else {
+                break;
+            };
+            budget.take(CursorPosition {
+                ci,
+                sp: 3,
+                li: art_last_rowid,
+                si: u32::from(art_has_cursor),
+                ..CursorPosition::default()
+            })?;
+            art_last_rowid = rowid;
+            art_has_cursor = true;
+
+            let owner_exists = match (art_scope.as_deref(), art_class.as_deref(), write_cursor) {
+                (Some(sc), Some("node"), Some(c)) if c >= 0 => connection
+                    .prepare_cached(
+                        "SELECT EXISTS(SELECT 1 FROM canonical_nodes WHERE write_cursor=?1 AND scope=?2)",
+                    )
+                    .map_err(|_| EngineError::Storage)?
+                    .query_row(rusqlite::params![c, sc], |r| r.get(0))
+                    .map_err(|_| EngineError::Storage)?,
+                (Some(sc), Some("edge"), Some(c)) if c >= 0 => connection
+                    .prepare_cached(
+                        "SELECT EXISTS(SELECT 1 FROM canonical_edges WHERE write_cursor=?1 AND scope=?2)",
+                    )
+                    .map_err(|_| EngineError::Storage)?
+                    .query_row(rusqlite::params![c, sc], |r| r.get(0))
+                    .map_err(|_| EngineError::Storage)?,
+                _ => false,
+            };
+            if !owner_exists {
+                let code = if art_role.as_deref() == Some("derived_semantic") {
+                    DataPlaneIntegrityFindingCodeV1::DependencyDerivedOwnerMissing
+                } else {
+                    DataPlaneIntegrityFindingCodeV1::DependencySourceOwnerMissing
+                };
+                let mut item = finding(code, DataPlaneIntegritySeverityV1::Critical);
+                item.write_cursor = write_cursor.and_then(|c| u64::try_from(c).ok());
+                if let Some(rev) = rev_id_raw.filter(|v| crate::valid_caller_identity(v)) {
+                    item.artifact_revision_ids.push(rev);
+                }
+                push_finding(findings, item, max_findings).map_err(StepAbort::Error)?;
+            }
+        }
+    }
+
     Ok(budget.checked.saturating_sub(start))
 }
 
@@ -1930,6 +2143,227 @@ pub(crate) fn collect_operator_edge_endpoint_findings(
             }
         }
     }
+    Ok(findings)
+}
+
+/// Streaming `4,096`-row keyset provenance-integrity verification for `Engine::check_integrity(full = true)`
+/// (`ADR #117` §3.1, Gate 1 Ruling #4). Covers all 3 provenance arms (`_fathomdb_source_dependencies`,
+/// `_fathomdb_source_links`, and `_fathomdb_artifact_revisions`) across the full signed SQLite
+/// `rowid` domain (`Option<i64>` cursor, including `i64::MIN`) in strictly `O(batch)` RAM.
+#[cfg(feature = "operator")]
+pub(crate) fn collect_operator_provenance_integrity_findings(
+    connection: &Connection,
+) -> rusqlite::Result<Vec<crate::operator::Finding>> {
+    const BATCH_SIZE: usize = 4_096;
+    let mut findings = Vec::new();
+
+    // Arm 1: `_fathomdb_source_dependencies` (exact 6-predicate parity with `registered_provenance_integrity_sql`).
+    {
+        const SQL_FIRST: &str = "SELECT d.rowid,
+                (derived.revision_id IS NULL
+                 OR derived.artifact_role!='derived_semantic'
+                 OR link.artifact_revision_id IS NULL
+                 OR source.revision_id IS NULL
+                 OR source.artifact_role!='canonical_source'
+                 OR version.source_revision_id IS NULL) AS is_corrupt
+             FROM _fathomdb_source_dependencies d
+             LEFT JOIN _fathomdb_artifact_revisions derived
+               ON derived.scope=d.scope AND derived.revision_id=d.derived_revision_id
+             LEFT JOIN _fathomdb_source_links link
+               ON link.scope=d.scope AND link.artifact_revision_id=d.derived_revision_id
+             LEFT JOIN _fathomdb_artifact_revisions source
+               ON source.scope=d.scope AND source.revision_id=link.source_revision_id
+             LEFT JOIN _fathomdb_source_versions version
+               ON version.scope=d.scope
+              AND version.source_id=link.source_id
+              AND version.source_version_id=link.source_version_id
+              AND version.source_revision_id=link.source_revision_id
+             ORDER BY d.rowid LIMIT 4096";
+        const SQL_NEXT: &str = "SELECT d.rowid,
+                (derived.revision_id IS NULL
+                 OR derived.artifact_role!='derived_semantic'
+                 OR link.artifact_revision_id IS NULL
+                 OR source.revision_id IS NULL
+                 OR source.artifact_role!='canonical_source'
+                 OR version.source_revision_id IS NULL) AS is_corrupt
+             FROM _fathomdb_source_dependencies d
+             LEFT JOIN _fathomdb_artifact_revisions derived
+               ON derived.scope=d.scope AND derived.revision_id=d.derived_revision_id
+             LEFT JOIN _fathomdb_source_links link
+               ON link.scope=d.scope AND link.artifact_revision_id=d.derived_revision_id
+             LEFT JOIN _fathomdb_artifact_revisions source
+               ON source.scope=d.scope AND source.revision_id=link.source_revision_id
+             LEFT JOIN _fathomdb_source_versions version
+               ON version.scope=d.scope
+              AND version.source_id=link.source_id
+              AND version.source_version_id=link.source_version_id
+              AND version.source_revision_id=link.source_revision_id
+             WHERE d.rowid > ?1
+             ORDER BY d.rowid LIMIT 4096";
+        let mut last_rowid: Option<i64> = None;
+        loop {
+            let batch: Vec<(i64, bool)> = if let Some(after) = last_rowid {
+                let mut stmt = connection.prepare_cached(SQL_NEXT)?;
+                let rows = stmt.query_map([after], |row| {
+                    Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)? != 0))
+                })?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()?
+            } else {
+                let mut stmt = connection.prepare_cached(SQL_FIRST)?;
+                let rows = stmt
+                    .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)? != 0)))?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()?
+            };
+            let count = batch.len();
+            for (rowid, is_corrupt) in batch {
+                last_rowid = Some(rowid);
+                if is_corrupt {
+                    findings.push(crate::operator::Finding {
+                        code: "E_CORRUPT_PROVENANCE_INTEGRITY",
+                        stage: "ProvenanceIntegrity",
+                        locator: crate::CorruptionLocator::TableRow {
+                            table: "_fathomdb_source_dependencies",
+                            rowid,
+                        },
+                        doc_anchor: "design/recovery.md#e-corrupt-provenance-integrity",
+                        detail: format!(
+                            "source dependency rowid={rowid} has missing or role-mismatched provenance join targets"
+                        ),
+                    });
+                }
+            }
+            if count < BATCH_SIZE {
+                break;
+            }
+        }
+    }
+
+    // Arm 2: `_fathomdb_source_links`
+    {
+        const SQL_FIRST: &str = "SELECT link.rowid,
+                (artifact.revision_id IS NULL OR source.revision_id IS NULL) AS is_corrupt
+             FROM _fathomdb_source_links link
+             LEFT JOIN _fathomdb_artifact_revisions artifact
+               ON artifact.scope=link.scope AND artifact.revision_id=link.artifact_revision_id
+             LEFT JOIN _fathomdb_artifact_revisions source
+               ON source.scope=link.scope AND source.revision_id=link.source_revision_id
+             ORDER BY link.rowid LIMIT 4096";
+        const SQL_NEXT: &str = "SELECT link.rowid,
+                (artifact.revision_id IS NULL OR source.revision_id IS NULL) AS is_corrupt
+             FROM _fathomdb_source_links link
+             LEFT JOIN _fathomdb_artifact_revisions artifact
+               ON artifact.scope=link.scope AND artifact.revision_id=link.artifact_revision_id
+             LEFT JOIN _fathomdb_artifact_revisions source
+               ON source.scope=link.scope AND source.revision_id=link.source_revision_id
+             WHERE link.rowid > ?1
+             ORDER BY link.rowid LIMIT 4096";
+        let mut last_rowid: Option<i64> = None;
+        loop {
+            let batch: Vec<(i64, bool)> = if let Some(after) = last_rowid {
+                let mut stmt = connection.prepare_cached(SQL_NEXT)?;
+                let rows = stmt.query_map([after], |row| {
+                    Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)? != 0))
+                })?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()?
+            } else {
+                let mut stmt = connection.prepare_cached(SQL_FIRST)?;
+                let rows = stmt
+                    .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)? != 0)))?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()?
+            };
+            let count = batch.len();
+            for (rowid, is_corrupt) in batch {
+                last_rowid = Some(rowid);
+                if is_corrupt {
+                    findings.push(crate::operator::Finding {
+                        code: "E_CORRUPT_PROVENANCE_INTEGRITY",
+                        stage: "ProvenanceIntegrity",
+                        locator: crate::CorruptionLocator::TableRow {
+                            table: "_fathomdb_source_links",
+                            rowid,
+                        },
+                        doc_anchor: "design/recovery.md#e-corrupt-provenance-integrity",
+                        detail: format!(
+                            "source link rowid={rowid} references a missing artifact or source revision"
+                        ),
+                    });
+                }
+            }
+            if count < BATCH_SIZE {
+                break;
+            }
+        }
+    }
+
+    // Arm 3: `_fathomdb_artifact_revisions`
+    {
+        const SQL_FIRST: &str = "SELECT artifact.rowid,
+                ((artifact.artifact_class='node' AND node.write_cursor IS NULL)
+                 OR (artifact.artifact_class='edge' AND edge.write_cursor IS NULL)
+                 OR (artifact.artifact_class NOT IN ('node', 'edge') OR artifact.artifact_class IS NULL)) AS is_corrupt
+             FROM _fathomdb_artifact_revisions artifact
+             LEFT JOIN canonical_nodes node
+               ON artifact.artifact_class='node'
+              AND node.scope=artifact.scope
+              AND node.write_cursor=artifact.write_cursor
+             LEFT JOIN canonical_edges edge
+               ON artifact.artifact_class='edge'
+              AND edge.scope=artifact.scope
+              AND edge.write_cursor=artifact.write_cursor
+             ORDER BY artifact.rowid LIMIT 4096";
+        const SQL_NEXT: &str = "SELECT artifact.rowid,
+                ((artifact.artifact_class='node' AND node.write_cursor IS NULL)
+                 OR (artifact.artifact_class='edge' AND edge.write_cursor IS NULL)
+                 OR (artifact.artifact_class NOT IN ('node', 'edge') OR artifact.artifact_class IS NULL)) AS is_corrupt
+             FROM _fathomdb_artifact_revisions artifact
+             LEFT JOIN canonical_nodes node
+               ON artifact.artifact_class='node'
+              AND node.scope=artifact.scope
+              AND node.write_cursor=artifact.write_cursor
+             LEFT JOIN canonical_edges edge
+               ON artifact.artifact_class='edge'
+              AND edge.scope=artifact.scope
+              AND edge.write_cursor=artifact.write_cursor
+             WHERE artifact.rowid > ?1
+             ORDER BY artifact.rowid LIMIT 4096";
+        let mut last_rowid: Option<i64> = None;
+        loop {
+            let batch: Vec<(i64, bool)> = if let Some(after) = last_rowid {
+                let mut stmt = connection.prepare_cached(SQL_NEXT)?;
+                let rows = stmt.query_map([after], |row| {
+                    Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)? != 0))
+                })?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()?
+            } else {
+                let mut stmt = connection.prepare_cached(SQL_FIRST)?;
+                let rows = stmt
+                    .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)? != 0)))?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()?
+            };
+            let count = batch.len();
+            for (rowid, is_corrupt) in batch {
+                last_rowid = Some(rowid);
+                if is_corrupt {
+                    findings.push(crate::operator::Finding {
+                        code: "E_CORRUPT_PROVENANCE_INTEGRITY",
+                        stage: "ProvenanceIntegrity",
+                        locator: crate::CorruptionLocator::TableRow {
+                            table: "_fathomdb_artifact_revisions",
+                            rowid,
+                        },
+                        doc_anchor: "design/recovery.md#e-corrupt-provenance-integrity",
+                        detail: format!(
+                            "artifact revision rowid={rowid} references a missing canonical owner or invalid artifact_class"
+                        ),
+                    });
+                }
+            }
+            if count < BATCH_SIZE {
+                break;
+            }
+        }
+    }
+
     Ok(findings)
 }
 

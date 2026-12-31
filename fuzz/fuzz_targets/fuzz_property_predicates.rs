@@ -1,24 +1,146 @@
 #![no_main]
 
 use std::collections::BTreeSet;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use arbitrary::Unstructured;
+use fathomdb_embedder_api::{Embedder, EmbedderError, EmbedderIdentity, Vector};
 use fathomdb_engine::{
-    encode_resolved_graph_evidence_v1, ArtifactRevisionId, CanonicalHash, DenseReadiness,
-    EmbedderChoice, Engine, EvidenceArtifactLifecycleV1, Filter, FilterTerm,
-    GraphEvidenceArtifactV1, InitialState, LifecycleState, PreparedWrite, ProjectionFts,
-    ProjectionRole, ProjectionSpec, ProjectionTarget, ProjectionVector, PropertyComparisonOp,
-    PropertyEntityClass, PropertyMap, PropertyPredicate, PropertyValue, ReadContextV1, ReadView,
+    encode_resolved_graph_evidence_v1, ActivateStagedSourceV1, ActuationBatchV1,
+    ActuationOperationV1, ArtifactRevisionId, CanonicalHash, DenseReadiness, EmbedderChoice,
+    Engine, EngineConfig, EvidenceArtifactLifecycleV1, Filter, FilterTerm, GraphEvidenceArtifactV1,
+    InitialState, LifecycleState, PreparedWrite, ProjectionFts, ProjectionRole, ProjectionSpec,
+    ProjectionTarget, ProjectionVector, PropertyComparisonOp, PropertyEntityClass, PropertyMap,
+    PropertyPredicate, PropertyValue, ProvenancedNodeV1, ReadContextV1, ReadView,
     ResolvedGraphEvidenceV1, SearchFilter, SourceId, SourceLocator, SourceRevisionId,
+    SourceVersionId, TestEmbedderChoice, VectorRetentionMode, WriteProvenanceV1,
 };
 use libfuzzer_sys::fuzz_target;
 use tempfile::TempDir;
+
+struct FuzzMockEmbedder;
+
+impl Embedder for FuzzMockEmbedder {
+    fn identity(&self) -> EmbedderIdentity {
+        EmbedderIdentity::new("fuzz-prop-emb", "v1", 4)
+    }
+
+    fn embed(&self, text: &str) -> Result<Vector, EmbedderError> {
+        let mut h = 0x811c_9dc5_u32;
+        for b in text.as_bytes() {
+            h ^= u32::from(*b);
+            h = h.wrapping_mul(0x0100_0193);
+        }
+        let mut v = [
+            ((h & 0xff) as f32) + 1.0,
+            (((h >> 8) & 0xff) as f32) + 1.0,
+            (((h >> 16) & 0xff) as f32) + 1.0,
+            (((h >> 24) & 0xff) as f32) + 1.0,
+        ];
+        let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+        for x in &mut v {
+            *x /= norm;
+        }
+        Ok(v.to_vec())
+    }
+}
 
 struct PropertyFixture {
     _dir: TempDir,
     engine: Engine,
     writes: u64,
+}
+
+struct ActiveOnlyPropertyFixture {
+    _dir: TempDir,
+    engine: Engine,
+    writes: u64,
+    seq: u64,
+    active_parent: Option<(String, String)>,
+}
+
+fn active_only_fixture() -> &'static Mutex<ActiveOnlyPropertyFixture> {
+    static FIXTURE: OnceLock<Mutex<ActiveOnlyPropertyFixture>> = OnceLock::new();
+    FIXTURE.get_or_init(|| {
+        let dir = TempDir::new().expect("tempdir for fuzz_property_predicates active_only");
+        let path = dir.path().join("props_active_only_fuzz.sqlite");
+        let cfg = EngineConfig::default().with_vector_retention(VectorRetentionMode::ActiveOnly);
+        let engine = Engine::open_with_test_choice_and_config_for_test(
+            &path,
+            TestEmbedderChoice::Caller(Arc::new(FuzzMockEmbedder)),
+            cfg,
+        )
+        .expect("open active_only property fixture engine")
+        .engine;
+        let _ = engine.configure_projections(
+            &[
+                ProjectionSpec {
+                    name: "p_int".to_string(),
+                    roles: BTreeSet::from([ProjectionRole::Filterable]),
+                    fts: None,
+                    vector: None,
+                    source: None,
+                    entity_class: PropertyEntityClass::Node,
+                },
+                ProjectionSpec {
+                    name: "p_flt".to_string(),
+                    roles: BTreeSet::from([ProjectionRole::Filterable]),
+                    fts: None,
+                    vector: None,
+                    source: None,
+                    entity_class: PropertyEntityClass::Node,
+                },
+                ProjectionSpec {
+                    name: "p_str".to_string(),
+                    roles: BTreeSet::from([ProjectionRole::Filterable]),
+                    fts: None,
+                    vector: None,
+                    source: None,
+                    entity_class: PropertyEntityClass::Node,
+                },
+                ProjectionSpec {
+                    name: "p_bool".to_string(),
+                    roles: BTreeSet::from([ProjectionRole::Filterable]),
+                    fts: None,
+                    vector: None,
+                    source: None,
+                    entity_class: PropertyEntityClass::Node,
+                },
+                ProjectionSpec {
+                    name: "parent_id".to_string(),
+                    roles: BTreeSet::from([ProjectionRole::Filterable]),
+                    fts: None,
+                    vector: None,
+                    source: None,
+                    entity_class: PropertyEntityClass::Node,
+                },
+                ProjectionSpec {
+                    name: "memory".to_string(),
+                    roles: BTreeSet::from([ProjectionRole::Searchable]),
+                    fts: Some(ProjectionFts { tokenizer: None }),
+                    vector: Some(ProjectionVector {
+                        embedder: None,
+                        dense_readiness: None,
+                        kinds: Some(vec![
+                            "note".to_string(),
+                            "parent_doc".to_string(),
+                            "chunk".to_string(),
+                        ]),
+                    }),
+                    source: None,
+                    entity_class: PropertyEntityClass::Node,
+                },
+            ],
+            &[],
+        );
+        Mutex::new(ActiveOnlyPropertyFixture {
+            _dir: dir,
+            engine,
+            writes: 0,
+            seq: 0,
+            active_parent: None,
+        })
+    })
 }
 
 fn fixture() -> &'static Mutex<PropertyFixture> {
@@ -265,128 +387,295 @@ fuzz_target!(|data: &[u8]| {
         let _ = encode_resolved_graph_evidence_v1(&resolved);
     }
 
-    // 4. Exercise live Engine property writes, filter lowering, and ProjectionSpec validation.
-    let mode = u.int_in_range(0..=2).unwrap_or(0);
-    let mut guard = fixture().lock().unwrap_or_else(|p| p.into_inner());
-    match mode {
-        0 => {
-            // Bounded superseding write on logical_id "fuzz-prop" to keep table tiny.
-            if guard.writes < 256 {
-                if let Ok(src) = SourceId::new("fuzz-prop-src") {
-                    let write = PreparedWrite::Node {
-                        kind: "note".to_string(),
-                        body: r#"{"p_int":1,"p_str":"ok"}"#.to_string(),
-                        source_id: src,
-                        logical_id: Some(format!("prop-{}", guard.writes % 8)),
-                        state: InitialState::Active,
-                        reason: None,
-                        valid_from: None,
-                        valid_until: None,
-                        properties: Some(props),
-                    };
-                    if guard.engine.write(&[write]).is_ok() {
-                        guard.writes += 1;
+    // 4. Exercise live Engine property writes, filter lowering, ProjectionSpec validation,
+    //    ActiveOnly + P3 unchanged-body vector reuse, and ActivateStagedSource property cutover.
+    let mode = u.int_in_range(0..=4).unwrap_or(0);
+    if mode <= 2 {
+        let mut guard = fixture().lock().unwrap_or_else(|p| p.into_inner());
+        match mode {
+            0 => {
+                // Bounded superseding write on logical_id "fuzz-prop" to keep table tiny.
+                if guard.writes < 256 {
+                    if let Ok(src) = SourceId::new("fuzz-prop-src") {
+                        let write = PreparedWrite::Node {
+                            kind: "note".to_string(),
+                            body: r#"{"p_int":1,"p_str":"ok"}"#.to_string(),
+                            source_id: src,
+                            logical_id: Some(format!("prop-{}", guard.writes % 8)),
+                            state: InitialState::Active,
+                            reason: None,
+                            valid_from: None,
+                            valid_until: None,
+                            properties: Some(props),
+                        };
+                        if guard.engine.write(&[write]).is_ok() {
+                            guard.writes += 1;
+                        }
+                    }
+                }
+                let filter =
+                    Filter { terms: preds.into_iter().map(FilterTerm::Property).collect() };
+                let _ = guard.engine.read_list_filter("note", &filter, 16, &ReadView::default());
+            }
+            1 => {
+                let search_res = guard.engine.search_filtered("ok", Some(sf.clone()));
+                let text_res = guard.engine.search_text_only_filtered(
+                    "ok",
+                    Some(sf.clone()),
+                    &ReadView::default(),
+                    50,
+                );
+                if let (Ok(h), Ok(t)) = (search_res, text_res) {
+                    let h_ids: BTreeSet<_> =
+                        h.results.iter().map(|r| r.id.value.as_str()).collect();
+                    let t_ids: BTreeSet<_> =
+                        t.results.iter().map(|r| r.id.value.as_str()).collect();
+                    assert_eq!(
+                        h_ids, t_ids,
+                        "hybrid and text-only search must agree on F3 predicates"
+                    );
+                }
+                if let Ok(ctx) = ReadContextV1::new(ReadView::default(), sf) {
+                    if let Ok(frozen) = guard.engine.freeze_read_context(&ctx) {
+                        assert!(frozen.token.len() <= 1024);
+                        let _ = guard.engine.read_canonical_page(
+                            "note",
+                            &frozen,
+                            &fathomdb_engine::PageRequestV1 {
+                                schema_version: 1,
+                                limit: 16,
+                                cursor: None,
+                            },
+                        );
                     }
                 }
             }
-            let filter = Filter { terms: preds.into_iter().map(FilterTerm::Property).collect() };
-            let _ = guard.engine.read_list_filter("note", &filter, 16, &ReadView::default());
-        }
-        1 => {
-            let search_res = guard.engine.search_filtered("ok", Some(sf.clone()));
-            let text_res = guard.engine.search_text_only_filtered(
-                "ok",
-                Some(sf.clone()),
-                &ReadView::default(),
-                50,
-            );
-            if let (Ok(h), Ok(t)) = (search_res, text_res) {
-                let h_ids: BTreeSet<_> = h.results.iter().map(|r| r.id.value.as_str()).collect();
-                let t_ids: BTreeSet<_> = t.results.iter().map(|r| r.id.value.as_str()).collect();
-                assert_eq!(h_ids, t_ids, "hybrid and text-only search must agree on F3 predicates");
-            }
-            if let Ok(ctx) = ReadContextV1::new(ReadView::default(), sf) {
-                if let Ok(frozen) = guard.engine.freeze_read_context(&ctx) {
-                    assert!(frozen.token.len() <= 1024);
-                    let _ = guard.engine.read_canonical_page(
-                        "note",
-                        &frozen,
-                        &fathomdb_engine::PageRequestV1 {
-                            schema_version: 1,
-                            limit: 16,
-                            cursor: None,
+            _ => {
+                // Fuzz ProjectionSpec validation (invalid combinations must fail closed).
+                let mut roles = BTreeSet::new();
+                if u.arbitrary().unwrap_or(false) {
+                    roles.insert(ProjectionRole::Filterable);
+                }
+                if u.arbitrary().unwrap_or(false) {
+                    roles.insert(ProjectionRole::Rankable);
+                }
+                if u.arbitrary().unwrap_or(false) {
+                    roles.insert(ProjectionRole::Searchable);
+                }
+                let fts = if u.arbitrary().unwrap_or(false) {
+                    Some(ProjectionFts {
+                        tokenizer: if u.arbitrary().unwrap_or(false) {
+                            Some(arb_str(&mut u, 32))
+                        } else {
+                            None
                         },
-                    );
+                    })
+                } else {
+                    None
+                };
+                let vector = if u.arbitrary().unwrap_or(false) {
+                    Some(ProjectionVector {
+                        embedder: if u.arbitrary().unwrap_or(false) {
+                            Some(arb_str(&mut u, 32))
+                        } else {
+                            None
+                        },
+                        dense_readiness: None,
+                        kinds: if u.arbitrary().unwrap_or(false) {
+                            Some(vec![arb_str(&mut u, 24)])
+                        } else {
+                            None
+                        },
+                    })
+                } else {
+                    None
+                };
+                let source = if u.arbitrary().unwrap_or(false) {
+                    let segs = u.int_in_range(0..=4).unwrap_or(0);
+                    Some((0..segs).map(|_| arb_str(&mut u, 24)).collect())
+                } else {
+                    None
+                };
+                let entity_class = if u.arbitrary().unwrap_or(true) {
+                    PropertyEntityClass::Node
+                } else {
+                    PropertyEntityClass::Edge
+                };
+                let spec = ProjectionSpec {
+                    name: arb_str(&mut u, 40),
+                    roles,
+                    fts,
+                    vector,
+                    source,
+                    entity_class,
+                };
+                // Always also pass a drop list targeting a nonexistent/fuzzed target to test validation.
+                let drop_target = ProjectionTarget::new(arb_str(&mut u, 24), entity_class);
+                // Keep our seeded baseline specs intact by rejecting specs that would modify them unless invalid.
+                if !matches!(spec.name.as_str(), "p_int" | "p_flt" | "p_str" | "p_bool")
+                    && !matches!(drop_target.name.as_str(), "p_int" | "p_flt" | "p_str" | "p_bool")
+                {
+                    let _ = guard.engine.configure_projections(&[spec], &[drop_target]);
                 }
             }
         }
-        _ => {
-            // Fuzz ProjectionSpec validation (invalid combinations must fail closed).
-            let mut roles = BTreeSet::new();
-            if u.arbitrary().unwrap_or(false) {
-                roles.insert(ProjectionRole::Filterable);
-            }
-            if u.arbitrary().unwrap_or(false) {
-                roles.insert(ProjectionRole::Rankable);
-            }
-            if u.arbitrary().unwrap_or(false) {
-                roles.insert(ProjectionRole::Searchable);
-            }
-            let fts = if u.arbitrary().unwrap_or(false) {
-                Some(ProjectionFts {
-                    tokenizer: if u.arbitrary().unwrap_or(false) {
-                        Some(arb_str(&mut u, 32))
-                    } else {
-                        None
-                    },
-                })
-            } else {
-                None
-            };
-            let vector = if u.arbitrary().unwrap_or(false) {
-                Some(ProjectionVector {
-                    embedder: if u.arbitrary().unwrap_or(false) {
-                        Some(arb_str(&mut u, 32))
-                    } else {
-                        None
-                    },
-                    dense_readiness: None,
-                    kinds: if u.arbitrary().unwrap_or(false) {
-                        Some(vec![arb_str(&mut u, 24)])
-                    } else {
-                        None
-                    },
-                })
-            } else {
-                None
-            };
-            let source = if u.arbitrary().unwrap_or(false) {
-                let segs = u.int_in_range(0..=4).unwrap_or(0);
-                Some((0..segs).map(|_| arb_str(&mut u, 24)).collect())
-            } else {
-                None
-            };
-            let entity_class = if u.arbitrary().unwrap_or(true) {
-                PropertyEntityClass::Node
-            } else {
-                PropertyEntityClass::Edge
-            };
-            let spec = ProjectionSpec {
-                name: arb_str(&mut u, 40),
-                roles,
-                fts,
-                vector,
-                source,
-                entity_class,
-            };
-            // Always also pass a drop list targeting a nonexistent/fuzzed target to test validation.
-            let drop_target = ProjectionTarget::new(arb_str(&mut u, 24), entity_class);
-            // Keep our seeded baseline specs intact by rejecting specs that would modify them unless invalid.
-            if !matches!(spec.name.as_str(), "p_int" | "p_flt" | "p_str" | "p_bool")
-                && !matches!(drop_target.name.as_str(), "p_int" | "p_flt" | "p_str" | "p_bool")
-            {
-                let _ = guard.engine.configure_projections(&[spec], &[drop_target]);
+    } else if mode == 3 {
+        // ActiveOnly + P3 unchanged-body vector reuse & P2 inline retirement with fuzzed properties.
+        let mut guard = active_only_fixture().lock().unwrap_or_else(|p| p.into_inner());
+        guard.seq = guard.seq.wrapping_add(1);
+        let seq = guard.seq;
+        if guard.writes < 256 {
+            if let Ok(src) = SourceId::new("fuzz-ao-src") {
+                let reuse_body = u.arbitrary().unwrap_or(true);
+                let body = if reuse_body {
+                    "active only unchanged body for p3 reuse".to_string()
+                } else {
+                    format!("active only mutated body {seq}")
+                };
+                let write_props = if u.arbitrary().unwrap_or(true) {
+                    PropertyMap::from([
+                        ("p_int".to_string(), PropertyValue::Int((seq % 17) as i64)),
+                        (
+                            "p_str".to_string(),
+                            PropertyValue::String(if reuse_body {
+                                "reused".to_string()
+                            } else {
+                                "mutated".to_string()
+                            }),
+                        ),
+                        ("p_bool".to_string(), PropertyValue::Bool(reuse_body)),
+                    ])
+                } else {
+                    props
+                };
+                let write = PreparedWrite::Node {
+                    kind: "note".to_string(),
+                    body,
+                    source_id: src,
+                    logical_id: Some(format!("ao-prop-{}", seq % 4)),
+                    state: InitialState::Active,
+                    reason: None,
+                    valid_from: None,
+                    valid_until: None,
+                    properties: Some(write_props),
+                };
+                if guard.engine.write(&[write]).is_ok() {
+                    guard.writes += 1;
+                    let _ = guard.engine.drain(5_000);
+                    if guard.writes % 16 == 0 {
+                        let _ = guard.engine.compact(64);
+                    }
+                }
             }
         }
+        let _ = guard.engine.search_filtered("active", Some(sf));
+        let filter = Filter { terms: preds.into_iter().map(FilterTerm::Property).collect() };
+        let _ = guard.engine.read_list_filter("note", &filter, 16, &ReadView::default());
+    } else {
+        // ActivateStagedSource property cutover under ActiveOnly + deterministic mock embedder.
+        let mut guard = active_only_fixture().lock().unwrap_or_else(|p| p.into_inner());
+        guard.seq = guard.seq.wrapping_add(1);
+        let seq = guard.seq;
+        if guard.writes < 256 {
+            let parent_lid = format!("staged-parent-{seq}");
+            let parent_rev_str = format!("rev-parent-{seq}");
+            let chunk_lid = format!("staged-chunk-{seq}");
+            let chunk_rev_str = format!("rev-chunk-{seq}");
+            let src_id_str = format!("staged-src-{seq}");
+            let sv_str = format!("sv-{seq}");
+            let parent_body = format!("cutover parent document {seq}");
+            let chunk_body = format!("cutover chunk body {seq}");
+            let mut chunk_props = if u.arbitrary().unwrap_or(true) {
+                PropertyMap::from([
+                    ("p_int".to_string(), PropertyValue::Int((seq % 31) as i64)),
+                    ("p_str".to_string(), PropertyValue::String(format!("v{seq}"))),
+                    ("p_bool".to_string(), PropertyValue::Bool(seq % 2 == 0)),
+                ])
+            } else {
+                props
+            };
+            chunk_props.insert("parent_id".to_string(), PropertyValue::String(parent_lid.clone()));
+
+            if let (Ok(src), Ok(p_rev), Ok(c_rev), Ok(sv), Ok(s_rev), Ok(hash)) = (
+                SourceId::new(&src_id_str),
+                ArtifactRevisionId::new(&parent_rev_str),
+                ArtifactRevisionId::new(&chunk_rev_str),
+                SourceVersionId::new(&sv_str),
+                SourceRevisionId::new(&parent_rev_str),
+                CanonicalHash::sha256(
+                    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                ),
+            ) {
+                let stage_ops = vec![
+                    ActuationOperationV1::PutCanonicalNode(ProvenancedNodeV1 {
+                        kind: "parent_doc".to_string(),
+                        body: parent_body,
+                        source_id: src.clone(),
+                        logical_id: Some(parent_lid.clone()),
+                        state: InitialState::Pending,
+                        reason: None,
+                        valid_from: None,
+                        valid_until: None,
+                        properties: Some(PropertyMap::from([(
+                            "p_str".to_string(),
+                            PropertyValue::String("parent".to_string()),
+                        )])),
+                        provenance: WriteProvenanceV1::canonical(p_rev, sv.clone()),
+                    }),
+                    ActuationOperationV1::PutDerivedNode(ProvenancedNodeV1 {
+                        kind: "chunk".to_string(),
+                        body: chunk_body,
+                        source_id: src,
+                        logical_id: Some(chunk_lid),
+                        state: InitialState::Pending,
+                        reason: None,
+                        valid_from: None,
+                        valid_until: None,
+                        properties: Some(chunk_props),
+                        provenance: WriteProvenanceV1::derived(
+                            c_rev,
+                            sv,
+                            s_rev,
+                            SourceLocator::whole_body(),
+                            hash,
+                        ),
+                    }),
+                ];
+                if let Ok(stage_batch) =
+                    ActuationBatchV1::new(format!("fuzz-stage-{seq}"), stage_ops)
+                {
+                    if guard.engine.actuate(stage_batch).is_ok() {
+                        guard.writes += 1;
+                        let drain_first = u.arbitrary().unwrap_or(true);
+                        if drain_first {
+                            let _ = guard.engine.drain(5_000);
+                        }
+                        if let Ok(mut act) =
+                            ActivateStagedSourceV1::new(&parent_lid, &parent_rev_str)
+                        {
+                            if let Some((prev_lid, prev_rev)) = guard.active_parent.clone() {
+                                if let Ok(with_sup) = act.clone().with_supersede(prev_lid, prev_rev)
+                                {
+                                    act = with_sup;
+                                }
+                            }
+                            act = act.with_require_embedded(u.arbitrary().unwrap_or(true));
+                            if let Ok(cut_batch) = ActuationBatchV1::new(
+                                format!("fuzz-cutover-{seq}"),
+                                vec![ActuationOperationV1::ActivateStagedSource(act)],
+                            ) {
+                                if guard.engine.actuate(cut_batch).is_ok() {
+                                    guard.active_parent = Some((parent_lid, parent_rev_str));
+                                    guard.writes += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let _ = guard.engine.search_filtered("cutover", Some(sf));
+        let filter = Filter { terms: preds.into_iter().map(FilterTerm::Property).collect() };
+        let _ = guard.engine.read_list_filter("chunk", &filter, 16, &ReadView::default());
     }
 });

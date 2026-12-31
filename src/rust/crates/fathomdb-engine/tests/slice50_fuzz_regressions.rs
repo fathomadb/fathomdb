@@ -8,22 +8,25 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 
+use fathomdb_embedder_api::{Embedder, EmbedderError, EmbedderIdentity, Vector};
 use fathomdb_engine::{
     decode_dependency_trace_result_v1, decode_graph_expand_request_v1,
-    decode_graph_expand_result_v1, decode_logical_export_v1, decode_round_body,
-    encode_resolved_graph_evidence_v1, restore_logical_archive_v1, ActuationBatchV1,
-    ActuationOperationV1, ArtifactRevisionId, CanonicalHash, ComparisonOp, DenseReadiness,
-    EmbedderChoice, Engine, EngineConfig, EngineError, EngineOpenError,
-    EvidenceArtifactLifecycleV1, EvidenceRefV1, EvidenceResolveManyRequestV1,
-    EvidenceResolveRequestV1, EvidenceSearchRequestV1, Filter, FilterTerm, GraphEvidenceArtifactV1,
-    GraphEvidenceRefV1, GraphEvidenceResolveRequestV1, GraphExpandRequestV1, GraphReadContextV1,
-    GraphSeedV1, InitialState, LatestStateActuationV1, LifecycleActuationV1, LifecycleState,
-    PageCursor, PageRequestV1, Predicate, PreparedWrite, ProjectionFts, ProjectionRole,
-    ProjectionSpec, ProjectionVector, PropertyComparisonOp, PropertyEntityClass, PropertyMap,
-    PropertyPredicate, PropertyValue, QueryStopWords, ReadContextV1, ReadView,
-    ResolvedGraphEvidenceV1, ScalarValue, ScopePolicy, SearchFilter, SourceId, SourceLocator,
-    SourceRevisionId, StopWordBase, SyncMode, TraversalDirection, LOGICAL_EXPORT_FORMAT_V1,
+    decode_graph_expand_result_v1, decode_logical_export_v1, decode_manifest_v2, decode_round_body,
+    encode_resolved_graph_evidence_v1, inspect_data_plane_integrity, restore_logical_archive_v1,
+    ActivateStagedSourceV1, ActuationBatchV1, ActuationOperationV1, ArtifactRevisionId,
+    CanonicalHash, ComparisonOp, DataPlaneIntegrityRequestV1, DenseReadiness, EmbedderChoice,
+    Engine, EngineConfig, EngineError, EngineOpenError, EvidenceArtifactLifecycleV1, EvidenceRefV1,
+    EvidenceResolveManyRequestV1, EvidenceResolveRequestV1, EvidenceSearchRequestV1, Filter,
+    FilterTerm, GraphEvidenceArtifactV1, GraphEvidenceRefV1, GraphEvidenceResolveRequestV1,
+    GraphExpandRequestV1, GraphReadContextV1, GraphSeedV1, InitialState, LatestStateActuationV1,
+    LifecycleActuationV1, LifecycleState, PageCursor, PageRequestV1, Predicate, PreparedWrite,
+    ProjectionFts, ProjectionRole, ProjectionSpec, ProjectionVector, PropertyComparisonOp,
+    PropertyEntityClass, PropertyMap, PropertyPredicate, PropertyValue, QueryStopWords,
+    ReadContextV1, ReadView, ResolvedGraphEvidenceV1, ScalarValue, ScopePolicy, SearchFilter,
+    SourceId, SourceLocator, SourceRevisionId, StopWordBase, SyncMode, TestEmbedderChoice,
+    TraversalDirection, VectorRetentionMode, LOGICAL_EXPORT_FORMAT_V1, LOGICAL_EXPORT_FORMAT_V2,
     MAX_READ_SCOPES, MAX_SCOPE_TOKEN_BYTES,
 };
 use fathomdb_query::{compile_text_query, compile_text_query_with};
@@ -120,16 +123,28 @@ fn encode_str(out: &mut Vec<u8>, s: &str) {
     out.extend_from_slice(s.as_bytes());
 }
 
-fn bootstrap_schema39_bytes(dir: &Path) -> Vec<u8> {
-    let path = dir.join("schema39_template.sqlite");
+fn bootstrap_schema42_bytes(dir: &Path) -> Vec<u8> {
+    let path = dir.join("schema42_template.sqlite");
     let engine =
-        Engine::open_with_choice(&path, EmbedderChoice::None).expect("bootstrap schema39").engine;
+        Engine::open_with_choice(&path, EmbedderChoice::None).expect("bootstrap schema42").engine;
     engine.close().expect("close bootstrap engine");
     {
         let conn = Connection::open(&path).expect("open template for checkpoint");
         let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
     }
     fs::read(&path).expect("read template sqlite bytes")
+}
+
+struct TinyRegressEmbedder;
+
+impl Embedder for TinyRegressEmbedder {
+    fn identity(&self) -> EmbedderIdentity {
+        EmbedderIdentity::new("regress-tiny-emb", "v1", 4)
+    }
+
+    fn embed(&self, _text: &str) -> Result<Vector, EmbedderError> {
+        Ok(vec![0.5, 0.5, 0.5, 0.5])
+    }
 }
 
 // =========================================================================
@@ -863,7 +878,7 @@ fn fuzz_regression_wire_codecs_archives_writes_and_actuation() {
 #[test]
 fn fuzz_regression_export_restore_and_corrupt_open_recovery() {
     let dir = TempDir::new().expect("tempdir");
-    let template = bootstrap_schema39_bytes(dir.path());
+    let template = bootstrap_schema42_bytes(dir.path());
 
     // 1. Adversarial logical archive restore with invalid row_kind / invalid state / invalid properties JSON.
     let bad_restore_json = serde_json::json!({
@@ -921,7 +936,7 @@ fn fuzz_regression_export_restore_and_corrupt_open_recovery() {
         assert!(res.is_err(), "corrupt sqlite fixture {idx} must refuse open");
     }
 
-    // 3. Targeted Schema 39 recovery-metadata corruption must fail closed cleanly.
+    // 3. Targeted Schema 42 recovery-metadata corruption must fail closed cleanly.
     let mutations = [
         "UPDATE _fathomdb_open_state SET value = 'not-hex' WHERE key = '_fathomdb_database_id';",
         "UPDATE _fathomdb_open_state SET value = 'short' WHERE key = '_fathomdb_read_context_key';",
@@ -940,5 +955,245 @@ fn fuzz_regression_export_restore_and_corrupt_open_recovery() {
         }
         let res = Engine::open_with_choice(&p, EmbedderChoice::None);
         assert!(res.is_err(), "corrupted metadata case {idx} ({sql}) must refuse open");
+    }
+}
+
+// =========================================================================
+// 0.8.40 Slice 65 (W65-3): Deterministic regressions for upgraded fuzz seams
+// =========================================================================
+
+#[test]
+fn fuzz_regression_0840_activate_staged_source_and_manifest_v2_retention() {
+    // 1. ActivateStagedSourceV1 constructor rejections (bad logical IDs, prefixes, collisions, bad revisions).
+    for bad_lid in ["", "h:abc", "p:abc", "a\x1eb"] {
+        assert!(ActivateStagedSourceV1::new(bad_lid, "rev-1").is_err());
+    }
+    assert!(ActivateStagedSourceV1::new("staged-1", "").is_err());
+    let base = ActivateStagedSourceV1::new("l:staged-1", "rev-staged-1")
+        .expect("valid ActivateStagedSourceV1");
+    assert_eq!(base.staged_logical_id, "staged-1");
+    assert!(base.require_embedded);
+    assert!(base.clone().with_supersede("staged-1", "rev-old-1").is_err());
+    assert!(base.clone().with_supersede("old-1", "rev-staged-1").is_err());
+    assert!(base.clone().with_supersede("h:old", "rev-old-1").is_err());
+
+    let full = base
+        .with_supersede("l:old-1", "rev-old-1")
+        .expect("valid supersede")
+        .with_reason("cutover")
+        .with_require_embedded(false);
+    let encoded = serde_json::to_vec(&full).expect("serialize ActivateStagedSourceV1");
+    let decoded: ActivateStagedSourceV1 =
+        serde_json::from_slice(&encoded).expect("round-trip ActivateStagedSourceV1");
+    assert_eq!(decoded, full);
+
+    // Unknown field must fail closed via #[serde(deny_unknown_fields)].
+    let unknown_field = r#"{
+        "stagedLogicalId": "staged-1",
+        "expectedStagedRevisionId": "rev-staged-1",
+        "requireEmbedded": true,
+        "extraUnknown": 1
+    }"#;
+    assert!(serde_json::from_str::<ActivateStagedSourceV1>(unknown_field).is_err());
+
+    // 2. ManifestV2 vector_retention validation (valid values, default omitted, invalid rejected).
+    for (retention_field, expect_ok) in [
+        (Some("all_revisions"), true),
+        (Some("active_only"), true),
+        (None, true),
+        (Some(""), false),
+        (Some("ACTIVE_ONLY"), false),
+        (Some("bogus_mode"), false),
+    ] {
+        let mut emb = serde_json::json!({
+            "profile": "default",
+            "name": "emb",
+            "revision": "v1",
+            "dimension": 4
+        });
+        if let Some(vr) = retention_field {
+            emb["vector_retention"] = serde_json::json!(vr);
+        }
+        let manifest = serde_json::json!({
+            "format": LOGICAL_EXPORT_FORMAT_V2,
+            "source_schema_version": fathomdb_schema::SCHEMA_VERSION,
+            "fathomdb_version": "0.8.40",
+            "embedder_identity": emb,
+            "vector_dimension": null,
+            "physical_erasure_policy": "autonomous",
+            "dependency_generation": 0,
+            "max_closure_sequence": 0,
+            "include_vectors": false,
+            "include_audit": false,
+            "files": []
+        })
+        .to_string();
+        let res = decode_manifest_v2(manifest.as_bytes());
+        assert_eq!(
+            res.is_ok(),
+            expect_ok,
+            "ManifestV2 vector_retention={retention_field:?} got {res:?}"
+        );
+    }
+
+    // 3. LogicalExportV1 rejects negative non_canonical_terminal_cursors and unknown embedder fields.
+    let bad_v1_cursor = serde_json::json!({
+        "format_version": LOGICAL_EXPORT_FORMAT_V1,
+        "schema_version": fathomdb_schema::SCHEMA_VERSION,
+        "include_audit": false,
+        "include_vectors": false,
+        "physical_erasure_policy": "autonomous",
+        "dependency_generation": 0,
+        "authority": {
+            "canonical_nodes": [], "canonical_edges": [], "operational_collections": [],
+            "operational_mutations": [], "operational_state": [], "artifact_revisions": [],
+            "source_versions": [], "source_links": [], "source_dependencies": [],
+            "projection_registry": [], "vector_kinds": [], "commit_timestamps": [],
+            "non_canonical_terminal_cursors": [-1]
+        },
+        "audit": null,
+        "vectors": null
+    })
+    .to_string();
+    assert!(decode_logical_export_v1(bad_v1_cursor.as_bytes()).is_err());
+}
+
+#[test]
+fn fuzz_regression_0840_active_only_corrupt_retention_and_head_count_recovery() {
+    let dir = TempDir::new().expect("tempdir");
+    let seed_path = dir.path().join("ao_seed.sqlite");
+    let ao_cfg = EngineConfig::default().with_vector_retention(VectorRetentionMode::ActiveOnly);
+    let engine = Engine::open_with_test_choice_and_config_for_test(
+        &seed_path,
+        TestEmbedderChoice::Caller(Arc::new(TinyRegressEmbedder)),
+        ao_cfg.clone(),
+    )
+    .expect("open ActiveOnly seed")
+    .engine;
+    engine
+        .configure_projections(
+            &[ProjectionSpec {
+                name: "memory".into(),
+                roles: BTreeSet::from([ProjectionRole::Searchable]),
+                fts: Some(ProjectionFts { tokenizer: None }),
+                vector: Some(ProjectionVector {
+                    embedder: None,
+                    dense_readiness: None,
+                    kinds: Some(vec!["note".into()]),
+                }),
+                source: None,
+                entity_class: PropertyEntityClass::Node,
+            }],
+            &[],
+        )
+        .expect("configure vector kind");
+    engine
+        .write(&[PreparedWrite::Node {
+            kind: "note".into(),
+            body: "active only vector seed".into(),
+            source_id: SourceId::new("ao-src").expect("src"),
+            logical_id: Some("ao-1".into()),
+            state: InitialState::Active,
+            reason: None,
+            valid_from: None,
+            valid_until: None,
+            properties: None,
+        }])
+        .expect("write seed");
+    engine.drain(5_000).expect("drain seed");
+    engine.close().expect("close seed");
+    {
+        let conn = Connection::open(&seed_path).expect("checkpoint conn");
+        let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+    }
+    let ao_bytes = fs::read(&seed_path).expect("read ao seed bytes");
+
+    // 1. Corrupt `_fathomdb_embedder_profiles.vector_retention` (invalid string via ignore_check_constraints).
+    let bad_str_path = dir.path().join("corrupt_retention_str.sqlite");
+    fs::write(&bad_str_path, &ao_bytes).expect("write copy");
+    {
+        let conn = Connection::open(&bad_str_path).expect("open raw");
+        conn.execute_batch(
+            "PRAGMA ignore_check_constraints = ON;
+             UPDATE _fathomdb_embedder_profiles SET vector_retention = 'bogus_mode' WHERE profile = 'default';",
+        )
+        .expect("corrupt retention str");
+    }
+    assert!(Engine::open_readonly(&bad_str_path).is_err());
+    assert!(Engine::open_with_choice_and_config(
+        &bad_str_path,
+        EmbedderChoice::None,
+        ao_cfg.clone(),
+    )
+    .is_err());
+
+    // 2. Corrupt `_fathomdb_embedder_profiles.vector_retention` to NULL via writable_schema.
+    let bad_null_path = dir.path().join("corrupt_retention_null.sqlite");
+    fs::write(&bad_null_path, &ao_bytes).expect("write copy");
+    {
+        let conn = Connection::open(&bad_null_path).expect("open raw");
+        conn.execute_batch(
+            "PRAGMA writable_schema = ON;
+             UPDATE sqlite_master
+             SET sql = 'CREATE TABLE _fathomdb_embedder_profiles(profile TEXT PRIMARY KEY, name TEXT NOT NULL, revision TEXT NOT NULL, dimension INTEGER NOT NULL, mean_vec BLOB, chunk_rows INTEGER NOT NULL DEFAULT 256, vector_retention TEXT)'
+             WHERE type = 'table' AND name = '_fathomdb_embedder_profiles';
+             PRAGMA writable_schema = RESET;
+             UPDATE _fathomdb_embedder_profiles SET vector_retention = NULL WHERE profile = 'default';",
+        )
+        .expect("corrupt retention null");
+    }
+    assert!(Engine::open_readonly(&bad_null_path).is_err());
+    assert!(Engine::open_with_choice_and_config(
+        &bad_null_path,
+        EmbedderChoice::None,
+        ao_cfg.clone(),
+    )
+    .is_err());
+
+    // 3. Requesting ActiveOnly against a store persisted as all_revisions must fail closed.
+    let mismatch_path = dir.path().join("retention_mismatch.sqlite");
+    fs::write(&mismatch_path, &ao_bytes).expect("write copy");
+    {
+        let conn = Connection::open(&mismatch_path).expect("open raw");
+        conn.execute(
+            "UPDATE _fathomdb_embedder_profiles SET vector_retention = 'all_revisions' WHERE profile = 'default'",
+            [],
+        )
+        .expect("flip retention");
+    }
+    assert!(Engine::open_with_choice_and_config(
+        &mismatch_path,
+        EmbedderChoice::None,
+        ao_cfg.clone(),
+    )
+    .is_err());
+
+    // 4. Corrupt `_fathomdb_vector_chunks.active_head_count` (-1, > live_count, and 0 mismatch)
+    //    must be caught cleanly by open or data-plane-integrity (zero panics).
+    for (label, bad_count) in [("neg", -1_i64), ("zero_mismatch", 0_i64), ("over", 99_i64)] {
+        let p = dir.path().join(format!("corrupt_head_count_{label}.sqlite"));
+        fs::write(&p, &ao_bytes).expect("write copy");
+        {
+            let conn = Connection::open(&p).expect("open raw");
+            conn.execute_batch("PRAGMA ignore_check_constraints = ON;").expect("ignore check");
+            let updated = conn
+                .execute("UPDATE _fathomdb_vector_chunks SET active_head_count = ?1", [bad_count])
+                .expect("corrupt active_head_count");
+            assert!(updated >= 1, "must mutate at least 1 real vector chunk row");
+        }
+        let open_res =
+            Engine::open_with_choice_and_config(&p, EmbedderChoice::None, ao_cfg.clone());
+        if let Ok(opened) = open_res {
+            opened.engine.close().expect("close");
+        }
+        let dpi = inspect_data_plane_integrity(
+            &p,
+            DataPlaneIntegrityRequestV1::all(1_000, 100).expect("dpi req").with_unbounded(true),
+        )
+        .expect("dpi must not panic on corrupt active_head_count");
+        assert!(
+            !dpi.findings.is_empty(),
+            "corrupt active_head_count ({label}={bad_count}) must report DPI finding"
+        );
     }
 }

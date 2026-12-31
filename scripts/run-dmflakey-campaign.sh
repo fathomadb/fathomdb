@@ -41,6 +41,8 @@ ALL_CASES=(
   "full_backup_safe_export_part_poweroff"
   "full_post_drain_ckpt_ro_poweroff"
   "full_litestream_explicit_truncate_poweroff"
+  "full_active_only_compact_poweroff"
+  "full_active_only_compact_drop_writes"
 )
 
 usage() {
@@ -185,7 +187,7 @@ select_cases() {
 run_self_test() {
   require_host_tools
   select_cases
-  [ "${#SELECTED_CASES[@]}" -eq 16 ] || die "self-test expected 16 campaign cases, got ${#SELECTED_CASES[@]}"
+  [ "${#SELECTED_CASES[@]}" -eq 18 ] || die "self-test expected 18 campaign cases, got ${#SELECTED_CASES[@]}"
   python3 -c '
 import json
 cap = json.dumps({"execute": "qmp_capabilities"})
@@ -667,7 +669,8 @@ verify_after_reboot() {
   if [ "$allow_drop_rollback" != "1" ] \
     && { [ "$scenario" = "backup_safe_export" ] \
       || [ "$scenario" = "post_drain_ckpt_ro" ] \
-      || [ "$scenario" = "litestream_explicit_truncate" ]; }; then
+      || [ "$scenario" = "litestream_explicit_truncate" ] \
+      || [ "$scenario" = "active_only_compact" ]; }; then
     extra_flags="$extra_flags --require-inflight-cut"
   fi
 
@@ -705,7 +708,8 @@ printf 'DOCTOR_CHECK_INTEGRITY %s\n' "$check_out"
 if [ "$scenario" = "migrate_cut" ] \
   || [ "$scenario" = "backup_safe_export" ] \
   || [ "$scenario" = "post_drain_ckpt_ro" ] \
-  || [ "$scenario" = "litestream_explicit_truncate" ]; then
+  || [ "$scenario" = "litestream_explicit_truncate" ] \
+  || [ "$scenario" = "active_only_compact" ]; then
   dpi_out="$(/usr/local/bin/fathomdb doctor data-plane-integrity --unbounded --json /mnt/flakey/fathom.db)"
 else
   dpi_out="$(/usr/local/bin/fathomdb doctor data-plane-integrity --json /mnt/flakey/fathom.db)"
@@ -733,10 +737,10 @@ REMOTE
   qmp_hard_poweroff "$verify_qmp"
 
   local case_json="$VM_DIR/results/cases/${case_id}.json"
-  python3 - "$case_id" "$sync_mode" "$scenario" "$run_dir/verify-output.txt" "$oracle_log" "$prev_oracle_log" "$case_json" <<'PY'
+  python3 - "$case_id" "$sync_mode" "$scenario" "$run_dir/verify-output.txt" "$oracle_log" "$prev_oracle_log" "$case_json" "$allow_drop_rollback" <<'PY'
 import json, pathlib, sys
 
-case_id, sync_mode, scenario, verify_path, oracle_path, prev_oracle_path, out_path = sys.argv[1:8]
+case_id, sync_mode, scenario, verify_path, oracle_path, prev_oracle_path, out_path, allow_drop_rollback = sys.argv[1:9]
 lines = pathlib.Path(verify_path).read_text(encoding="utf-8").splitlines()
 
 verify_result = None
@@ -777,7 +781,7 @@ if scenario == "backup_safe_export":
             raise SystemExit(f"case {case_id}: DOCTOR_VERIFY_EXPORT failed: {vex}")
 
 oracle_text = pathlib.Path(oracle_path).read_text(encoding="utf-8", errors="replace")
-if scenario in ("backup_safe_export", "post_drain_ckpt_ro", "litestream_explicit_truncate"):
+if allow_drop_rollback != "1" and scenario in ("backup_safe_export", "post_drain_ckpt_ro", "litestream_explicit_truncate", "active_only_compact"):
     if "SCENARIO_COMPLETE" in oracle_text:
         raise SystemExit(f"case {case_id}: oracle recorded SCENARIO_COMPLETE (expected mid-INFLIGHT poweroff cut)")
     max_inf = verify_result.get("max_inflight_index", 0)
@@ -791,6 +795,7 @@ if scenario in ("backup_safe_export", "post_drain_ckpt_ro", "litestream_explicit
         "backup_safe_export": {"backup", "safe_export"},
         "post_drain_ckpt_ro": {"drain"},
         "litestream_explicit_truncate": {"explicit_complete_erasure"},
+        "active_only_compact": {"compact"},
     }[scenario]
     interrupted_op = verify_result.get("interrupted_inflight_op")
     if interrupted_op not in expected_ops:
@@ -861,7 +866,8 @@ run_single_cut_case() {
     extra_run_flags="--wait-signal-file /tmp/flakey-signal --step-delay-ms 30"
   elif [ "$scenario" = "backup_safe_export" ] \
     || [ "$scenario" = "post_drain_ckpt_ro" ] \
-    || [ "$scenario" = "litestream_explicit_truncate" ]; then
+    || [ "$scenario" = "litestream_explicit_truncate" ] \
+    || [ "$scenario" = "active_only_compact" ]; then
     # Eliminate inter-step dead sleep so QMP quit deterministically lands mid-INFLIGHT
     # inside the targeted operation immediately after READY_FOR_CUT is flushed.
     extra_run_flags="--step-delay-ms 0 --hold-after-ms 0"
@@ -1117,6 +1123,12 @@ run_case() {
       ;;
     full_litestream_explicit_truncate_poweroff)
       run_single_cut_case "$case_id" "full" "litestream_explicit_truncate" "poweroff" "0"
+      ;;
+    full_active_only_compact_poweroff)
+      run_single_cut_case "$case_id" "full" "active_only_compact" "poweroff" "0"
+      ;;
+    full_active_only_compact_drop_writes)
+      run_single_cut_case "$case_id" "full" "active_only_compact" "drop_writes" "1"
       ;;
     *)
       die "unhandled case_id: $case_id"

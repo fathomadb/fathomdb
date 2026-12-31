@@ -6,15 +6,17 @@
 //! or file oracle outside the faulted block device, and verifies post-reboot
 //! recovery invariants under `SyncMode::Normal` and `SyncMode::Full`.
 
+use fathomdb_embedder_api::{Embedder, EmbedderError, EmbedderIdentity, Vector};
 use fathomdb_engine::{
     arm_migrate_before_version_stamp_hook_for_test, audit_schema_39_sqlite_master,
     configure_runtime, inspect_data_plane_integrity, migrate_to_current, recover_complete_erasures,
     register_sqlite_vec_extension, verify_export_file, ActuationBatchV1, ActuationOperationV1,
     ArtifactRevisionId, CheckIntegrityOpts, CleanupResult, DataPlaneIntegrityRequestV1,
     EmbedderChoice, Engine, EngineConfig, InitialState, LifecycleState, PhysicalErasurePolicy,
-    PhysicalErasureSelector, PreparedWrite, ProvenancedNodeV1, QueueResult, ReadContextV1,
-    ReadView, RuntimeSqliteMode, ScopePolicy, SearchFilter, Section, SourceId, SourceVersionId,
-    SyncMode, WalReplicationMode, WriteProvenanceV1,
+    PhysicalErasureSelector, PreparedWrite, ProjectionFts, ProjectionRole, ProjectionSpec,
+    ProjectionVector, PropertyEntityClass, ProvenancedNodeV1, QueueResult, ReadContextV1, ReadView,
+    RuntimeSqliteMode, ScopePolicy, SearchFilter, Section, SourceId, SourceVersionId, SyncMode,
+    TestEmbedderChoice, VectorRetentionMode, WalReplicationMode, WriteProvenanceV1,
 };
 use fathomdb_schema::{BUILTIN_NON_VISIBILITY_TRIGGERS, LOCK_SUFFIX, SCHEMA_VERSION};
 use rusqlite::{Connection, OpenFlags};
@@ -45,6 +47,7 @@ enum Scenario {
     BackupSafeExport,
     PostDrainCkptRo,
     LitestreamExplicitTruncate,
+    ActiveOnlyCompact,
 }
 
 impl Scenario {
@@ -60,6 +63,7 @@ impl Scenario {
             "backup_safe_export" => Ok(Self::BackupSafeExport),
             "post_drain_ckpt_ro" => Ok(Self::PostDrainCkptRo),
             "litestream_explicit_truncate" => Ok(Self::LitestreamExplicitTruncate),
+            "active_only_compact" => Ok(Self::ActiveOnlyCompact),
             other => Err(format!("unknown scenario: {other}")),
         }
     }
@@ -76,6 +80,7 @@ impl Scenario {
             Self::BackupSafeExport => "backup_safe_export",
             Self::PostDrainCkptRo => "post_drain_ckpt_ro",
             Self::LitestreamExplicitTruncate => "litestream_explicit_truncate",
+            Self::ActiveOnlyCompact => "active_only_compact",
         }
     }
 
@@ -91,6 +96,7 @@ impl Scenario {
             Self::BackupSafeExport => 24,
             Self::PostDrainCkptRo => 36,
             Self::LitestreamExplicitTruncate => 16,
+            Self::ActiveOnlyCompact => 32,
         }
     }
 }
@@ -123,6 +129,7 @@ enum OpKind {
     SafeExport,
     Drain,
     ExplicitCompleteErasure,
+    Compact,
 }
 
 impl OpKind {
@@ -139,6 +146,7 @@ impl OpKind {
             "safe_export" => Ok(Self::SafeExport),
             "drain" => Ok(Self::Drain),
             "explicit_complete_erasure" => Ok(Self::ExplicitCompleteErasure),
+            "compact" => Ok(Self::Compact),
             other => Err(format!("unknown op_kind: {other}")),
         }
     }
@@ -156,6 +164,7 @@ impl OpKind {
             Self::SafeExport => "safe_export",
             Self::Drain => "drain",
             Self::ExplicitCompleteErasure => "explicit_complete_erasure",
+            Self::Compact => "compact",
         }
     }
 }
@@ -523,6 +532,126 @@ fn build_actuate_pair(
     };
     ActuationBatchV1::new(format!("op-{base}"), vec![make_node('a')?, make_node('b')?])
         .map_err(|e| format!("build actuation batch: {e}"))
+}
+
+struct DmFlakeyCompactEmbedder;
+
+impl Embedder for DmFlakeyCompactEmbedder {
+    fn identity(&self) -> EmbedderIdentity {
+        EmbedderIdentity::new("dmflakey-active-only-emb", "v1", 8)
+    }
+
+    fn embed(&self, text: &str) -> Result<Vector, EmbedderError> {
+        let mut h = 0xcbf2_9ce4_8422_2325_u64;
+        for b in text.as_bytes() {
+            h ^= u64::from(*b);
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        let mut out = Vec::with_capacity(8);
+        for lane in 0..8_u32 {
+            h ^= u64::from(lane);
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+            let unit = ((h >> 40) as f32) / ((1_u32 << 24) as f32);
+            out.push((unit * 2.0) - 1.0);
+        }
+        let norm = out.iter().map(|v| v * v).sum::<f32>().sqrt();
+        if norm > 0.0 {
+            for v in &mut out {
+                *v /= norm;
+            }
+        }
+        Ok(out)
+    }
+}
+
+fn open_active_only_engine(
+    db: &Path,
+    sync_mode: SyncMode,
+    scope: &str,
+    create_if_missing: bool,
+) -> Result<Engine, String> {
+    if !create_if_missing && !db.exists() {
+        return Err(format!(
+            "Engine::open(ActiveOnly, {}) failed: db does not exist",
+            db.display()
+        ));
+    }
+    let config = EngineConfig::default()
+        .with_sync_mode(sync_mode)
+        .with_scope_policy(ScopePolicy::single(scope))
+        .with_vector_retention(VectorRetentionMode::ActiveOnly);
+    Engine::open_with_test_choice_and_config_for_test(
+        db,
+        TestEmbedderChoice::Caller(Arc::new(DmFlakeyCompactEmbedder)),
+        config,
+    )
+    .map(|opened| opened.engine)
+    .map_err(|e| format!("Engine::open(ActiveOnly, {}) failed: {e}", db.display()))
+}
+
+fn verify_active_head_count_exactness(db: &Path) -> Result<(i64, i64), String> {
+    let conn = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|e| format!("open {} for active_head_count check: {e}", db.display()))?;
+    let sum_active_head: i64 = conn
+        .query_row(
+            "SELECT COALESCE(SUM(active_head_count), 0) FROM _fathomdb_vector_chunks",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| format!("query SUM(active_head_count): {e}"))?;
+    let ground_truth: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) \
+             FROM _fathomdb_vector_rows vr \
+             LEFT JOIN canonical_nodes n ON n.write_cursor = vr.write_cursor \
+             LEFT JOIN canonical_edges e ON e.write_cursor = vr.write_cursor \
+             WHERE (n.write_cursor IS NOT NULL AND n.superseded_at IS NULL AND n.state = 'active') \
+                OR (e.write_cursor IS NOT NULL AND e.superseded_at IS NULL)",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| format!("query ground-truth active-head vector rows: {e}"))?;
+    if sum_active_head != ground_truth {
+        return Err(format!(
+            "active_only_compact SUM(active_head_count) mismatch: sum={sum_active_head} ground_truth={ground_truth}"
+        ));
+    }
+    Ok((sum_active_head, ground_truth))
+}
+
+fn emit_compact(
+    engine: &Engine,
+    oracle: &mut OracleWriter,
+    event_seq: &mut u64,
+    label: &str,
+    max_pages: u32,
+    ready_gate: Option<(&str, Option<&Path>, u64)>,
+) -> Result<bool, String> {
+    *event_seq += 1;
+    let seq = *event_seq;
+    oracle.emit(&format!("INFLIGHT {seq} {} {label}", OpKind::Compact.as_str()))?;
+    if let Some((scenario_name, wait_signal_file, wait_timeout_secs)) = ready_gate {
+        oracle.emit(&format!("READY_FOR_CUT {scenario_name} {seq}"))?;
+        wait_for_signal_file(wait_signal_file, wait_timeout_secs)?;
+    }
+    match engine.compact(max_pages) {
+        Ok(report) => {
+            oracle.emit(&format!(
+                "ACK {seq} {} {} {label}",
+                report.vector_chunks_compacted,
+                OpKind::Compact.as_str()
+            ))?;
+            Ok(true)
+        }
+        Err(err) => {
+            oracle.emit(&format!(
+                "ERR {seq} {} {label} {}",
+                OpKind::Compact.as_str(),
+                sanitize_single_line(&format!("{err}"))
+            ))?;
+            Ok(false)
+        }
+    }
 }
 
 fn open_engine(
@@ -1233,7 +1362,11 @@ fn run_scenario(args: &RunArgs) -> Result<(), String> {
     }
 
     let create_if_missing = args.scenario != Scenario::ReopenReplay;
-    let engine = open_engine(&args.db, args.sync_mode, &args.scope, create_if_missing)?;
+    let engine = if args.scenario == Scenario::ActiveOnlyCompact {
+        open_active_only_engine(&args.db, args.sync_mode, &args.scope, create_if_missing)?
+    } else {
+        open_engine(&args.db, args.sync_mode, &args.scope, create_if_missing)?
+    };
     let count = args.count.unwrap_or_else(|| args.scenario.default_count());
     let mut event_seq: u64 = 0;
 
@@ -1876,6 +2009,110 @@ fn run_scenario(args: &RunArgs) -> Result<(), String> {
             }
             let _ = ro_engine.close();
         }
+        Scenario::ActiveOnlyCompact => {
+            // Enroll NODE_KIND (`doc`) in vector projections so real ActiveOnly vector chunks
+            // and `active_head_count` slots are populated, superseded, and compacted under WAL.
+            engine
+                .configure_projections(
+                    &[ProjectionSpec {
+                        name: "memory".to_string(),
+                        roles: BTreeSet::from([ProjectionRole::Searchable]),
+                        fts: Some(ProjectionFts { tokenizer: None }),
+                        vector: Some(ProjectionVector {
+                            embedder: None,
+                            dense_readiness: None,
+                            kinds: Some(vec![NODE_KIND.to_string()]),
+                        }),
+                        source: None,
+                        entity_class: PropertyEntityClass::Node,
+                    }],
+                    &[],
+                )
+                .map_err(|e| format!("active_only_compact configure_projections failed: {e}"))?;
+
+            let total = count.max(8);
+            // Wave 1: seed active vector-enrolled nodes.
+            for record_num in 1..=total {
+                if !emit_write_or_actuate(
+                    &engine,
+                    &mut oracle,
+                    &mut event_seq,
+                    record_num,
+                    args.scenario,
+                    256,
+                    false,
+                )? {
+                    return Err(format!("active_only_compact seed write failed at {record_num}"));
+                }
+            }
+            engine
+                .drain(10_000)
+                .map_err(|e| format!("active_only_compact seed drain failed: {e}"))?;
+
+            // Wave 2: supersede all logical IDs with changed bodies (triggering P2 inline
+            // retirement + fresh embeddings) and run a warmup compaction before cut window.
+            for record_num in 1..=total {
+                if !emit_write_or_actuate(
+                    &engine,
+                    &mut oracle,
+                    &mut event_seq,
+                    record_num,
+                    args.scenario,
+                    512,
+                    false,
+                )? {
+                    return Err(format!(
+                        "active_only_compact wave2 supersede failed at {record_num}"
+                    ));
+                }
+            }
+            engine
+                .drain(10_000)
+                .map_err(|e| format!("active_only_compact wave2 drain failed: {e}"))?;
+            if !emit_compact(&engine, &mut oracle, &mut event_seq, "warmup", 64, None)? {
+                return Err("active_only_compact warmup compact failed".to_string());
+            }
+
+            // Wave 3: additional supersession churn + targeted mid-INFLIGHT compaction cut.
+            for wave in 0..3_u64 {
+                let pad = 768 + (wave as usize) * 256;
+                for record_num in 1..=total {
+                    if !emit_write_or_actuate(
+                        &engine,
+                        &mut oracle,
+                        &mut event_seq,
+                        record_num,
+                        args.scenario,
+                        pad,
+                        false,
+                    )? {
+                        if args.wait_signal_file.is_some() {
+                            break;
+                        }
+                        return Err(format!(
+                            "active_only_compact wave3({wave}) write failed at {record_num}"
+                        ));
+                    }
+                }
+                let _ = engine.drain(10_000);
+                let label = format!("compact_cut_{wave}");
+                let ready_gate = if wave == 0 {
+                    Some((
+                        "active_only_compact",
+                        args.wait_signal_file.as_deref(),
+                        args.wait_timeout_secs,
+                    ))
+                } else {
+                    None
+                };
+                let ok =
+                    emit_compact(&engine, &mut oracle, &mut event_seq, &label, 1_024, ready_gate)?;
+                if !ok && args.wait_signal_file.is_none() {
+                    return Err(format!("active_only_compact {label} failed"));
+                }
+                maybe_pace(args.step_delay_ms);
+            }
+        }
         Scenario::MigrateCut | Scenario::LitestreamExplicitTruncate => {
             unreachable!("handled before Engine::open")
         }
@@ -2099,7 +2336,8 @@ fn apply_event(state: &mut BTreeMap<String, (String, StoredNodeState, u64)>, ev:
         | OpKind::Backup
         | OpKind::SafeExport
         | OpKind::Drain
-        | OpKind::ExplicitCompleteErasure => {}
+        | OpKind::ExplicitCompleteErasure
+        | OpKind::Compact => {}
     }
 }
 
@@ -2291,6 +2529,7 @@ fn verify_inflight_cut_contract(
             Scenario::LitestreamExplicitTruncate => {
                 matches!(interrupted, Some(OpKind::ExplicitCompleteErasure))
             }
+            Scenario::ActiveOnlyCompact => matches!(interrupted, Some(OpKind::Compact)),
             _ => interrupted.is_some(),
         };
         if !op_ok {
@@ -3168,7 +3407,18 @@ fn verify_database(args: &VerifyArgs) -> Result<VerifySummary, String> {
         ro_pre.close().map_err(|e| format!("post_drain_ckpt_ro pre-open RO close failed: {e}"))?;
     }
 
-    let mut engine = open_engine(&args.db, args.sync_mode, &args.scope, false)?;
+    let mut engine = if args.scenario == Scenario::ActiveOnlyCompact {
+        let eng = open_active_only_engine(&args.db, args.sync_mode, &args.scope, false)?;
+        if eng.vector_retention() != VectorRetentionMode::ActiveOnly {
+            return Err(format!(
+                "active_only_compact expected VectorRetentionMode::ActiveOnly after reopen, got {:?}",
+                eng.vector_retention()
+            ));
+        }
+        eng
+    } else {
+        open_engine(&args.db, args.sync_mode, &args.scope, false)?
+    };
 
     let pending_before = engine
         .pending_erasures()
@@ -3178,7 +3428,11 @@ fn verify_database(args: &VerifyArgs) -> Result<VerifySummary, String> {
         engine.close().map_err(|e| format!("close before recover_complete_erasures: {e}"))?;
         recover_complete_erasures(&args.db)
             .map_err(|e| format!("recover_complete_erasures failed: {e}"))?;
-        engine = open_engine(&args.db, args.sync_mode, &args.scope, false)?;
+        engine = if args.scenario == Scenario::ActiveOnlyCompact {
+            open_active_only_engine(&args.db, args.sync_mode, &args.scope, false)?
+        } else {
+            open_engine(&args.db, args.sync_mode, &args.scope, false)?
+        };
     }
     let pending_after = engine
         .pending_erasures()
@@ -3235,8 +3489,18 @@ fn verify_database(args: &VerifyArgs) -> Result<VerifySummary, String> {
     let active_nodes = observed.values().filter(|n| n.state == StoredNodeState::Active).count();
     let deleted_nodes = observed.values().filter(|n| n.state == StoredNodeState::Deleted).count();
 
+    if args.scenario == Scenario::ActiveOnlyCompact {
+        // Verify exact SUM(active_head_count) parity right after reopen & recovery.
+        let _ = verify_active_head_count_exactness(&args.db)?;
+    }
+
     let mut post_recovery_write_ok = true;
     if !args.skip_post_write {
+        if args.scenario == Scenario::ActiveOnlyCompact {
+            engine
+                .compact(1_024)
+                .map_err(|e| format!("post-recovery active_only compact failed: {e}"))?;
+        }
         let probe_id = "dmf-post-verify-probe";
         let probe_src = SourceId::new("src-dmf-post-verify-probe")
             .map_err(|e| format!("probe source_id: {e}"))?;
@@ -3295,9 +3559,17 @@ fn verify_database(args: &VerifyArgs) -> Result<VerifySummary, String> {
 
     engine.close().map_err(|e| format!("Engine::close failed: {e}"))?;
 
+    if args.scenario == Scenario::ActiveOnlyCompact {
+        // Re-verify SUM(active_head_count) exactness after post-recovery compact + write + purge + close.
+        let _ = verify_active_head_count_exactness(&args.db)?;
+    }
+
     let mut dpi_req = DataPlaneIntegrityRequestV1::all(10_000, 100)
         .map_err(|e| format!("build data-plane-integrity request: {e}"))?;
-    if matches!(args.scenario, Scenario::BackupSafeExport | Scenario::PostDrainCkptRo) {
+    if matches!(
+        args.scenario,
+        Scenario::BackupSafeExport | Scenario::PostDrainCkptRo | Scenario::ActiveOnlyCompact
+    ) {
         dpi_req = dpi_req.with_unbounded(true);
     }
     let dpi = inspect_data_plane_integrity(&args.db, dpi_req)
@@ -3476,7 +3748,7 @@ fn parse_verify_args(args: &[String]) -> Result<VerifyArgs, String> {
 
 fn usage() -> &'static str {
     "Usage:\n  \
-     fathomdb-dmflakey-harness run --db <path> --sync-mode <normal|full> --scenario <active_commit|wal_accum|checkpoint_erasure|reopen_replay|erasure_lock_fault|error_writes_full|migrate_cut|backup_safe_export|post_drain_ckpt_ro|litestream_explicit_truncate> --oracle-device <path|stdout> [--count N] [--scope NAME] [--step-delay-ms MS] [--wait-signal-file PATH] [--wait-timeout-secs SECS] [--hold-after-ms MS] [--keep-lock-on-exit] [--source-fixture PATH] [--backup-dir PATH]\n  \
+     fathomdb-dmflakey-harness run --db <path> --sync-mode <normal|full> --scenario <active_commit|wal_accum|checkpoint_erasure|reopen_replay|erasure_lock_fault|error_writes_full|migrate_cut|backup_safe_export|post_drain_ckpt_ro|litestream_explicit_truncate|active_only_compact> --oracle-device <path|stdout> [--count N] [--scope NAME] [--step-delay-ms MS] [--wait-signal-file PATH] [--wait-timeout-secs SECS] [--hold-after-ms MS] [--keep-lock-on-exit] [--source-fixture PATH] [--backup-dir PATH]\n  \
      fathomdb-dmflakey-harness verify --db <path> --sync-mode <normal|full> --scenario <name> --oracle-log <path> [--prev-oracle-log PATH] [--scope NAME] [--allow-drop-writes-rollback] [--skip-post-write] [--backup-dir PATH] [--require-inflight-cut]"
 }
 
@@ -4575,6 +4847,77 @@ INFLIGHT 3 erase_source src-dmf-000002
         assert!(
             err.contains("requires real PASSIVE and RESTART checkpoint execution"),
             "unexpected err: {err}"
+        );
+    }
+
+    #[test]
+    fn w65_4_active_only_compact_run_verify_and_inflight_cut_contract() {
+        let dir = TempDir::new().expect("tempdir");
+        let db = dir.path().join("fathom_ao.db");
+        let oracle = dir.path().join("ao-oracle.log");
+
+        run_scenario(&RunArgs {
+            db: db.clone(),
+            sync_mode: SyncMode::Full,
+            scenario: Scenario::ActiveOnlyCompact,
+            oracle_device: oracle.to_string_lossy().into_owned(),
+            count: Some(8),
+            scope: DEFAULT_SCOPE.to_string(),
+            step_delay_ms: 0,
+            wait_signal_file: None,
+            wait_timeout_secs: 5,
+            hold_after_ms: 0,
+            keep_lock_on_exit: true,
+            source_fixture: None,
+            backup_dir: None,
+        })
+        .expect("run active_only_compact");
+
+        let summary = verify_database(&VerifyArgs {
+            db: db.clone(),
+            sync_mode: SyncMode::Full,
+            scenario: Scenario::ActiveOnlyCompact,
+            oracle_log: oracle,
+            prev_oracle_log: None,
+            scope: DEFAULT_SCOPE.to_string(),
+            allow_drop_writes_rollback: false,
+            skip_post_write: false,
+            backup_dir: None,
+            require_inflight_cut: false,
+        })
+        .expect("verify active_only_compact");
+        assert!(summary.ok);
+        assert_eq!(summary.data_plane_findings, 0);
+        assert!(summary.post_recovery_write_ok);
+
+        let (sum_active, gt) =
+            verify_active_head_count_exactness(&db).expect("active_head_count exactness");
+        assert_eq!(sum_active, gt);
+        assert!(sum_active > 0, "must have real active vector rows");
+
+        // Verify mid-INFLIGHT cut contract for Scenario::ActiveOnlyCompact.
+        let compact_inflight = parse_oracle_log(
+            "SESSION_START active_only_compact full tenant-flakey\n\
+             INFLIGHT 1 write dmf-000001\n\
+             ACK 1 2 write dmf-000001\n\
+             INFLIGHT 2 compact compact_cut_0\n\
+             READY_FOR_CUT active_only_compact 2\n",
+        )
+        .expect("parse compact inflight");
+        assert_eq!(
+            verify_inflight_cut_contract(Scenario::ActiveOnlyCompact, &compact_inflight, true)
+                .expect("compact mid-INFLIGHT must pass"),
+            Some("compact".to_string())
+        );
+
+        let wrong_op = parse_oracle_log(
+            "SESSION_START active_only_compact full tenant-flakey\n\
+             INFLIGHT 1 write dmf-000001\n",
+        )
+        .expect("parse wrong op");
+        assert!(
+            verify_inflight_cut_contract(Scenario::ActiveOnlyCompact, &wrong_op, true).is_err(),
+            "mid-INFLIGHT write instead of compact must fail --require-inflight-cut"
         );
     }
 }

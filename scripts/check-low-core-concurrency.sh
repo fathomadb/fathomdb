@@ -86,6 +86,10 @@ if [ "${#targets[@]}" -eq 0 ]; then
     "probe_3b_readonly_coexistence"
     "slice50_logical_export_and_rebuild"
     "slice40_day2_ops"
+    "slice30_high_scale_graph_and_ops"
+    "slice40_parent_chunk_cutover"
+    "fathomdb-sdk:slice50_0840_parity"
+    "slice65_almost_escape_hunt"
   )
 fi
 

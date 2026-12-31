@@ -7,7 +7,7 @@ publish = false
 
 [features]
 default = []
-dmflakey-test-hooks = ["fathomdb-engine/test-hooks"]
+dmflakey-test-hooks = ["fathomdb-engine/test-hooks", "dep:fathomdb-embedder-api"]
 tc5-benchmark = [
     "fathomdb-engine/tc5-benchmark",
     "dep:fathomdb-embedder",

@@ -665,6 +665,7 @@ class CompactReport:
     wal_busy: int
     wal_log: int
     wal_checkpointed: int
+    vector_chunks_compacted: int
 
 class EngineStatus:
     wal_bytes: int
@@ -724,6 +725,7 @@ class Engine:
     ) -> "Engine": ...
     @property
     def is_readonly(self) -> bool: ...
+    def vector_retention(self) -> str: ...
     # NOTE: `_configure_vector_kind_for_test`, `_write_vector_for_test`, and
     # `_set_legacy_projection_search_subobjects_for_test`
     # are intentionally NOT declared here. They only exist on the binary

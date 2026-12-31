@@ -30,6 +30,7 @@ ENGINE_NON_COMMAND = {
     "set_profiling",
     "set_slow_threshold_ms",
     "status",
+    "vector_retention",
 }
 # `snippet_for` is the EP-17 pure selector: like `embed_batch_cls`, a
 # standalone helper outside the signed governed-operation map.

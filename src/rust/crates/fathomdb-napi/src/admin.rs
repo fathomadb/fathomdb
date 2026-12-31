@@ -59,6 +59,8 @@ pub fn admin_configure(
 pub struct EngineConfig {
     /// Persisted autonomous or explicit_maintenance scheduling policy.
     pub physical_erasure_policy: Option<String>,
+    /// Persisted vector retention mode (`"all_revisions"` or `"active_only"`).
+    pub vector_retention: Option<String>,
     /// WAL durability sync mode (`"normal"` or `"full"`).
     pub sync_mode: Option<String>,
     /// WAL replication coordination mode (`"standard"` or `"external_litestream"`).
@@ -221,7 +223,18 @@ impl EngineConfig {
                     )),
                 })
                 .transpose()?,
-            vector_retention: None,
+            vector_retention: self
+                .vector_retention
+                .map(|raw| {
+                    fathomdb_engine::VectorRetentionMode::parse(&raw).ok_or_else(|| {
+                        invalid_config_string(
+                            "vector_retention",
+                            &raw,
+                            "all_revisions or active_only",
+                        )
+                    })
+                })
+                .transpose()?,
             sync_mode: self
                 .sync_mode
                 .map(|raw| match raw.as_str() {

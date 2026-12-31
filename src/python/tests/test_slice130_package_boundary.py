@@ -458,7 +458,8 @@ def test_python_declarations_match_pre_move_baseline_with_approved_deltas() -> N
         "signature": (
             "ActuationOperationV1 = Union[PutCanonicalNodeActuationV1, PutDerivedNodeActuationV1, "
             "PutDerivedEdgeActuationV1, RegisterSourceDependencyActuationV1, "
-            "TransitionLifecycleActuationV1, PutLatestStateActuationV1]"
+            "TransitionLifecycleActuationV1, PutLatestStateActuationV1, "
+            "ActivateStagedSourceActuationV1]"
         ),
     }
     # 0.8.36 Slice 51 (F4 binding parity): FilterTerm adds Property(PropertyPredicate)
@@ -1350,6 +1351,23 @@ class GpuAllocationWitness:
         ),
     )
     for approved_stub, old_stub in wp30b_deltas:
+        assert pre_027_delta_stub.count(approved_stub) == 1
+        pre_027_delta_stub = pre_027_delta_stub.replace(approved_stub, old_stub, 1)
+    # 0.8.40 Slice 50 (NON-ENGINE-PARITY / ADR-0.8.40 #116 & #118) —
+    # CompactReport.vector_chunks_compacted and Engine.vector_retention
+    # (stripped before slice40_day2_deltas removes CompactReport).
+    slice50_0840_deltas = (
+        (
+            "    wal_checkpointed: int\n"
+            "    vector_chunks_compacted: int\n",
+            "    wal_checkpointed: int\n",
+        ),
+        (
+            "    def vector_retention(self) -> str: ...\n",
+            "",
+        ),
+    )
+    for approved_stub, old_stub in slice50_0840_deltas:
         assert pre_027_delta_stub.count(approved_stub) == 1
         pre_027_delta_stub = pre_027_delta_stub.replace(approved_stub, old_stub, 1)
     # 0.8.34 Slice 40 (DAY2-OPS / HITL-5) — BackupReport, CompactReport, Engine.backup & Engine.compact native stub.

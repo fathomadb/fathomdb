@@ -783,6 +783,7 @@ pub struct CompactReport {
     pub wal_busy: u32,
     pub wal_log: u32,
     pub wal_checkpointed: u32,
+    pub vector_chunks_compacted: i64,
 }
 
 impl CompactReport {
@@ -797,6 +798,7 @@ impl CompactReport {
             wal_busy: r.wal_busy,
             wal_log: r.wal_log,
             wal_checkpointed: r.wal_checkpointed,
+            vector_chunks_compacted: u64_to_i64(r.vector_chunks_compacted),
         }
     }
 }

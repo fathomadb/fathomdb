@@ -21,6 +21,7 @@ const ENGINE_NON_COMMAND = new Set([
   "setProfiling",
   "setSlowThresholdMs",
   "status",
+  "vectorRetention",
 ]);
 const PACKAGE_NON_COMMAND = new Set([
   "embedBatchCls",

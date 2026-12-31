@@ -992,6 +992,7 @@ export interface NativeMetricsSnapshot {
 
 interface NativeEngineConfig {
   physicalErasurePolicy?: "autonomous" | "explicit_maintenance";
+  vectorRetention?: "all_revisions" | "active_only";
   syncMode?: "normal" | "full";
   walReplicationMode?: "standard" | "external_litestream";
   embedderPoolSize?: number;
@@ -1122,6 +1123,7 @@ export interface NativeCompactReport {
   walBusy: number;
   walLog: number;
   walCheckpointed: number;
+  vectorChunksCompacted: number;
 }
 
 export interface NativeEngine {
@@ -1261,6 +1263,7 @@ export interface NativeEngine {
   close(): Promise<void>;
   drain(timeoutMs?: number): Promise<void>;
   isReadonly(): boolean;
+  vectorRetention(): string;
   counters(): NativeCounterSnapshot;
   status(): Promise<NativeEngineStatus>;
   metricsSnapshot(): Promise<NativeMetricsSnapshot>;

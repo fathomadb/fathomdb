@@ -194,6 +194,15 @@ export type ActuationOperationV1 =
       collection: string;
       recordKey: string;
       payloadJson: string;
+    }
+  | {
+      type: "activate_staged_source";
+      stagedLogicalId: string;
+      expectedStagedRevisionId: string;
+      supersedeLogicalId?: string | null;
+      expectedSupersededRevisionId?: string | null;
+      reason?: string | null;
+      requireEmbedded?: boolean;
     };
 
 /** Bounded, model-free, caller-decided atomic actuation request. */

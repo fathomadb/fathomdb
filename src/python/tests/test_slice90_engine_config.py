@@ -284,6 +284,9 @@ def test_installed_all_five_values_reach_native_open(tmp_path: Path) -> None:
         ({"wal_replication_mode": "litestream"}, ValueError),
         ({"wal_replication_mode": "STANDARD"}, ValueError),
         ({"wal_replication_mode": 1}, ValueError),
+        ({"vector_retention": "none"}, ValueError),
+        ({"vector_retention": "ACTIVE_ONLY"}, ValueError),
+        ({"vector_retention": 1}, ValueError),
         ({"unknown": 1}, TypeError),
     ],
 )

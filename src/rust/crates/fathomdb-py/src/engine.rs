@@ -180,6 +180,7 @@ pub(super) fn engine_config_from_py(
         if !matches!(
             name.as_str(),
             "physical_erasure_policy"
+                | "vector_retention"
                 | "sync_mode"
                 | "wal_replication_mode"
                 | "scheduler_runtime_threads"
@@ -209,7 +210,12 @@ pub(super) fn engine_config_from_py(
             },
             "autonomous or explicit_maintenance",
         )?,
-        vector_retention: None,
+        vector_retention: optional_engine_config_string(
+            config,
+            "vector_retention",
+            fathomdb_engine::VectorRetentionMode::parse,
+            "all_revisions or active_only",
+        )?,
         sync_mode: optional_engine_config_string(
             config,
             "sync_mode",
@@ -472,6 +478,10 @@ impl PyEngine {
     #[getter]
     pub(super) fn is_readonly(&self) -> bool {
         self.inner.is_readonly()
+    }
+
+    pub(super) fn vector_retention(&self) -> &'static str {
+        self.inner.vector_retention().as_str()
     }
 
     /// Queue immutable intent without changing read visibility.

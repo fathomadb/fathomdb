@@ -89,7 +89,9 @@ _INSTRUMENTATION = frozenset(
 # alongside `_INSTRUMENTATION` so the live-command set is exactly the command
 # verbs. A NEW public command (e.g. `Engine.delete`) is NOT in this exclusion
 # set, so it would enter `live` and fail the subset check (P1).
-_ENGINE_NON_COMMAND = _INSTRUMENTATION | frozenset({"open_report", "path", "config", "is_readonly"})
+_ENGINE_NON_COMMAND = _INSTRUMENTATION | frozenset(
+    {"open_report", "path", "config", "is_readonly", "vector_retention"}
+)
 
 # The permanent recovery-name denylist (the FIVE names). `doctor` is SDK-absent
 # by non-membership in the allowlist (it is a CLI verb), NOT by this denylist.

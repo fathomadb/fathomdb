@@ -61,6 +61,13 @@ def _verify_day2_ops(engine, record_id: str, body: str) -> None:
             raise AssertionError(f"compact grew page count: {compact_report}")
         if compact_report.pages_reclaimed < 0:
             raise AssertionError(f"negative pages_reclaimed: {compact_report}")
+        if (
+            type(compact_report.vector_chunks_compacted) is not int
+            or compact_report.vector_chunks_compacted < 0
+        ):
+            raise AssertionError(
+                f"invalid vector_chunks_compacted: {compact_report.vector_chunks_compacted!r}"
+            )
 
         # 0.8.36 ADR-0.8.36 #105 (H2 carve-out): migrate=True refuses legacy < 41
         # fixtures fail-closed with IncompatibleSchemaVersionError, leaving copies
@@ -334,6 +341,10 @@ def main() -> None:
     body = "registry Python persisted café"
     engine = Engine.open(store, use_default_embedder=False)
     try:
+        if engine.vector_retention() != "all_revisions":
+            raise AssertionError(
+                f"expected default vector_retention() == 'all_revisions', got {engine.vector_retention()!r}"
+            )
         if phase == "reopen":
             reopen_metrics = engine.metrics_snapshot()
             if len(reopen_metrics.write_commit.buckets) != 24 or reopen_metrics.storage_gauges_available is not True:
@@ -370,6 +381,10 @@ def main() -> None:
             try:
                 if ro.is_readonly is not True:
                     raise AssertionError("open_readonly handle must report is_readonly is True")
+                if ro.vector_retention() != "all_revisions":
+                    raise AssertionError(
+                        f"expected ro.vector_retention() == 'all_revisions', got {ro.vector_retention()!r}"
+                    )
                 ro_found = read.get(ro, record_id)
                 if ro_found is None or ro_found.body != body:
                     raise AssertionError("open_readonly handle missing persisted record")

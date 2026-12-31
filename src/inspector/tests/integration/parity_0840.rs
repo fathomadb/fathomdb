@@ -414,3 +414,252 @@ fn parity_0840_read_vector_chunks_clamps_per_row_against_tampered_chunk_cancella
         );
     }
 }
+
+#[test]
+fn scale_admission_allows_over_110k_rows_and_uses_artifact_revision_index_seek() {
+    use fathomdb_engine::{
+        ArtifactRevisionId, CanonicalHash, EmbedderChoice, Engine, SourceLocator, SourceRevisionId,
+        SourceVersionId, WriteProvenanceV1,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = fixtures::database(dir.path());
+    let opened = Engine::open_with_choice(&path, EmbedderChoice::None).unwrap();
+
+    // Seed provenanced source + derived hub/target/edge so graph_serving exercises
+    // _fathomdb_artifact_revisions and _fathomdb_source_links.
+    let src_body = "scale canonical source body with normal length around two hundred bytes for admission verification padding text 0123456789abcdef0123456789abcdef0123456789abcdef";
+    let src_digest: String =
+        Sha256::digest(src_body.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+    let derived = |rev: &str| {
+        WriteProvenanceV1::derived(
+            ArtifactRevisionId::new(rev).unwrap(),
+            SourceVersionId::new("scale-src-v1").unwrap(),
+            SourceRevisionId::new("scale-src-r1").unwrap(),
+            SourceLocator::whole_body(),
+            CanonicalHash::sha256(src_digest.clone()).unwrap(),
+        )
+    };
+    opened
+        .engine
+        .write(&[fixtures::provenanced_node(
+            Some("scale-src"),
+            src_body,
+            "fixture:scale-is10",
+            None,
+            WriteProvenanceV1::canonical(
+                ArtifactRevisionId::new("scale-src-r1").unwrap(),
+                SourceVersionId::new("scale-src-v1").unwrap(),
+            ),
+        )])
+        .unwrap();
+    opened
+        .engine
+        .write(&[
+            fixtures::provenanced_node(
+                Some("scale-hub"),
+                "scalebeacon hub node with normal ~200 byte body for scale admission testing padding 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                "fixture:scale-is10",
+                None,
+                derived("scale-hub-r1"),
+            ),
+            fixtures::provenanced_node(
+                Some("scale-target-0"),
+                "scale target node with normal ~200 byte body for scale admission testing padding 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                "fixture:scale-is10",
+                None,
+                derived("scale-target-0-r1"),
+            ),
+            fixtures::provenanced_edge(
+                "links",
+                "scale-hub",
+                "scale-target-0",
+                "fixture:scale-is10",
+                Some("scale-hub-edge-0"),
+                None,
+                None,
+                None,
+                None,
+                derived("scale-hub-edge-0-r1"),
+            ),
+        ])
+        .unwrap();
+
+    // Write 250 normal ~200 B body nodes via Engine (populates canonical_nodes + search_index +
+    // search_index_v2 with real Engine FTS materialization).
+    let normal_nodes: Vec<_> = (0..250_usize)
+        .map(|i| {
+            let keyword = if i < 5 { "scalebeacon" } else { "normalterm" };
+            fixtures::node(
+                &format!("scale-n-{i}"),
+                &format!(
+                    "{keyword} node {i:05} normal body content padding to roughly two hundred bytes for realistic Schema 42 scale admission verification 0123456789abcdef0123456789abcdef"
+                ),
+            )
+        })
+        .collect();
+    opened.engine.write(&normal_nodes).unwrap();
+    opened.engine.close().unwrap();
+
+    // Batch-insert 110,000 bodyless edges in one SQLite transaction using the Schema 42
+    // coalescing protocol (setting coalescing=0 before the final row so visibility watermarks
+    // advance cleanly) so total rows across both the 4 graph_admission tables and the 6
+    // lexical_admission tables exceed 110,000 while keeping test execution fast (~1s).
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let base_cursor: i64 = conn
+            .query_row(
+                "SELECT MAX(c) FROM (\
+                     SELECT COALESCE(MAX(write_cursor), 0) AS c FROM canonical_nodes \
+                     UNION ALL \
+                     SELECT COALESCE(MAX(write_cursor), 0) AS c FROM canonical_edges\
+                 )",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        conn.execute_batch(
+            "PRAGMA synchronous = OFF; BEGIN; \
+             UPDATE _fathomdb_read_visibility_state SET coalescing = 1 WHERE singleton = 1;",
+        )
+        .unwrap();
+        conn.execute(
+            "WITH RECURSIVE cnt(x) AS (\
+                 SELECT 1 \
+                 UNION ALL \
+                 SELECT x + 1 FROM cnt WHERE x < 109999\
+             ) \
+             INSERT INTO canonical_edges(\
+                 write_cursor, kind, from_id, to_id, source_id, logical_id, body, scope\
+             ) \
+             SELECT ?1 + x, 'bulk', 'scale-n-' || (x % 250), 'scale-n-' || ((x + 1) % 250), \
+                    'fixture:scale-is10', 'scale-e-' || x, NULL, '' \
+             FROM cnt",
+            [base_cursor],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE _fathomdb_read_visibility_state SET coalescing = 0 WHERE singleton = 1",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO canonical_edges(\
+                 write_cursor, kind, from_id, to_id, source_id, logical_id, body, scope\
+             ) VALUES (?1, 'bulk', 'scale-n-0', 'scale-n-1', 'fixture:scale-is10', 'scale-e-110000', NULL, '')",
+            [base_cursor + 110_000],
+        )
+        .unwrap();
+        conn.execute_batch("COMMIT; PRAGMA synchronous = NORMAL; PRAGMA wal_checkpoint(TRUNCATE);")
+            .unwrap();
+    }
+
+    // Confirm real row counts exceed 110,000 across the admission tables and verify EXPLAIN QUERY PLAN.
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let graph_rows: u64 = conn
+            .query_row(
+                "SELECT (SELECT count(*) FROM canonical_nodes) \
+                      + (SELECT count(*) FROM canonical_edges) \
+                      + (SELECT count(*) FROM _fathomdb_artifact_revisions) \
+                      + (SELECT count(*) FROM _fathomdb_source_links)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(graph_rows > 110_000, "expected >110k graph rows, got {graph_rows}");
+        let lexical_rows: u64 = conn
+            .query_row(
+                "SELECT (SELECT count(*) FROM canonical_nodes) \
+                      + (SELECT count(*) FROM canonical_edges) \
+                      + (SELECT count(*) FROM search_index_content) \
+                      + (SELECT count(*) FROM search_index_edges_content) \
+                      + (SELECT count(*) FROM search_index_v2_content) \
+                      + (SELECT count(*) FROM property_search_index_content)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(lexical_rows > 110_000, "expected >110k lexical rows, got {lexical_rows}");
+
+        // Verify graph_admission's canonical_nodes EXISTS subquery seeks _fathomdb_artifact_revisions by index.
+        let eqp_sql =
+            format!("EXPLAIN QUERY PLAN {}", crate::storage::graph::GRAPH_ADMISSION_NODES_SQL);
+        let mut stmt = conn.prepare(&eqp_sql).unwrap();
+        let details: Vec<String> = stmt
+            .query_map([], |row| row.get::<_, String>(3))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        let joined = details.join("\n");
+        assert!(
+            details.iter().any(|d| d.contains("SEARCH")
+                && d.contains("_fathomdb_artifact_revisions")
+                && d.contains("INDEX")),
+            "expected index SEARCH on _fathomdb_artifact_revisions, got:\n{joined}"
+        );
+        assert!(
+            !details
+                .iter()
+                .any(|d| d.contains("SCAN") && d.contains("_fathomdb_artifact_revisions")),
+            "unexpected full SCAN on _fathomdb_artifact_revisions:\n{joined}"
+        );
+    }
+
+    let mut reader = Reader::new(Session::attach(&path, Policy::default()).unwrap());
+
+    // 1. Lexical Route::Body must succeed with status: "complete".
+    let lex = dispatch(
+        &mut reader,
+        json!({
+            "op": "lexical",
+            "route": "body",
+            "query": "scalebeacon",
+            "property": null,
+            "filter": {},
+            "view": {},
+            "limit": 10,
+        }),
+    )
+    .expect("lexical Route::Body must succeed on >110k-row normal store");
+    assert_eq!(lex["status"], "complete");
+    assert!(
+        !lex["items"].as_array().unwrap().is_empty(),
+        "expected lexical hits on scalebeacon: {lex}"
+    );
+    let lex_charged_bytes_str = lex["admission"]["charged_bytes"]
+        .as_str()
+        .expect("lexical admission charged_bytes must be a string");
+    let lex_charged_bytes: u64 =
+        lex_charged_bytes_str.parse().expect("lexical admission charged_bytes must parse as u64");
+    assert!(
+        lex_charged_bytes <= 64 * 1024 * 1024,
+        "expected lexical charged_bytes <= 64 MiB, got {lex_charged_bytes}"
+    );
+    assert!(
+        lex["admission"]["charged_rows"].as_u64().unwrap() > 110_000,
+        "expected lexical charged_rows > 110_000, got {}",
+        lex["admission"]["charged_rows"]
+    );
+
+    // 2. graph_serving must succeed with status: "complete".
+    let hub_handle = find_node_handle(&mut reader, "scale-hub", Some(""));
+    let graph = dispatch(
+        &mut reader,
+        json!({
+            "op": "graph_serving",
+            "handle": hub_handle,
+            "direction": "outgoing",
+            "kind": "links",
+            "depth": 1,
+        }),
+    )
+    .expect("graph_serving must succeed on >110k-row normal store");
+    assert_eq!(graph["status"], "complete");
+    assert_eq!(graph["items"].as_array().unwrap().len(), 1);
+    assert_eq!(graph["items"][0]["target"]["logical_id"], "scale-target-0");
+    assert!(graph["admission"]["rows"].as_u64().unwrap() > 110_000);
+    assert!(graph["admission"]["charged_bytes"].as_u64().unwrap() <= 64 * 1024 * 1024);
+
+    reader.session.close().unwrap();
+}

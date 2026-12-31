@@ -96,9 +96,7 @@ human disposition to 9 and only individually approved prework implementation
 to conditional 10. Features occupy 20/30/40/50, comparison and coordinated
 interactions 60, and final installed/integrated qualification 70. The
 legacy allocation remains historical input; the current
-master maps every M01–M40 owner, including comparison INS-05.7–05.10/M40. Initial support is current compiled schema,
-local attachment with external writers stopped, Engine startup allowed,
-inspection-only controls and cached query models.
+master maps every M01–M40 owner, including comparison INS-05.7–05.10/M40. Initial 0.2.0 support required external writers stopped with Engine startup allowed; since `0.8.38`, Inspector uses `Engine::open_readonly` to coexist live alongside one active FathomDB writer (including a nonempty `-wal`) via shared `<db>.rlock` or open clean lockfile-free / `0555` read-only snapshots via gated `immutable=1`, starting zero background writer, projection, or cleanup workers, while keeping inspection-only controls and cached query models.
 The owner adopted D-01 defaults and launch overrides on 2026-10-30; see
 [the policy](requirements.md#adopted-operator-disclosure-policy--d-01-2026-10-30).
 Narrow local export of still-retained erasure-pending content with
@@ -134,8 +132,8 @@ completed full-view release. The [backlog](BACKLOG.md) owns actionable detail.
 | RM-02 | Deeper lexical inspection | Inactive/historical lexical structures beyond supported active routes. | Their semantics and retention/disclosure policy can be supported. |
 | RM-03 | Data summaries | Role-distribution dashboards and dedicated engine-derived aggregate counters. | Observed usage justifies summaries beyond clear labels/scoped counts. |
 | RM-04 | Compatibility | Older-schema read adapters and a historical-file compatibility corpus. | Explicit supported versions and non-mutating reads are designed. |
-| RM-05 | Availability | Attachment with initially nonempty WAL/journal; distinct from WAL created by an admitted Engine. | Separate admission, snapshot, and preservation validation exists. |
-| RM-06 | Availability | Live attachment to an actively writing application. | Supported integration and consistency model; no product-lock bypass. |
+| RM-05 | Availability | Delivered in `0.8.38` for FathomDB nonempty `-wal` coexistence via `Engine::open_readonly` + shared `<db>.rlock` (writable directories), and separately for clean lockfile-free / `0555` read-only snapshots via gated `immutable=1` (no `-shm` / nonempty `-wal`). Nonempty rollback `-journal` and raw external SQLite writers bypassing `.lock`/`.rlock` remain refused. | Closed for FathomDB WAL coexistence and clean `immutable=1` snapshots; rollback-journal or non-FathomDB writer support remains out of scope without a separate contract. |
+| RM-06 | Availability | Delivered in `0.8.38` for live FathomDB writer coexistence via `Engine::open_readonly` + shared `<db>.rlock` (per-request committed snapshots; live `database_backup` supported, offline `database_export` fails closed when `.lock` is held). Session-wide frozen forensic snapshot pinning across live writers remains deferred. | Any future session-wide forensic snapshot pinning needs a consistency and WAL-growth contract that does not starve writer checkpointing or bypass `.lock`/`.rlock`. |
 | RM-07 | Consolidation | Agent-access snippet integration or cross-service session consolidation beyond the carried reuse assessment. | Source-grounded benefit; no forced consolidation or assumed sibling-branch dependency. |
 | RM-08 | Exploration depth | Exhaustive field/schema inference, statistical distributions, and broader predicates. | Concrete user tasks justify bounded execution and semantics. |
 | RM-09 | Investigation workflow | Persistent investigation workspaces, reproducible saved sessions, and general export/share workflows beyond the narrow erasure-pending export. | Privacy, state lifetime, stale-reference, and portability contracts are defined. |

@@ -506,84 +506,259 @@ impl Reader {
 
 impl Reader {
     pub(super) fn lexical_admission(&mut self, query: &Query) -> Result<Value, &'static str> {
-        const ROW_CAP: u64 = 100000;
+        use crate::admission::{decode_sql_aggregate_u64, map_admission_query_err};
+        const ROW_CAP: u64 = 100_000;
         const BYTE_CAP: u64 = 64 * 1024 * 1024;
         const VALUE_CAP: u64 = 16 * 1024 * 1024;
-        let c = self.session.connection()?;
+        const OVERSIZED_ROW_THRESHOLD: u64 = 65_536;
+        // Matches `SEARCH_RERANK_LIMIT = 10` in the Engine's text-only RRF route.
+        const SEARCH_RERANK_LIMIT: usize = 10;
+
+        let c = self.session.admission_connection()?;
         let context = self.context(&c)?;
-        let mut rows = 0_u64;
-        let mut bytes = 0_u64;
-        let mut node_rows = 0_u64;
-        let mut node_bytes = 0_u64;
-        for (table, columns) in [
-            ("canonical_nodes", &["body", "properties", "kind", "logical_id", "source_id"][..]),
-            ("canonical_edges", &["body", "properties", "kind", "logical_id", "source_id"][..]),
-            ("search_index_content", &["c0", "c1"][..]),
-            ("search_index_edges_content", &["c0", "c1"][..]),
-            ("search_index_v2_content", &["c0", "c1", "c2"][..]),
-            ("property_search_index_content", &["c0", "c1"][..]),
-        ] {
-            let lengths = columns
-                .iter()
-                .map(|col| format!("COALESCE(octet_length({col}),0)"))
-                .collect::<Vec<_>>()
-                .join(",");
-            let mut statement = c
-                .prepare(&format!("SELECT {lengths} FROM {table} LIMIT 100000"))
-                .map_err(|_| "storage")?;
-            let mut records = statement.query([]).map_err(|_| "storage")?;
-            while let Some(row) = records.next().map_err(|_| "budget_exhausted")? {
-                rows = rows.checked_add(1).ok_or("budget_exhausted")?;
-                if rows >= ROW_CAP {
-                    return Err("budget_exhausted");
-                }
-                let mut length = 512_u64;
-                for index in 0..columns.len() {
-                    let n: u64 = row.get(index).map_err(|_| "storage")?;
-                    if n > VALUE_CAP {
-                        return Err("budget_exhausted");
-                    }
-                    length = length.checked_add(n).ok_or("budget_exhausted")?;
-                }
-                bytes = bytes.checked_add(length).ok_or("budget_exhausted")?;
-                if bytes > BYTE_CAP {
-                    return Err("budget_exhausted");
-                }
-                if table == "canonical_nodes" {
-                    node_rows += 1;
-                    node_bytes += length;
-                }
-            }
+
+        let query_three = |sql: &str| -> Result<(u64, u64, u64), &'static str> {
+            c.query_row(sql, [], |row| {
+                Ok((|| -> Result<_, &'static str> {
+                    Ok((
+                        decode_sql_aggregate_u64(row, 0)?,
+                        decode_sql_aggregate_u64(row, 1)?,
+                        decode_sql_aggregate_u64(row, 2)?,
+                    ))
+                })())
+            })
+            .map_err(map_admission_query_err)?
+        };
+        let query_five = |sql: &str| -> Result<(u64, u64, u64, u64, u64), &'static str> {
+            c.query_row(sql, [], |row| {
+                Ok((|| -> Result<_, &'static str> {
+                    Ok((
+                        decode_sql_aggregate_u64(row, 0)?,
+                        decode_sql_aggregate_u64(row, 1)?,
+                        decode_sql_aggregate_u64(row, 2)?,
+                        decode_sql_aggregate_u64(row, 3)?,
+                        decode_sql_aggregate_u64(row, 4)?,
+                    ))
+                })())
+            })
+            .map_err(map_admission_query_err)?
+        };
+        let fts_three_col_five_sql = |table: &str| {
+            format!(
+                "SELECT COUNT(*), \
+                        COALESCE(SUM(row_bytes), 0), \
+                        COALESCE(MAX(row_bytes), 0), \
+                        COALESCE(SUM(CASE WHEN row_bytes > {OVERSIZED_ROW_THRESHOLD} THEN row_bytes ELSE 0 END), 0), \
+                        COALESCE(MAX(max_col), 0) \
+                 FROM ( \
+                     SELECT (v0 + v1 + v2 + 512) AS row_bytes, \
+                            MAX(v0, v1, v2) AS max_col \
+                     FROM ( \
+                         SELECT COALESCE(octet_length(c0),0) AS v0, \
+                                COALESCE(octet_length(c1),0) AS v1, \
+                                COALESCE(octet_length(c2),0) AS v2 \
+                         FROM {table} \
+                     ) \
+                 )"
+            )
+        };
+
+        // 1. canonical_nodes (single pass)
+        let (node_rows, node_bytes, node_max_row, node_oversized, node_max_val) = query_five(
+            &format!(
+                "SELECT COUNT(*), \
+                        COALESCE(SUM(row_bytes), 0), \
+                        COALESCE(MAX(row_bytes), 0), \
+                        COALESCE(SUM(CASE WHEN row_bytes > {OVERSIZED_ROW_THRESHOLD} THEN row_bytes ELSE 0 END), 0), \
+                        COALESCE(MAX(max_col), 0) \
+                 FROM ( \
+                     SELECT (b + p + k + l + s + 512) AS row_bytes, \
+                            MAX(b, p, k, l, s) AS max_col \
+                     FROM ( \
+                         SELECT COALESCE(octet_length(body),0) AS b, \
+                                COALESCE(octet_length(properties),0) AS p, \
+                                COALESCE(octet_length(kind),0) AS k, \
+                                COALESCE(octet_length(logical_id),0) AS l, \
+                                COALESCE(octet_length(source_id),0) AS s \
+                         FROM canonical_nodes \
+                     ) \
+                 )"
+            ),
+        )?;
+
+        // 2. canonical_edges (single pass — folds body IS NOT NULL full-row edge-FTS mass and
+        //    checks every column of all edges including bodyless properties against VALUE_CAP)
+        let (edge_rows, edge_fts_canonical_bytes, edge_max_val) = query_three(
+            "SELECT COUNT(*), \
+                    COALESCE(SUM(CASE WHEN has_body THEN (b + p + k + l + s + 512) ELSE 0 END), 0), \
+                    COALESCE(MAX(MAX(b, p, k, l, s)), 0) \
+             FROM ( \
+                 SELECT (body IS NOT NULL) AS has_body, \
+                        COALESCE(octet_length(body),0) AS b, \
+                        COALESCE(octet_length(properties),0) AS p, \
+                        COALESCE(octet_length(kind),0) AS k, \
+                        COALESCE(octet_length(logical_id),0) AS l, \
+                        COALESCE(octet_length(source_id),0) AS s \
+                 FROM canonical_edges \
+             )",
+        )?;
+
+        // 3. search_index_content (c0, c1, c2)
+        let (fts_rows, fts_bytes, fts_max_row, fts_oversized, fts_max_val) =
+            query_five(&fts_three_col_five_sql("search_index_content"))?;
+
+        // 4. search_index_edges_content (c0, c1, c2)
+        let (edge_fts_rows, edge_fts_shadow_bytes, edge_fts_max_val) = query_three(
+            "SELECT COUNT(*), \
+                    COALESCE(SUM(v0 + v1 + v2 + 512), 0), \
+                    COALESCE(MAX(MAX(v0, v1, v2)), 0) \
+             FROM ( \
+                 SELECT COALESCE(octet_length(c0),0) AS v0, \
+                        COALESCE(octet_length(c1),0) AS v1, \
+                        COALESCE(octet_length(c2),0) AS v2 \
+                 FROM search_index_edges_content \
+             )",
+        )?;
+
+        // 5. search_index_v2_content (c0, c1, c2, c3)
+        let (v2_rows, v2_bytes, v2_max_val) = query_three(
+            "SELECT COUNT(*), \
+                    COALESCE(SUM(v0 + v1 + v2 + v3 + 512), 0), \
+                    COALESCE(MAX(MAX(v0, v1, v2, v3)), 0) \
+             FROM ( \
+                 SELECT COALESCE(octet_length(c0),0) AS v0, \
+                        COALESCE(octet_length(c1),0) AS v1, \
+                        COALESCE(octet_length(c2),0) AS v2, \
+                        COALESCE(octet_length(c3),0) AS v3 \
+                 FROM search_index_v2_content \
+             )",
+        )?;
+
+        // 6. property_search_index_content (c0, c1, c2)
+        let (prop_fts_rows, prop_fts_bytes, prop_fts_max_row, prop_fts_oversized, prop_fts_max_val) =
+            query_five(&fts_three_col_five_sql("property_search_index_content"))?;
+
+        // Per-value cap across all 6 tables (including bodyless edge properties and FTS UNINDEXED cols).
+        let max_val = node_max_val
+            .max(edge_max_val)
+            .max(fts_max_val)
+            .max(edge_fts_max_val)
+            .max(v2_max_val)
+            .max(prop_fts_max_val);
+        if max_val > VALUE_CAP {
+            return Err("budget_exhausted");
         }
-        if query.route == Route::Property
-            && (query.view.include_inactive || query.view.include_superseded)
-        {
-            let mut count = 0_u64;
-            let mut names = 0_u64;
-            let mut statement=c.prepare("SELECT octet_length(name) FROM _fathomdb_projection_registry WHERE fts_tokenizer IS NOT NULL LIMIT 100000").map_err(|_|"storage")?;
-            let mut declarations = statement.query([]).map_err(|_| "storage")?;
-            while let Some(row) = declarations.next().map_err(|_| "budget_exhausted")? {
-                count += 1;
-                if count >= ROW_CAP {
-                    return Err("budget_exhausted");
-                }
-                names = names
-                    .checked_add(row.get::<_, u64>(0).map_err(|_| "storage")?)
-                    .ok_or("budget_exhausted")?;
-            }
-            rows = rows
-                .checked_add(node_rows.checked_mul(count).ok_or("budget_exhausted")?)
-                .ok_or("budget_exhausted")?;
-            bytes = bytes
-                .checked_add(node_bytes.checked_mul(count).ok_or("budget_exhausted")?)
-                .and_then(|b| node_rows.checked_mul(names).and_then(|n| b.checked_add(n)))
-                .ok_or("budget_exhausted")?;
-            if rows >= ROW_CAP || bytes > BYTE_CAP {
+
+        let (charged_rows, charged_bytes) = if query.route == Route::Bm25f {
+            if v2_bytes > BYTE_CAP {
                 return Err("budget_exhausted");
             }
-        }
+            (v2_rows, v2_bytes)
+        } else if query.route == Route::Property
+            && (query.view.include_inactive || query.view.include_superseded)
+        {
+            let (alias_count, alias_name_bytes) = c
+                .query_row(
+                    "SELECT COUNT(*), COALESCE(SUM(COALESCE(octet_length(name), 0)), 0) \
+                     FROM _fathomdb_projection_registry WHERE fts_tokenizer IS NOT NULL",
+                    [],
+                    |row| {
+                        Ok((|| -> Result<_, &'static str> {
+                            Ok((
+                                decode_sql_aggregate_u64(row, 0)?,
+                                decode_sql_aggregate_u64(row, 1)?,
+                            ))
+                        })())
+                    },
+                )
+                .map_err(map_admission_query_err)??;
+            if alias_count >= ROW_CAP {
+                return Err("budget_exhausted");
+            }
+            let multiplier = alias_count.checked_add(1).ok_or("budget_exhausted")?;
+            let relaxed_rows = prop_fts_rows
+                .checked_add(node_rows.checked_mul(multiplier).ok_or("budget_exhausted")?)
+                .ok_or("budget_exhausted")?;
+            let relaxed_bytes = prop_fts_bytes
+                .checked_add(node_bytes.checked_mul(multiplier).ok_or("budget_exhausted")?)
+                .and_then(|b| {
+                    node_rows.checked_mul(alias_name_bytes).and_then(|n| b.checked_add(n))
+                })
+                .ok_or("budget_exhausted")?;
+            if relaxed_rows >= ROW_CAP || relaxed_bytes > BYTE_CAP {
+                return Err("budget_exhausted");
+            }
+            (relaxed_rows, relaxed_bytes)
+        } else {
+            // If search_index_edges is non-empty, also bound tampered rows pointing at bodyless
+            // canonical_edges carrying large properties (zero cost on bodyless-edge stores).
+            let joined_edge_bytes = if edge_fts_rows > 0 {
+                c.query_row(
+                    "SELECT COALESCE(SUM(\
+                         COALESCE(octet_length(ce.body),0) \
+                         + COALESCE(octet_length(ce.properties),0) \
+                         + COALESCE(octet_length(ce.kind),0) \
+                         + COALESCE(octet_length(ce.logical_id),0) \
+                         + COALESCE(octet_length(ce.source_id),0) \
+                         + 512\
+                     ), 0) \
+                     FROM search_index_edges sei \
+                     JOIN canonical_edges ce ON ce.write_cursor = sei.write_cursor",
+                    [],
+                    |row| Ok(decode_sql_aggregate_u64(row, 0)),
+                )
+                .map_err(map_admission_query_err)??
+            } else {
+                0
+            };
+            let edge_fts_bytes = edge_fts_canonical_bytes
+                .max(joined_edge_bytes)
+                .checked_add(edge_fts_shadow_bytes)
+                .ok_or("budget_exhausted")?;
+            if edge_fts_bytes > BYTE_CAP {
+                return Err("budget_exhausted");
+            }
+            let non_edge_relevant_bytes = node_bytes
+                .checked_add(fts_bytes)
+                .and_then(|v| v.checked_add(prop_fts_bytes))
+                .ok_or("budget_exhausted")?;
+            let non_edge_oversized = node_oversized
+                .checked_add(fts_oversized)
+                .and_then(|v| v.checked_add(prop_fts_oversized))
+                .ok_or("budget_exhausted")?;
+            if non_edge_oversized > BYTE_CAP {
+                return Err("budget_exhausted");
+            }
+            let non_edge_max_row = node_max_row.max(fts_max_row).max(prop_fts_max_row);
+            let effective_limit = if query.route == Route::Body {
+                query.limit.max(SEARCH_RERANK_LIMIT)
+            } else {
+                query.limit
+            };
+            let limit = u64::try_from(effective_limit).map_err(|_| "budget_exhausted")?;
+            let non_edge_hydration = non_edge_max_row
+                .checked_mul(limit)
+                .ok_or("budget_exhausted")?
+                .min(non_edge_relevant_bytes);
+            let charged_bytes = non_edge_hydration
+                .max(non_edge_oversized)
+                .checked_add(edge_fts_bytes)
+                .ok_or("budget_exhausted")?;
+            if charged_bytes > BYTE_CAP {
+                return Err("budget_exhausted");
+            }
+            let total_rows = node_rows
+                .checked_add(edge_rows)
+                .and_then(|v| v.checked_add(fts_rows))
+                .and_then(|v| v.checked_add(edge_fts_rows))
+                .and_then(|v| v.checked_add(v2_rows))
+                .and_then(|v| v.checked_add(prop_fts_rows))
+                .ok_or("budget_exhausted")?;
+            (total_rows, charged_bytes)
+        };
+
         Ok(
-            json!({"context":Self::finished(context),"scope":"before_native_call; separate_read","strategy":"conservative_stored_text_and_relaxed_property_scratch","charged_rows":rows,"charged_bytes":bytes.to_string(),"row_cap":ROW_CAP,"byte_cap":BYTE_CAP,"per_value_byte_cap":VALUE_CAP,"whole_payload_preload":false}),
+            json!({"context":Self::finished(context),"scope":"before_native_call; separate_read","strategy":"conservative_stored_text_and_relaxed_property_scratch","charged_rows":charged_rows,"charged_bytes":charged_bytes.to_string(),"row_cap":ROW_CAP,"byte_cap":BYTE_CAP,"per_value_byte_cap":VALUE_CAP,"whole_payload_preload":false}),
         )
     }
 }

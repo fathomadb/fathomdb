@@ -1188,3 +1188,161 @@ fn worker_tree_properties_and_historical_as_of_validation_preserve_session() {
     assert_eq!(hist_serving["items"].as_array().unwrap().len(), 1);
     w.close().unwrap();
 }
+
+#[test]
+fn parity_0840_active_only_database_export_honors_d01_and_roundtrips_vector_retention() {
+    use fathomdb_engine::{
+        decode_manifest_v2, import_logical_archive_v2, EmbedderChoice, Engine, EngineConfig,
+        ImportAutoVacuum, LogicalImportV2Options, PhysicalErasurePolicy, PhysicalErasureSelector,
+        QueueResult, VectorRetentionMode,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = fixtures::parity_0840(dir.path());
+    let scratch = tempfile::tempdir().unwrap();
+    let out_dir = tempfile::tempdir().unwrap();
+    let exe = Path::new(env!("CARGO_BIN_EXE_fathomdb-inspector"));
+    let default_policy =
+        json!({"no_show_inactive": false, "show_erased": false, "show_payloads": false});
+
+    let mut worker = OwnedWorker::spawn(
+        exe,
+        scratch.path(),
+        json!({"path": path.to_string_lossy(), "policy": default_policy}),
+    )
+    .expect("spawn inspector worker on parity_0840");
+
+    // (a1) D-01 guard: include_audit: true must be refused without --show-erased.
+    let audit_dest = out_dir.path().join("refused-audit");
+    let audit_err = worker
+        .call(json!({
+            "op": "database_export",
+            "destination": audit_dest.to_string_lossy(),
+            "format": "dir",
+            "include_vectors": false,
+            "include_audit": true,
+        }))
+        .unwrap_err();
+    assert_eq!(audit_err.error, "refused", "include_audit must be refused without --show-erased");
+    assert!(!audit_dest.exists());
+
+    // (b) Both include_vectors: true and false emit "vector_retention": "active_only" in
+    //     both the database_export response and the decoded manifest.json.
+    for (include_vectors, reuse_vectors, label) in
+        [(true, true, "with-vectors"), (false, false, "without-vectors")]
+    {
+        let dest = out_dir.path().join(format!("export-{label}"));
+        let resp = worker
+            .call(json!({
+                "op": "database_export",
+                "destination": dest.to_string_lossy(),
+                "format": "dir",
+                "include_vectors": include_vectors,
+                "include_audit": false,
+            }))
+            .unwrap_or_else(|e| panic!("database_export ({label}) failed: {e:?}"));
+        assert_eq!(resp["status"], "complete");
+        assert_eq!(
+            resp["vector_retention"], "active_only",
+            "database_export response ({label}) must report vector_retention=active_only: {resp}"
+        );
+        let vectors_exported = resp["vectors_exported"].as_u64().expect("vectors_exported u64");
+        if include_vectors {
+            assert!(
+                vectors_exported > 0,
+                "expected vectors_exported > 0 for include_vectors=true, got {resp}"
+            );
+        } else {
+            assert_eq!(
+                vectors_exported, 0,
+                "expected vectors_exported == 0 for include_vectors=false, got {resp}"
+            );
+        }
+
+        let manifest_bytes = std::fs::read(dest.join("manifest.json")).unwrap();
+        let manifest = decode_manifest_v2(&manifest_bytes).expect("decode manifest.json");
+        assert_eq!(
+            manifest.embedder_identity.as_ref().map(|id| id.vector_retention.as_str()),
+            Some("active_only"),
+            "decoded manifest.json ({label}) must report vector_retention=active_only"
+        );
+
+        // (c) Offline import_logical_archive_v2 round-trip reopens in Inspector with "active_only".
+        let import_dir = tempfile::tempdir().unwrap();
+        let imported_db = import_dir.path().join(format!("imported-{label}.sqlite"));
+        let import_report = import_logical_archive_v2(
+            &dest,
+            &imported_db,
+            LogicalImportV2Options {
+                reuse_vectors,
+                auto_vacuum: ImportAutoVacuum::Incremental,
+                expected_embedder: None,
+            },
+        )
+        .unwrap_or_else(|e| panic!("import_logical_archive_v2 ({label}) failed: {e:?}"));
+        assert_eq!(import_report.target_schema_version, fathomdb_schema::SCHEMA_VERSION);
+
+        let mut reopened = OwnedWorker::spawn(
+            exe,
+            scratch.path(),
+            json!({"path": imported_db.to_string_lossy(), "policy": default_policy}),
+        )
+        .expect("spawn inspector worker on imported active-only DB");
+        let cat = reopened.call(json!({"op": "catalog"})).expect("catalog on imported DB");
+        assert_eq!(
+            cat["database"]["vector_retention"], "active_only",
+            "reopened imported DB ({label}) must report vector_retention=active_only"
+        );
+        reopened.close().unwrap();
+    }
+    worker.close().unwrap();
+
+    // (a2) D-01 / HITL-3 guard: queued erasure on an ActiveOnly DB refuses database_export.
+    let queued_dir = tempfile::tempdir().unwrap();
+    let queued_db = queued_dir.path().join("active-only-queued.sqlite");
+    {
+        let cfg = EngineConfig {
+            physical_erasure_policy: Some(PhysicalErasurePolicy::ExplicitMaintenance),
+            ..EngineConfig::default().with_vector_retention(VectorRetentionMode::ActiveOnly)
+        };
+        let engine = std::sync::Arc::new(
+            Engine::open_with_choice_and_config(&queued_db, EmbedderChoice::None, cfg)
+                .unwrap()
+                .engine,
+        );
+        engine.write(&[fixtures::node("queued-ao", "queued active-only body")]).unwrap();
+        let mut maint = engine.begin_erasure_maintenance(1000).unwrap();
+        match maint
+            .queue_physical_erasure(
+                PhysicalErasureSelector::SourceAllAtCut { source_id: "fixture:source".into() },
+                "abcdef0123456789abcdef0123456789",
+            )
+            .unwrap()
+        {
+            QueueResult::Accepted { .. } => {}
+            other => panic!("expected Accepted queue result, got {other:?}"),
+        }
+        maint.close().unwrap();
+        drop(maint);
+        engine.close().unwrap();
+    }
+    let mut queued_worker = OwnedWorker::spawn(
+        exe,
+        scratch.path(),
+        json!({"path": queued_db.to_string_lossy(), "policy": default_policy}),
+    )
+    .expect("spawn inspector worker on active-only queued DB");
+    let queued_dest = out_dir.path().join("refused-queued");
+    let queued_err = queued_worker
+        .call(json!({
+            "op": "database_export",
+            "destination": queued_dest.to_string_lossy(),
+            "format": "dir",
+            "include_vectors": false,
+            "include_audit": false,
+        }))
+        .unwrap_err();
+    assert_eq!(queued_err.error, "queued_erasure_pending");
+    assert!(!queued_dest.exists());
+    queued_worker.close().unwrap();
+}

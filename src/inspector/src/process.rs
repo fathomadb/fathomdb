@@ -500,6 +500,10 @@ impl OwnedWorker {
             "include_vectors": report.include_vectors,
             "include_audit": report.include_audit,
             "vectors_exported": vectors_exported,
+            "vector_retention": manifest
+                .embedder_identity
+                .as_ref()
+                .map(|id| id.vector_retention.as_str()),
         }))
     }
     fn export(&mut self, request: Value) -> Result<Value, Failure> {

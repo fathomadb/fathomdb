@@ -1,6 +1,9 @@
 #[cfg(test)]
 use crate::admission::admit;
-use crate::admission::{fingerprint, readonly, Admitted, Fingerprint};
+use crate::admission::{
+    fingerprint, readonly, readonly_with_tick_limit, Admitted, Fingerprint,
+    ADMISSION_READONLY_TICK_LIMIT, DEFAULT_READONLY_TICK_LIMIT,
+};
 use crate::failure::Failure;
 use crate::policy::Policy;
 use fathomdb_engine::{EmbedderChoice, Engine, EngineConfig, EngineOpenError, ScopePolicy};
@@ -294,6 +297,12 @@ impl Session {
         Ok(())
     }
     pub(crate) fn connection(&self) -> Result<ReadConnection, &'static str> {
+        self.open_connection(DEFAULT_READONLY_TICK_LIMIT)
+    }
+    pub(crate) fn admission_connection(&self) -> Result<ReadConnection, &'static str> {
+        self.open_connection(ADMISSION_READONLY_TICK_LIMIT)
+    }
+    fn open_connection(&self, max_ticks: u64) -> Result<ReadConnection, &'static str> {
         if self.engine.is_none() {
             return Err("attachment_expired");
         }
@@ -302,7 +311,7 @@ impl Session {
         if fingerprint(&self.path).map_err(|_| "attachment_expired")? != self.fingerprint {
             return Err("attachment_expired");
         }
-        let c = readonly(&self.path, self.immutable)?;
+        let c = readonly_with_tick_limit(&self.path, self.immutable, max_ticks)?;
         c.execute_batch("BEGIN").map_err(|_| "storage")?;
         let version: u32 = c
             .pragma_query_value(None, "user_version", |r| r.get(0))

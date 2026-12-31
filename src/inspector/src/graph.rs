@@ -838,100 +838,142 @@ impl Reader {
     }
 }
 
+pub(crate) const GRAPH_ADMISSION_NODES_SQL: &str = "\
+    SELECT COUNT(*), \
+           COALESCE(SUM(payload_bytes + meta_bytes + 640), 0), \
+           COALESCE(MAX(payload_bytes), 0), \
+           COALESCE(MAX(source_body_bytes), 0), \
+           COALESCE(MAX(meta_bytes), 0) \
+    FROM ( \
+        SELECT (b + p) AS payload_bytes, \
+               (k + l + s) AS meta_bytes, \
+               CASE WHEN is_source THEN b ELSE 0 END AS source_body_bytes \
+        FROM ( \
+            SELECT COALESCE(octet_length(body),0) AS b, \
+                   COALESCE(octet_length(properties),0) AS p, \
+                   COALESCE(octet_length(kind),0) AS k, \
+                   COALESCE(octet_length(logical_id),0) AS l, \
+                   COALESCE(octet_length(source_id),0) AS s, \
+                   EXISTS(SELECT 1 FROM _fathomdb_artifact_revisions a WHERE a.scope=canonical_nodes.scope AND a.artifact_class='node' AND a.write_cursor=canonical_nodes.write_cursor AND a.artifact_role='canonical_source') AS is_source \
+            FROM canonical_nodes \
+        ) \
+    )";
+
 impl Reader {
     fn graph_admission(&mut self) -> Result<Value, &'static str> {
-        let c = self.session.connection()?;
+        use crate::admission::{decode_sql_aggregate_u64, map_admission_query_err};
+        const BASE_RESERVE: u64 = 32 * 1024 * 1024;
+        const BYTE_CAP: u64 = 64 * 1024 * 1024;
+
+        let c = self.session.admission_connection()?;
         let context = self.context(&c)?;
-        let deadline = std::time::Instant::now() + WORK_TIME;
-        let mut count = 0u64;
-        let mut total = 0u64;
-        let mut node_max = 0u64;
-        let mut edge_max = 0u64;
-        let mut source_max = 0u64;
-        let mut key_max = 0u64;
-        for (table, columns) in [
-            ("canonical_nodes", &["body", "properties", "kind", "logical_id", "source_id"][..]),
-            (
-                "canonical_edges",
-                &[
-                    "body",
-                    "properties",
-                    "kind",
-                    "logical_id",
-                    "source_id",
-                    "from_id",
-                    "to_id",
-                    "extractor_model_id",
-                ][..],
-            ),
-            (
-                "_fathomdb_artifact_revisions",
-                &["revision_id", "artifact_class", "artifact_role", "completeness"][..],
-            ),
-            (
-                "_fathomdb_source_links",
-                &[
-                    "artifact_revision_id",
-                    "source_id",
-                    "source_version_id",
-                    "source_revision_id",
-                    "locator_kind",
-                    "hash_algorithm",
-                    "hash_digest",
-                ][..],
-            ),
-        ] {
-            let lengths = columns
-                .iter()
-                .map(|v| format!("COALESCE(octet_length({v}),0)"))
-                .collect::<Vec<_>>()
-                .join(",");
-            let source = if table == "canonical_nodes" {
-                ",EXISTS(SELECT 1 FROM _fathomdb_artifact_revisions a WHERE a.scope=canonical_nodes.scope AND a.artifact_class='node' AND a.write_cursor=canonical_nodes.write_cursor AND a.artifact_role='canonical_source')"
-            } else {
-                ""
-            };
-            let mut statement = c
-                .prepare(&format!("SELECT {lengths}{source} FROM {table} LIMIT 100001"))
-                .map_err(|_| "storage")?;
-            let mut rows = statement.query([]).map_err(|_| "storage")?;
-            while let Some(row) = rows.next().map_err(|_| "budget_exhausted")? {
-                count += 1;
-                if count > 100000 || std::time::Instant::now() >= deadline {
-                    return Err("budget_exhausted");
-                }
-                let mut metadata = 0u64;
-                let mut node_payload = 0u64;
-                let mut edge_payload = 0u64;
-                for index in 0..columns.len() {
-                    let n: u64 = row.get(index).map_err(|_| "storage")?;
-                    total = total.checked_add(n + 128).ok_or("budget_exhausted")?;
-                    if (index == 0 || index == 1) && table == "canonical_nodes" {
-                        node_payload = node_payload.checked_add(n).ok_or("budget_exhausted")?;
-                        if index == 0 && row.get::<_, bool>(columns.len()).map_err(|_| "storage")? {
-                            source_max = source_max.max(n);
-                        }
-                    } else if (index == 0 || index == 1) && table == "canonical_edges" {
-                        edge_payload = edge_payload.checked_add(n).ok_or("budget_exhausted")?;
-                    } else {
-                        metadata = metadata.checked_add(n).ok_or("budget_exhausted")?;
-                    }
-                }
-                node_max = node_max.max(node_payload);
-                edge_max = edge_max.max(edge_payload);
-                key_max = key_max.max(metadata);
-                if total > 32 * 1024 * 1024 {
-                    return Err("budget_exhausted");
-                }
-            }
-        }
-        let charged =
-            32 * 1024 * 1024 + node_max * 50 + edge_max * 50 + source_max * 100 + key_max * 1000;
-        if charged > 64 * 1024 * 1024 {
+
+        let (node_rows, node_bytes, node_max, source_max, node_key_max) = c
+            .query_row(GRAPH_ADMISSION_NODES_SQL, [], |row| {
+                Ok((|| -> Result<_, &'static str> {
+                    Ok((
+                        decode_sql_aggregate_u64(row, 0)?,
+                        decode_sql_aggregate_u64(row, 1)?,
+                        decode_sql_aggregate_u64(row, 2)?,
+                        decode_sql_aggregate_u64(row, 3)?,
+                        decode_sql_aggregate_u64(row, 4)?,
+                    ))
+                })())
+            })
+            .map_err(map_admission_query_err)??;
+
+        let (edge_rows, edge_bytes, edge_max, edge_key_max) = c
+            .query_row(
+                "SELECT COUNT(*), \
+                        COALESCE(SUM(payload_bytes + meta_bytes + 1024), 0), \
+                        COALESCE(MAX(payload_bytes), 0), \
+                        COALESCE(MAX(meta_bytes), 0) \
+                 FROM ( \
+                     SELECT (COALESCE(octet_length(body),0) + COALESCE(octet_length(properties),0)) AS payload_bytes, \
+                            (COALESCE(octet_length(kind),0) + COALESCE(octet_length(logical_id),0) + COALESCE(octet_length(source_id),0) + COALESCE(octet_length(from_id),0) + COALESCE(octet_length(to_id),0) + COALESCE(octet_length(extractor_model_id),0)) AS meta_bytes \
+                     FROM canonical_edges \
+                 )",
+                [],
+                |row| {
+                    Ok((|| -> Result<_, &'static str> {
+                        Ok((
+                            decode_sql_aggregate_u64(row, 0)?,
+                            decode_sql_aggregate_u64(row, 1)?,
+                            decode_sql_aggregate_u64(row, 2)?,
+                            decode_sql_aggregate_u64(row, 3)?,
+                        ))
+                    })())
+                },
+            )
+            .map_err(map_admission_query_err)??;
+
+        let (rev_rows, rev_bytes, rev_key_max) = c
+            .query_row(
+                "SELECT COUNT(*), \
+                        COALESCE(SUM(meta_bytes + 512), 0), \
+                        COALESCE(MAX(meta_bytes), 0) \
+                 FROM ( \
+                     SELECT (COALESCE(octet_length(revision_id),0) + COALESCE(octet_length(artifact_class),0) + COALESCE(octet_length(artifact_role),0) + COALESCE(octet_length(completeness),0)) AS meta_bytes \
+                     FROM _fathomdb_artifact_revisions \
+                 )",
+                [],
+                |row| {
+                    Ok((|| -> Result<_, &'static str> {
+                        Ok((
+                            decode_sql_aggregate_u64(row, 0)?,
+                            decode_sql_aggregate_u64(row, 1)?,
+                            decode_sql_aggregate_u64(row, 2)?,
+                        ))
+                    })())
+                },
+            )
+            .map_err(map_admission_query_err)??;
+
+        let (link_rows, link_bytes, link_key_max) = c
+            .query_row(
+                "SELECT COUNT(*), \
+                        COALESCE(SUM(meta_bytes + 896), 0), \
+                        COALESCE(MAX(meta_bytes), 0) \
+                 FROM ( \
+                     SELECT (COALESCE(octet_length(artifact_revision_id),0) + COALESCE(octet_length(source_id),0) + COALESCE(octet_length(source_version_id),0) + COALESCE(octet_length(source_revision_id),0) + COALESCE(octet_length(locator_kind),0) + COALESCE(octet_length(hash_algorithm),0) + COALESCE(octet_length(hash_digest),0)) AS meta_bytes \
+                     FROM _fathomdb_source_links \
+                 )",
+                [],
+                |row| {
+                    Ok((|| -> Result<_, &'static str> {
+                        Ok((
+                            decode_sql_aggregate_u64(row, 0)?,
+                            decode_sql_aggregate_u64(row, 1)?,
+                            decode_sql_aggregate_u64(row, 2)?,
+                        ))
+                    })())
+                },
+            )
+            .map_err(map_admission_query_err)??;
+
+        let count = node_rows
+            .checked_add(edge_rows)
+            .and_then(|v| v.checked_add(rev_rows))
+            .and_then(|v| v.checked_add(link_rows))
+            .ok_or("budget_exhausted")?;
+        let total = node_bytes
+            .checked_add(edge_bytes)
+            .and_then(|v| v.checked_add(rev_bytes))
+            .and_then(|v| v.checked_add(link_bytes))
+            .ok_or("budget_exhausted")?;
+        let key_max = node_key_max.max(edge_key_max).max(rev_key_max).max(link_key_max);
+
+        let charged = BASE_RESERVE
+            .checked_add(node_max.checked_mul(50).ok_or("budget_exhausted")?)
+            .and_then(|v| edge_max.checked_mul(50).and_then(|e| v.checked_add(e)))
+            .and_then(|v| source_max.checked_mul(100).and_then(|s| v.checked_add(s)))
+            .and_then(|v| key_max.checked_mul(1000).and_then(|k| v.checked_add(k)))
+            .ok_or("budget_exhausted")?;
+        if charged > BYTE_CAP {
             return Err("budget_exhausted");
         }
         Ok(
-            json!({"scope":"before_native_call; separate_read","rows":count,"scanned_bytes":total,"charged_bytes":charged,"byte_cap":64*1024*1024,"source_hydration_multiplicity":100,"target_body_multiplicity":50,"terminal_body_multiplicity":50,"whole_payload_preload":false,"context":Self::finished(context)}),
+            json!({"scope":"before_native_call; separate_read","rows":count,"scanned_bytes":total,"charged_bytes":charged,"byte_cap":BYTE_CAP,"source_hydration_multiplicity":100,"target_body_multiplicity":50,"terminal_body_multiplicity":50,"whole_payload_preload":false,"context":Self::finished(context)}),
         )
     }
     #[allow(dead_code)]

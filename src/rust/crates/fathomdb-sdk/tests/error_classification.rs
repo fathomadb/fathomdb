@@ -286,7 +286,7 @@ fn sdk_error_category_delegates_in_lockstep_with_engine_single_source() {
         EngineOpenError::DatabaseLocked { holder_pid: Some(1234) },
         EngineOpenError::DatabaseNotFound { path: PathBuf::from("/missing.fdb") },
         EngineOpenError::Io { message: "io".into() },
-        EngineOpenError::IncompatibleSchemaVersion { seen: 40, supported: 41 },
+        EngineOpenError::IncompatibleSchemaVersion { seen: 41, supported: 42 },
         EngineOpenError::Embedder(RuntimeEmbedderError::CudaPoolExhausted {
             ordinal: 0,
             max_size_bytes: 64 << 20,

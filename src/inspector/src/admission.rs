@@ -524,7 +524,7 @@ fn manifest_columns(table: &str) -> &'static str {
         "_fathomdb_vector_rows" => "rowid,kind,write_cursor",
         "_fathomdb_vector_spans" => "vector_rowid,write_cursor,window_number,byte_start,byte_end,body_length",
         "_fathomdb_erasure_requests" => "ticket,idempotency_key,payload,phase,scope",
-        "_fathomdb_embedder_profiles" => "profile,name,revision,dimension,mean_vec,chunk_rows,quant_mode,model_blob",
+        "_fathomdb_embedder_profiles" => "profile,name,revision,dimension,mean_vec,chunk_rows,quant_mode,model_blob,vector_retention",
         "_fathomdb_embed_probe" => "probe_ordinal,probe_text,reference_vec,embedder_name,embedder_revision,dim",
         "_fathomdb_actuation_receipts" => "projection_generation_id,scope",
         "_fathomdb_actuation_receipt_source_refs" => "operation_id,ref_kind,ref_value,scope",
@@ -537,7 +537,7 @@ fn manifest_columns(table: &str) -> &'static str {
         "_fathomdb_projection_generation_current" => "singleton,generation_id",
         "search_index" | "search_index_v2" | "search_index_edges" => "body,kind,write_cursor",
         "property_search_index" => "attr_value,attr_name,write_cursor",
-        "_fathomdb_vector_chunks" => "chunk_id,scope,kind,source_type,row_count,live_count,min_valid_from,max_valid_until,min_created_at,max_created_at,rowids_blob,bin_blob,active_mask,lifecycle_blob,valid_from_blob,valid_until_blob,created_at_blob,statuses_blob,quant_factors_blob",
+        "_fathomdb_vector_chunks" => "chunk_id,scope,kind,source_type,row_count,live_count,active_head_count,min_valid_from,max_valid_until,min_created_at,max_created_at,rowids_blob,bin_blob,active_mask,lifecycle_blob,valid_from_blob,valid_until_blob,created_at_blob,statuses_blob,quant_factors_blob",
         "_fathomdb_vector_chunk_sq8" => "chunk_id,sq8_blob",
         "_fathomdb_vector_chunk_attrs" => "chunk_id,attr_key,values_blob",
         "_fathomdb_vector_row_loc" => "rowid,chunk_id,slot,created_at,status",
@@ -576,10 +576,11 @@ fn validate_layout(c: &Connection) -> Result<(), &'static str> {
         chunk_rows: i64,
         quant_mode: String,
         model_blob: Option<Vec<u8>>,
+        vector_retention: String,
     }
     let profile = c
         .query_row(
-            "SELECT name,revision,dimension,mean_vec,chunk_rows,quant_mode,model_blob FROM _fathomdb_embedder_profiles WHERE profile='default'",
+            "SELECT name,revision,dimension,mean_vec,chunk_rows,quant_mode,model_blob,vector_retention FROM _fathomdb_embedder_profiles WHERE profile='default'",
             [],
             |r| {
                 Ok(DefaultProfileRow {
@@ -590,6 +591,7 @@ fn validate_layout(c: &Connection) -> Result<(), &'static str> {
                     chunk_rows: r.get(4)?,
                     quant_mode: r.get(5)?,
                     model_blob: r.get(6)?,
+                    vector_retention: r.get(7)?,
                 })
             },
         )
@@ -602,6 +604,7 @@ fn validate_layout(c: &Connection) -> Result<(), &'static str> {
         chunk_rows,
         quant_mode,
         model_blob,
+        vector_retention,
     } = profile;
     if dimension == 0
         || dimension > 65_536
@@ -634,6 +637,7 @@ fn validate_layout(c: &Connection) -> Result<(), &'static str> {
         || chunk_rows > 4_096
         || !matches!(quant_mode.as_str(), "bin1_f32" | "bin1_sq8_f32")
         || model_blob.is_some()
+        || !matches!(vector_retention.as_str(), "all_revisions" | "active_only")
     {
         return Err("malformed_vector_shape");
     }

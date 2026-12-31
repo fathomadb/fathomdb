@@ -315,6 +315,16 @@ fn recompute_serving_declaration_digest(conn: &Connection, schema_version: u32) 
         put_scalar(&mut bytes, &v);
     }
     bytes.extend_from_slice(&u64::from(profile.3).to_be_bytes());
+    if schema_version >= 42 {
+        let vector_retention: String = conn
+            .query_row(
+                "SELECT vector_retention FROM _fathomdb_embedder_profiles WHERE profile='default'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        put_scalar(&mut bytes, &vector_retention);
+    }
     let digest: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
     let current_id: String = conn
         .query_row(
@@ -1947,11 +1957,11 @@ fn verify_upgraded_rich_store(db: &Path, exp: &EnrichedExpectations, use_custom_
         assert_eq!(refused_path.as_deref(), Some("/operations/0/record"));
         assert_eq!(refused_reasons, r#"["write_refused"]"#);
 
-        // Migration ledger check: ordered transitions up to 41 (Schema 40 fixtures also carry their bootstrap 40 row).
+        // Migration ledger check: ordered transitions up to SCHEMA_VERSION (Schema 40 fixtures also carry their bootstrap 40 row).
         let (ver, hist) = read_migration_history(db).unwrap();
         assert_eq!(ver, SCHEMA_VERSION);
         let expected_targets: Vec<u32> = if exp.schema_version == 40 {
-            vec![40, 41]
+            (40..=SCHEMA_VERSION).collect()
         } else {
             ((exp.schema_version + 1)..=SCHEMA_VERSION).collect()
         };

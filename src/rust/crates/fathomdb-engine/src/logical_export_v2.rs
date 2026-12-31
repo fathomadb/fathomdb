@@ -1,4 +1,4 @@
-//! Streaming logical export & import (`fathomdb.logical-export/v2`, `PR-01`, Schema `39..=41`).
+//! Streaming logical export & import (`fathomdb.logical-export/v2`, `PR-01`, Schema `39..=42`).
 //!
 //! Gated behind `#[cfg(any(test, feature = "test-hooks", feature = "operator", feature = "logical-export-v2"))]`
 //! in `fathomdb-engine` and `#[cfg(feature = "operator")]` on the `fathomdb` facade.
@@ -288,6 +288,10 @@ pub struct LogicalImportV2Report {
     pub manifest_sha256: String,
 }
 
+fn default_vector_retention() -> String {
+    "all_revisions".to_string()
+}
+
 /// Embedder identity serialized inside `manifest.json` (never includes `mean_vec`).
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -296,6 +300,8 @@ pub struct ManifestEmbedderIdentityV2 {
     pub name: String,
     pub revision: String,
     pub dimension: u32,
+    #[serde(default = "default_vector_retention")]
+    pub vector_retention: String,
 }
 
 /// One declared file entry in `manifest.json`.
@@ -580,6 +586,12 @@ fn validate_manifest_v2(m: &ManifestV2) -> Result<(), LogicalExportV2Error> {
             return Err(LogicalExportV2Error::new(
                 LogicalExportV2ErrorCode::MalformedArchive,
                 "invalid manifest embedder_identity",
+            ));
+        }
+        if !matches!(id.vector_retention.as_str(), "all_revisions" | "active_only") {
+            return Err(LogicalExportV2Error::new(
+                LogicalExportV2ErrorCode::MalformedArchive,
+                format!("invalid embedder_identity.vector_retention '{}'", id.vector_retention),
             ));
         }
         if let Some(dim) = m.vector_dimension {
@@ -2536,7 +2548,7 @@ fn stream_export_into_stage(
     // Read embedder profile (strictly omitting mean_vec).
     let embedder_identity: Option<ManifestEmbedderIdentityV2> = tx
         .query_row(
-            "SELECT profile, name, revision, dimension FROM _fathomdb_embedder_profiles WHERE profile = ?1",
+            "SELECT profile, name, revision, dimension, vector_retention FROM _fathomdb_embedder_profiles WHERE profile = ?1",
             [DEFAULT_VECTOR_PROFILE],
             |row| {
                 Ok(ManifestEmbedderIdentityV2 {
@@ -2544,6 +2556,7 @@ fn stream_export_into_stage(
                     name: row.get(1)?,
                     revision: row.get(2)?,
                     dimension: row.get(3)?,
+                    vector_retention: row.get(4)?,
                 })
             },
         )
@@ -4318,12 +4331,22 @@ fn import_vectors_streaming(
     let manifest = container.manifest();
 
     // Case 1: default (no `--reuse-vectors`). Seed default embedder profile.
+    let manifest_vector_retention = manifest
+        .embedder_identity
+        .as_ref()
+        .map_or("all_revisions", |id| id.vector_retention.as_str());
     if !options.reuse_vectors {
         let def = default_embedder_identity();
         tx.execute(
-            "INSERT OR REPLACE INTO _fathomdb_embedder_profiles(profile, name, revision, dimension, mean_vec) \
-             VALUES(?1, ?2, ?3, ?4, NULL)",
-            params![DEFAULT_VECTOR_PROFILE, def.name, def.revision, def.dimension],
+            "INSERT OR REPLACE INTO _fathomdb_embedder_profiles(profile, name, revision, dimension, mean_vec, vector_retention) \
+             VALUES(?1, ?2, ?3, ?4, NULL, ?5)",
+            params![
+                DEFAULT_VECTOR_PROFILE,
+                def.name,
+                def.revision,
+                def.dimension,
+                manifest_vector_retention
+            ],
         )
         .map_err(|err| LogicalExportV2Error::storage("seed default embedder profile", err))?;
         reconcile_vector_attr_columns(tx, def.dimension)
@@ -4343,9 +4366,15 @@ fn import_vectors_streaming(
             None => default_embedder_identity(),
         };
         tx.execute(
-            "INSERT OR REPLACE INTO _fathomdb_embedder_profiles(profile, name, revision, dimension, mean_vec) \
-             VALUES(?1, ?2, ?3, ?4, NULL)",
-            params![DEFAULT_VECTOR_PROFILE, identity.name, identity.revision, identity.dimension],
+            "INSERT OR REPLACE INTO _fathomdb_embedder_profiles(profile, name, revision, dimension, mean_vec, vector_retention) \
+             VALUES(?1, ?2, ?3, ?4, NULL, ?5)",
+            params![
+                DEFAULT_VECTOR_PROFILE,
+                identity.name,
+                identity.revision,
+                identity.dimension,
+                manifest_vector_retention
+            ],
         )
         .map_err(|err| LogicalExportV2Error::storage("seed empty-vector embedder profile", err))?;
         reconcile_vector_attr_columns(tx, identity.dimension)
@@ -4397,9 +4426,16 @@ fn import_vectors_streaming(
     let mean_blob: Option<Vec<u8>> = derived_mean.as_deref().map(encode_vector_blob);
 
     tx.execute(
-        "INSERT OR REPLACE INTO _fathomdb_embedder_profiles(profile, name, revision, dimension, mean_vec) \
-         VALUES(?1, ?2, ?3, ?4, ?5)",
-        params![DEFAULT_VECTOR_PROFILE, identity.name, identity.revision, identity.dimension, mean_blob],
+        "INSERT OR REPLACE INTO _fathomdb_embedder_profiles(profile, name, revision, dimension, mean_vec, vector_retention) \
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            DEFAULT_VECTOR_PROFILE,
+            identity.name,
+            identity.revision,
+            identity.dimension,
+            mean_blob,
+            id_meta.vector_retention.as_str()
+        ],
     )
     .map_err(|err| LogicalExportV2Error::storage("write _fathomdb_embedder_profiles", err))?;
 

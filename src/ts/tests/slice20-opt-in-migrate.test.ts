@@ -58,21 +58,21 @@ test("Engine.open with migrate=true refuses legacy vec0 stores (H2) and is a no-
     assert.equal(existsSync(backupDir), false);
   }
 
-  const db41 = join(dir, "current41.sqlite");
-  const created = await Engine.open(db41);
+  const db42 = join(dir, "current42.sqlite");
+  const created = await Engine.open(db42);
   try {
     const report = created.openReport();
     assert.equal(report.schemaVersionBefore, 0);
-    assert.equal(report.schemaVersionAfter, 41);
+    assert.equal(report.schemaVersionAfter, 42);
   } finally {
     await created.close();
   }
 
-  const reopened = await Engine.open(db41, { migrate: true, migrateBackupDir: backupDir });
+  const reopened = await Engine.open(db42, { migrate: true, migrateBackupDir: backupDir });
   try {
     const report = reopened.openReport();
-    assert.equal(report.schemaVersionBefore, 41);
-    assert.equal(report.schemaVersionAfter, 41);
+    assert.equal(report.schemaVersionBefore, 42);
+    assert.equal(report.schemaVersionAfter, 42);
     assert.equal(report.migrationSteps.length, 0);
   } finally {
     await reopened.close();

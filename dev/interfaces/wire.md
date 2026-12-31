@@ -1,8 +1,8 @@
 ---
 title: Wire Format & On-Disk Layout
-date: 2026-12-23
-target_release: 0.8.39
-desc: On-disk Schema 41 Path A file layout, TABLE_MANIFEST, migrate boundary, frozen-read 0x53 0x39 trailers, and V1 wire token/envelope grammars
+date: 2026-12-30
+target_release: 0.8.40
+desc: On-disk Schema 42 Path A file layout, TABLE_MANIFEST, migrate boundary, frozen-read 0x53 0x39 trailers, and V1 wire token/envelope grammars
 blast_radius: dev/design/fathomdb-data-plane-architecture-v2.md; dev/design/engine.md; dev/design/migrations.md; dev/design/rust-vec-path-a-design.md
 status: locked
 ---
@@ -15,31 +15,31 @@ envelopes. Layout and admission owners: [`engine.md`](../design/engine.md),
 [`migrations.md`](../design/migrations.md), and
 [`rust-vec-path-a-design.md`](../design/rust-vec-path-a-design.md).
 
-## 1. File set & Schema `41` compatibility boundary
+## 1. File set & Schema `42` compatibility boundary
 
 On-disk files: `<db>.sqlite`, `<db>.sqlite-wal`, `<db>.sqlite.lock`,
 `<db>.sqlite.rlock` (persistent shared-reader lock sidecar, `ADR-0.8.38 #108`),
 and optional `<db>.sqlite-journal`. No secondary version manifest exists.
 
-- **Sentinel:** SQLite `PRAGMA user_version` (`fathomdb_schema::SCHEMA_VERSION = 41`).
+- **Sentinel:** SQLite `PRAGMA user_version` (`fathomdb_schema::SCHEMA_VERSION = 42`).
 - **Fresh open:** Missing or zero-length path with `create_if_missing = true`
-  bootstraps directly to Schema `41` with `PRAGMA auto_vacuum = INCREMENTAL`
+  bootstraps directly to Schema `42` with `PRAGMA auto_vacuum = INCREMENTAL`
   and records a `mode = 'bootstrap'` row in `_fathomdb_schema_migrations`.
 - **Existing open:** Non-empty databases open by default **only** at effective
-  committed `user_version == 41`; `<= 40`, `>= 42`, and non-empty version `0`
+  committed `user_version == 42`; `<= 41`, `>= 43`, and non-empty version `0`
   fail closed with `IncompatibleSchemaVersion` before mutation. Any rogue
-  `vector_default` / `vector_default_*` table in a Schema `41` store is refused
+  `vector_default` / `vector_default_*` table in a Schema `42` store is refused
   fail-closed at open before WAL/DB mutation.
 - **Standing upgrade:** `fathomdb migrate` ([`cli.md`](cli.md)) upgrades
-  quiescent committed Schema `37..=40` stores offline to Schema `41`
-  (`S41-PATH-A-VECTOR`, via CLI-only `legacy-vec0-migrate`) in a single
-  verified pre-chain backup. Under [`ADR-0.8.36 #105`](../adr/ADR-0.8.36-path-a-vector-storage.md)
+  quiescent committed Schema `37..=41` stores offline to Schema `42`
+  (`S42-SCALE-RETENTION`, with CLI-only `legacy-vec0-migrate` for `< 41` hops)
+  in a single verified pre-chain backup. Under [`ADR-0.8.36 #105`](../adr/ADR-0.8.36-path-a-vector-storage.md)
   (`H2`), SDK `OpenOptions` / `Engine.open(..., migrate=true, migrate_backup_dir=...)`
   refuses `< 41` legacy `vec0` stores fail-closed (directing callers to
-  `fathomdb migrate`), acts as a clean no-op on Schema `41`, and remains
-  standing for future `>= 41` hops.
+  `fathomdb migrate`), upgrades Schema `41 -> 42` in-process, and acts as a
+  clean no-op on Schema `42`.
 
-## 2. Schema `41` (`S41-PATH-A-VECTOR`) & `TABLE_MANIFEST`
+## 2. Schema `42` (`S42-SCALE-RETENTION`) & `TABLE_MANIFEST`
 
 `fathomdb_schema::TABLE_MANIFEST` is the single declarative registry of **`40`
 tables** (`36` regular including the `5` Path A packed-vector tables + `4` FTS5

@@ -1595,7 +1595,7 @@ fn t_s60_doctor_catalog_and_metrics_live_ro_and_errors() {
     let empty_cat: Value = serde_json::from_slice(&empty_cat_out.stdout).expect("empty cat json");
     assert_eq!(empty_cat["verb"], "catalog");
     assert_eq!(empty_cat["schema_version"], 1);
-    assert_eq!(empty_cat["db_schema_version"], 41);
+    assert_eq!(empty_cat["db_schema_version"], 42);
     assert_eq!(empty_cat["exact"], true);
     assert_eq!(empty_cat["namespace_counts"]["nodes"], 0);
     assert_eq!(empty_cat["namespace_counts"]["edges"], 0);

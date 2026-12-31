@@ -16,6 +16,6 @@ pub use migrations::{
     MigrationFailureReport, MigrationLogicalIdPinError, MigrationReport, MigrationStepReport,
     MigrationTier, StepMetadata, MIGRATIONS, PATH_A_VECTOR_TABLES_SQL, RESERVED_WRITE_CURSOR_KEY,
     STEP_38_SQL, STEP_39_SQL, STEP_40_SQL, STEP_41_ID, STEP_41_METADATA, STEP_41_RUST_TAG,
-    STEP_41_SQL, UPGRADE_STEPS,
+    STEP_41_SQL, STEP_42_ID, STEP_42_METADATA, STEP_42_RUST_TAG, STEP_42_SQL, UPGRADE_STEPS,
 };
 pub use triggers::expected_visibility_trigger_sql;

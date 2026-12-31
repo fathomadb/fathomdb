@@ -63,21 +63,21 @@ def test_python_open_opt_in_migrate_refuses_legacy_vec0_stores_and_is_noop_on_sc
         assert db.read_bytes() == before
         assert not backup_dir.exists()
 
-    # Already-current Schema 41 DB with migrate=True is a clean no-op.
-    db41 = tmp_path / "current41_py.sqlite"
-    created = Engine.open(str(db41))
+    # Already-current Schema 42 DB with migrate=True is a clean no-op.
+    db42 = tmp_path / "current42_py.sqlite"
+    created = Engine.open(str(db42))
     try:
         report = created.open_report()
         assert report.schema_version_before == 0
-        assert report.schema_version_after == 41
+        assert report.schema_version_after == 42
     finally:
         created.close()
 
-    reopened = Engine.open(str(db41), migrate=True, migrate_backup_dir=backup_dir)
+    reopened = Engine.open(str(db42), migrate=True, migrate_backup_dir=backup_dir)
     try:
         report2 = reopened.open_report()
-        assert report2.schema_version_before == 41
-        assert report2.schema_version_after == 41
+        assert report2.schema_version_before == 42
+        assert report2.schema_version_after == 42
         assert len(report2.migration_steps) == 0
     finally:
         reopened.close()

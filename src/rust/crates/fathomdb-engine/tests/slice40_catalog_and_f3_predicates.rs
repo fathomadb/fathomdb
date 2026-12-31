@@ -209,7 +209,7 @@ fn read_catalog_rw_and_open_readonly_snapshot_parity() {
 
     let rw_cat: CatalogV1 = engine.read_catalog().expect("read_catalog on RW handle");
     assert_eq!(rw_cat.schema_version, 1);
-    assert_eq!(rw_cat.db_schema_version, 41);
+    assert_eq!(rw_cat.db_schema_version, 42);
     assert!(rw_cat.exact);
     assert!(!rw_cat.time_capped);
     assert!(rw_cat.collections_complete);

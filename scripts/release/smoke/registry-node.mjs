@@ -220,7 +220,7 @@ async function verifyDay2Ops(engine, Engine, read, IncompatibleSchemaVersionErro
     assert.ok(existsSync(shaPath), "backup .sha256 receipt is missing");
     assert.equal(backupReport.sha256.length, 64, "backup sha256 digest length mismatch");
     assert.ok(backupReport.bytes > 0, "backup bytes must be > 0");
-    assert.equal(backupReport.schemaVersion, 41, "expected backup schemaVersion === 41");
+    assert.equal(backupReport.schemaVersion, 42, "expected backup schemaVersion === 42");
     const receiptDigest = readFileSync(shaPath, "utf8").trim().split(/\s+/)[0];
     assert.equal(receiptDigest, backupReport.sha256, "backup .sha256 receipt digest mismatch");
 
@@ -267,7 +267,7 @@ async function verifyDay2Ops(engine, Engine, read, IncompatibleSchemaVersionErro
       assert.equal(receipts.length, 0, `refused fixture ${fixture.name} wrote backup receipts`);
     }
 
-    // Already-current Schema 41 store succeeds cleanly as a no-op with migrate: true.
+    // Already-current Schema 42 store succeeds cleanly as a no-op with migrate: true.
     const noop = await Engine.open(backupReport.path, {
       useDefaultEmbedder: false,
       migrate: true,
@@ -275,13 +275,13 @@ async function verifyDay2Ops(engine, Engine, read, IncompatibleSchemaVersionErro
     });
     try {
       const report = noop.openReport();
-      assert.equal(report.schemaVersionBefore, 41);
-      assert.equal(report.schemaVersionAfter, 41);
+      assert.equal(report.schemaVersionBefore, 42);
+      assert.equal(report.schemaVersionAfter, 42);
     } finally {
       await noop.close();
     }
     const noopReceipts = readdirSync(bakDir).filter((name) => name.endsWith(".sha256"));
-    assert.equal(noopReceipts.length, 0, "already-current Schema 41 no-op wrote backup receipts");
+    assert.equal(noopReceipts.length, 0, "already-current Schema 42 no-op wrote backup receipts");
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -498,7 +498,7 @@ async function main() {
     await verify0839F3AndGraph(engine, graph, phase === "write");
     const cat = await read.catalog(engine);
     assert.equal(cat.schemaVersion, 1);
-    assert.equal(cat.dbSchemaVersion, 41);
+    assert.equal(cat.dbSchemaVersion, 42);
     assert.equal(cat.exact, true);
     if (phase === "write") {
       const writeMetrics = await engine.metricsSnapshot();
@@ -514,7 +514,7 @@ async function main() {
         assert.equal(ro.isReadonly, true);
         assert.equal((await read.get(ro, "source"))?.body, sourceBody);
         const roCat = await read.catalog(ro);
-        assert.equal(roCat.dbSchemaVersion, 41);
+        assert.equal(roCat.dbSchemaVersion, 42);
         assert.equal(roCat.exact, true);
         assert.equal(roCat.namespaceCounts.nodes, cat.namespaceCounts.nodes);
       } finally {

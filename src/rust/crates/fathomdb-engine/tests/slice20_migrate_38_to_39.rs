@@ -456,8 +456,8 @@ fn migrate_37_to_40_step40_fault_rollback_preserves_seen_version_and_resumes_cle
         let versions: Vec<u32> = entries.iter().map(|e| e.to_version).collect();
         assert_eq!(
             versions,
-            vec![38, 39, 40, 41],
-            "all pre-40 + 40/41 steps must be preserved in ledger"
+            vec![38, 39, 40, 41, 42],
+            "all pre-40 + 40/41/42 steps must be preserved in ledger"
         );
     }
     let opened = Engine::open(&db).expect("resumed Schema-41 DB must open cleanly");
@@ -534,7 +534,7 @@ fn h1_hot_journal_recovers_via_migrate_to_current_and_sdk_opt_in_open() {
     .expect_err("H2: SDK opt-in migrate must refuse < 41 vec0 DB");
     assert!(matches!(
         err,
-        fathomdb_engine::EngineOpenError::IncompatibleSchemaVersion { seen: 39, supported: 41 }
+        fathomdb_engine::EngineOpenError::IncompatibleSchemaVersion { seen: 39, supported: 42 }
     ));
 
     let db2_v41 = dir.path().join("hot_journal_sdk_v41.sqlite");

@@ -1626,6 +1626,7 @@ proptest! {
                     name: BGE_NAME.to_string(),
                     revision: BGE_REV.to_string(),
                     dimension: DIM,
+                    vector_retention: "all_revisions".to_string(),
                 })
             } else {
                 None

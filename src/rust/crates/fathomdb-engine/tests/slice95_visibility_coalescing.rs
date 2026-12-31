@@ -166,7 +166,7 @@ fn format36_refusal_preserves_database_wal_shm_and_lock_bytes() {
     let before = bytes(dir.path());
     assert!(matches!(
         Engine::open(&path),
-        Err(EngineOpenError::IncompatibleSchemaVersion { seen: 36, supported: 41 })
+        Err(EngineOpenError::IncompatibleSchemaVersion { seen: 36, supported: 42 })
     ));
     assert_eq!(bytes(dir.path()), before);
     assert_eq!(

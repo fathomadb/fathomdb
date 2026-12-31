@@ -35,7 +35,7 @@ fn verify_day2_ops(engine: &Engine, store_path: &Path) -> fathomdb_sdk::Result<(
     assert!(backup.path.is_file(), "backup snapshot missing");
     assert_eq!(backup.sha256.len(), 64, "backup sha256 length mismatch");
     assert!(backup.bytes > 0, "backup bytes must be > 0");
-    assert_eq!(backup.schema_version, 41, "expected backup schema_version == 41");
+    assert_eq!(backup.schema_version, 42, "expected backup schema_version == 42");
 
     let mut sha_os = OsString::from(backup.path.as_os_str());
     sha_os.push(".sha256");
@@ -195,17 +195,17 @@ fn verify_migrate_fixture(fixture: &Path, store_path: &Path) -> fathomdb_sdk::Re
         .any(|entry| entry.path().extension().and_then(|e| e.to_str()) == Some("sha256"));
     assert!(!has_receipt, "refused legacy fixture must not write .sha256 backup receipts");
 
-    // Current Schema 41 store with migrate=true succeeds cleanly as a no-op.
+    // Current Schema 42 store with migrate=true succeeds cleanly as a no-op.
     let reopened = Engine::open(store_path, OpenOptions::default().with_migrate(&bak_dir))?;
     let report = reopened.open_report();
-    assert_eq!(report.schema_version_before, 41);
-    assert_eq!(report.schema_version_after, 41);
+    assert_eq!(report.schema_version_before, 42);
+    assert_eq!(report.schema_version_after, 42);
     reopened.close()?;
     let has_noop_receipt = fs::read_dir(&bak_dir)
         .expect("read mig-backups dir after no-op")
         .filter_map(|entry| entry.ok())
         .any(|entry| entry.path().extension().and_then(|e| e.to_str()) == Some("sha256"));
-    assert!(!has_noop_receipt, "already-current Schema 41 no-op must not write backup receipts");
+    assert!(!has_noop_receipt, "already-current Schema 42 no-op must not write backup receipts");
     Ok(())
 }
 
@@ -264,7 +264,7 @@ fn main() -> fathomdb_sdk::Result<()> {
     assert!(read::get(&engine, "registry-smoke:missing", None)?.is_none());
     let cat = read::catalog(&engine)?;
     assert_eq!(cat.schema_version, 1);
-    assert_eq!(cat.db_schema_version, 41);
+    assert_eq!(cat.db_schema_version, 42);
     assert!(cat.exact);
     let _smoke_f3 = PropertyPredicate::or(vec![
         PropertyPredicate::in_list("tag", vec![PropertyValue::String("a".to_owned())]),
@@ -277,7 +277,7 @@ fn main() -> fathomdb_sdk::Result<()> {
         let ro_found = read::get(&ro, RECORD_ID, None)?.expect("readonly record missing");
         assert_eq!(ro_found.body, BODY);
         let ro_cat = read::catalog(&ro)?;
-        assert_eq!(ro_cat.db_schema_version, 41);
+        assert_eq!(ro_cat.db_schema_version, 42);
         assert_eq!(ro_cat.namespace_counts.nodes, cat.namespace_counts.nodes);
         ro.close()?;
         verify_day2_ops(&engine, store_path)?;

@@ -508,10 +508,12 @@ pub(crate) fn preview(
     scope_name: &str,
     selector: &PhysicalErasureSelector,
 ) -> Result<Scope, EngineError> {
-    let (argument, node_predicate, edge_predicate) = match selector {
-        PhysicalErasureSelector::SourceAllAtCut { source_id } => {
-            (source_id.as_str(), "source_id=?2", "source_id=?2")
-        }
+    let (argument, node_sql, edge_sql) = match selector {
+        PhysicalErasureSelector::SourceAllAtCut { source_id } => (
+            source_id.as_str(),
+            "SELECT write_cursor FROM canonical_nodes WHERE scope=?1 AND source_id=?2",
+            "SELECT write_cursor FROM canonical_edges WHERE scope=?1 AND source_id=?2",
+        ),
         PhysicalErasureSelector::DeletedLogicalAllAtCut { logical_id } => {
             let state: Option<String> = c
                 .query_row(
@@ -532,24 +534,34 @@ pub(crate) fn preview(
                     });
                 }
             }
-            (logical_id.as_str(), "logical_id=?2", "(from_id=?2 OR to_id=?2)")
+            (
+                logical_id.as_str(),
+                "SELECT write_cursor FROM canonical_nodes WHERE scope=?1 AND logical_id=?2",
+                "SELECT write_cursor FROM canonical_edges INDEXED BY canonical_edges_scope_from_active_idx \
+                  WHERE scope=?1 AND from_id=?2 AND superseded_at IS NULL \
+                 UNION ALL \
+                 SELECT write_cursor FROM canonical_edges INDEXED BY canonical_edges_scope_from_sup_kind_idx \
+                  WHERE scope=?1 AND from_id=?2 AND superseded_at IS NOT NULL \
+                 UNION ALL \
+                 SELECT write_cursor FROM canonical_edges INDEXED BY canonical_edges_scope_to_active_idx \
+                  WHERE scope=?1 AND to_id=?2 AND from_id!=?2 AND superseded_at IS NULL \
+                 UNION ALL \
+                 SELECT write_cursor FROM canonical_edges INDEXED BY canonical_edges_scope_to_sup_kind_idx \
+                  WHERE scope=?1 AND to_id=?2 AND from_id!=?2 AND superseded_at IS NOT NULL",
+            )
         }
     };
     let mut scope = Scope::default();
     let mut node_cursors = Vec::new();
-    for (table, predicate) in
-        [("canonical_nodes", node_predicate), ("canonical_edges", edge_predicate)]
-    {
-        let mut statement = c
-            .prepare(&format!("SELECT write_cursor FROM {table} WHERE scope=?1 AND {predicate}"))
-            .map_err(|_| EngineError::Storage)?;
+    for (is_node, sql) in [(true, node_sql), (false, edge_sql)] {
+        let mut statement = c.prepare(sql).map_err(|_| EngineError::Storage)?;
         let rows = statement
             .query_map(params![scope_name, argument], |r| r.get::<_, i64>(0))
             .map_err(|_| EngineError::Storage)?;
         for cursor in rows {
             let cursor = cursor.map_err(|_| EngineError::Storage)?;
             scope.cursors.push(cursor);
-            if table == "canonical_nodes" {
+            if is_node {
                 node_cursors.push(cursor)
             }
         }

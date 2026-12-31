@@ -582,6 +582,32 @@ pub const STEP_41_SQL: &str = concat!(
     "\n",
 );
 
+/// Stable step identifier for the Schema `41 -> 42` scale and vector-retention migration.
+pub const STEP_42_ID: &str = "S42-SCALE-RETENTION";
+
+/// Rust pre/post-stamp hook tag for the Schema `41 -> 42` scale and vector-retention migration.
+pub const STEP_42_RUST_TAG: &str = "engine-s42-v1";
+
+/// Schema step 42 SQL DDL (`S42-SCALE-RETENTION`): additive `vector_retention`
+/// and `active_head_count` columns, partial body and active-head indexes,
+/// covering active `canonical_edges` indexes, and dropping redundant non-partial
+/// `canonical_edges_scope_{from,to}_id_idx` (`ADR-0.8.40` `#116`, `#117`).
+pub const STEP_42_SQL: &str = concat!(
+    "-- MIGRATION-ACCRETION-EXEMPTION: Schema 42 (S42-SCALE-RETENTION) adds additive vector_retention and active_head_count columns, partial body/active_head indexes, replaces active canonical_edges indexes with covering (from,kind,to)/(to,kind,from) variants, and drops redundant non-partial scope_{from,to}_id_idx per ADR #116 and ADR #117 (zero table rebuilds, zero INSERT...SELECT).\n",
+    "ALTER TABLE _fathomdb_embedder_profiles ADD COLUMN vector_retention TEXT NOT NULL DEFAULT 'all_revisions' CHECK(vector_retention IN ('all_revisions', 'active_only'));\n",
+    "ALTER TABLE _fathomdb_vector_chunks ADD COLUMN active_head_count INTEGER NOT NULL DEFAULT 0 CHECK(active_head_count >= 0);\n",
+    "CREATE INDEX IF NOT EXISTS _fathomdb_vector_chunks_active_head_idx ON _fathomdb_vector_chunks(scope, kind, source_type) WHERE active_head_count > 0;\n",
+    "CREATE INDEX IF NOT EXISTS canonical_edges_scope_cursor_body_idx ON canonical_edges(scope, write_cursor) WHERE body IS NOT NULL;\n",
+    "CREATE INDEX IF NOT EXISTS canonical_edges_scope_tinvalid_body_idx ON canonical_edges(scope, t_invalid) WHERE body IS NOT NULL AND t_invalid IS NOT NULL;\n",
+    "CREATE INDEX IF NOT EXISTS canonical_edges_write_cursor_body_idx ON canonical_edges(write_cursor) WHERE body IS NOT NULL;\n",
+    "DROP INDEX IF EXISTS canonical_edges_scope_from_active_idx;\n",
+    "DROP INDEX IF EXISTS canonical_edges_scope_to_active_idx;\n",
+    "CREATE INDEX canonical_edges_scope_from_active_idx ON canonical_edges(scope, from_id, kind, to_id) WHERE superseded_at IS NULL;\n",
+    "CREATE INDEX canonical_edges_scope_to_active_idx ON canonical_edges(scope, to_id, kind, from_id) WHERE superseded_at IS NULL;\n",
+    "DROP INDEX IF EXISTS canonical_edges_scope_from_id_idx;\n",
+    "DROP INDEX IF EXISTS canonical_edges_scope_to_id_idx;\n",
+);
+
 /// Three-tier schema change classification for declarative upgrade steps.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MigrationTier {
@@ -665,6 +691,7 @@ pub const UPGRADE_STEPS: &[StepMetadata] = &[
         needs_projection_rebuild: false,
     },
     STEP_41_METADATA,
+    STEP_42_METADATA,
 ];
 
 /// [`StepMetadata`] for Schema `40 -> 41` (`S41-PATH-A-VECTOR`, `ADR-0.8.36`).
@@ -676,6 +703,18 @@ pub const STEP_41_METADATA: StepMetadata = StepMetadata {
     sql: STEP_41_SQL,
     rust_apply_version_tag: STEP_41_RUST_TAG,
     step_checksum_sha256: "3c0e4717ae77acb6865c5f930fac74d8a28ed43095aa313304e6c63ee8a673d6",
+    needs_projection_rebuild: false,
+};
+
+/// [`StepMetadata`] for Schema `41 -> 42` (`S42-SCALE-RETENTION`, `ADR-0.8.40` `#116`, `#117`).
+pub const STEP_42_METADATA: StepMetadata = StepMetadata {
+    from_version: 41,
+    to_version: 42,
+    id: STEP_42_ID,
+    tier: MigrationTier::TierB,
+    sql: STEP_42_SQL,
+    rust_apply_version_tag: STEP_42_RUST_TAG,
+    step_checksum_sha256: "5bc9c72d8ce17cdf84294df338e03f0c9e2a504452cb13ec1a4d6fc227cf8556",
     needs_projection_rebuild: false,
 };
 
@@ -1935,6 +1974,7 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration { step_id: 39, sql: STEP_39_SQL },
     Migration { step_id: 40, sql: STEP_40_SQL },
     Migration { step_id: 41, sql: STEP_41_SQL },
+    Migration { step_id: 42, sql: STEP_42_SQL },
 ];
 
 /// `_fathomdb_open_state` key under which step 23 reserved the pre-TC-33

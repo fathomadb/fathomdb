@@ -1048,8 +1048,8 @@ fn s40_p2_ro_dir_locked_and_schema_corrupt_precedence() {
         Engine::open_with_choice_and_config(&s40_wal_db, EmbedderChoice::None, ls_none.clone())
             .expect_err("open on Schema 40 WAL store must fail");
     assert!(
-        matches!(err_open, EngineOpenError::IncompatibleSchemaVersion { seen: 40, supported: 41 }),
-        "expected IncompatibleSchemaVersion(40, 41) from open, got {err_open:?}"
+        matches!(err_open, EngineOpenError::IncompatibleSchemaVersion { seen: 40, supported: 42 }),
+        "expected IncompatibleSchemaVersion(40, 42) from open, got {err_open:?}"
     );
     assert!(
         !sidecar(&s40_wal_db, "-shm").exists(),
@@ -1072,9 +1072,9 @@ fn s40_p2_ro_dir_locked_and_schema_corrupt_precedence() {
     assert!(
         matches!(
             err_migrate,
-            EngineOpenError::IncompatibleSchemaVersion { seen: 40, supported: 41 }
+            EngineOpenError::IncompatibleSchemaVersion { seen: 40, supported: 42 }
         ),
-        "expected IncompatibleSchemaVersion(40, 41) from migrate=true, got {err_migrate:?}"
+        "expected IncompatibleSchemaVersion(40, 42) from migrate=true, got {err_migrate:?}"
     );
     assert!(
         !sidecar(&s40_wal_db, "-shm").exists(),
@@ -1085,8 +1085,8 @@ fn s40_p2_ro_dir_locked_and_schema_corrupt_precedence() {
     let err_ro = Engine::open_readonly_with_config(&s40_wal_db, ls_none.clone())
         .expect_err("open_readonly on Schema 40 WAL store must fail");
     assert!(
-        matches!(err_ro, EngineOpenError::IncompatibleSchemaVersion { seen: 40, supported: 41 }),
-        "expected IncompatibleSchemaVersion(40, 41) from open_readonly, got {err_ro:?}"
+        matches!(err_ro, EngineOpenError::IncompatibleSchemaVersion { seen: 40, supported: 42 }),
+        "expected IncompatibleSchemaVersion(40, 42) from open_readonly, got {err_ro:?}"
     );
 
     // (c) P2-2: Corrupt header preserves `E_CORRUPT_HEADER` across all 3 open entry points.

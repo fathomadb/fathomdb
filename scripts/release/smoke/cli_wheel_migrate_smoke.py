@@ -81,7 +81,7 @@ def check_path_a_vector_layout(db: Path, *, expected_rowids: set[int]) -> None:
     conn = sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True)
     try:
         uv = conn.execute("PRAGMA user_version").fetchone()[0]
-        assert uv == 41, f"{db.name}: expected upgraded user_version=41, got {uv}"
+        assert uv == 42, f"{db.name}: expected upgraded user_version=42, got {uv}"
         legacy_tables = [
             row[0]
             for row in conn.execute(
@@ -179,10 +179,11 @@ def main() -> int:
     assert venv_root in cli_path.parents, f"fathomdb ({cli_path}) is not inside venv ({venv_root})"
 
     matrix = [
-        ("golden-0.8.30-schema37.sqlite", 37, [38, 39, 40, 41], {""}),
-        ("golden-0.8.31-schema38.sqlite", 38, [39, 40, 41], {""}),
-        ("golden-0.8.32-schema39.sqlite", 39, [40, 41], {"", "tenant-alpha"}),
-        ("golden-0.8.35-schema40.sqlite", 40, [41], {"", "tenant-alpha"}),
+        ("golden-0.8.30-schema37.sqlite", 37, [38, 39, 40, 41, 42], {""}),
+        ("golden-0.8.31-schema38.sqlite", 38, [39, 40, 41, 42], {""}),
+        ("golden-0.8.32-schema39.sqlite", 39, [40, 41, 42], {"", "tenant-alpha"}),
+        ("golden-0.8.35-schema40.sqlite", 40, [41, 42], {"", "tenant-alpha"}),
+        ("golden-0.8.39-schema41.sqlite", 41, [42], {""}),
     ]
 
     with tempfile.TemporaryDirectory(prefix="fathomdb-cli-wheel-smoke-") as tmp:
@@ -211,7 +212,7 @@ def main() -> int:
                 expect_code=0,
             )
             assert mig_json.get("status") == "ok", f"v{src_ver} migrate status: {mig_json}"
-            assert mig_json.get("to_version") == 41, f"v{src_ver} to_version: {mig_json}"
+            assert mig_json.get("to_version") == 42, f"v{src_ver} to_version: {mig_json}"
             completed_versions = [step["to_version"] for step in mig_json["completed_steps"]]
             assert completed_versions == expected_steps, f"v{src_ver}: completed {completed_versions}, expected {expected_steps}"
             backup_path = Path(mig_json["backup_path"])
@@ -385,23 +386,23 @@ def main() -> int:
             for table, expected in expected_contents.items():
                 assert imported_contents[table] == expected, f"imported {mode_label} content mismatch in {table}"
 
-        # 9. Synthetic SCHEMA_VERSION + 1 (42) refusal: exit 70, byte-identical, zero .lock leaked (PR-06).
-        future_db = work / "future-v42.sqlite"
+        # 9. Synthetic SCHEMA_VERSION + 1 (43) refusal: exit 70, byte-identical, zero .lock leaked (PR-06).
+        future_db = work / "future-v43.sqlite"
         raw = bytearray(v39_db.read_bytes())
-        raw[60:64] = struct.pack(">I", 42)
+        raw[60:64] = struct.pack(">I", 43)
         future_db.write_bytes(bytes(raw))
         future_sha = sha256_file(future_db)
         future_lock = Path(f"{future_db}.lock")
         assert not future_lock.exists()
         run_cli(
             cli,
-            ["migrate", "--backup-dir", str(work / "backups-v42"), "--json", str(future_db)],
+            ["migrate", "--backup-dir", str(work / "backups-v43"), "--json", str(future_db)],
             expect_code=70,
         )
         assert sha256_file(future_db) == future_sha, "future-schema refusal must leave DB byte-identical"
         assert not future_lock.exists(), "future-schema refusal must not leak a .lock file (PR-06)"
 
-    print("PASS cli_wheel_migrate_smoke (v37/v38/v39/v40 -> 41, restore, queued-export, v2 dir/tar, verify-export, v42 refusal)")
+    print("PASS cli_wheel_migrate_smoke (v37/v38/v39/v40/v41 -> 42, restore, queued-export, v2 dir/tar, verify-export, v43 refusal)")
     return 0
 
 

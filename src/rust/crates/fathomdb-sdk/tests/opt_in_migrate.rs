@@ -76,20 +76,35 @@ fn sdk_open_opt_in_migrate_refuses_legacy_vec0_stores_and_is_noop_on_schema_41()
         assert!(!backup_dir.exists(), "{label} refusal must not write backup files");
     }
 
-    // 2. Already-current Schema-41 DB with migrate=true succeeds as a clean no-op.
-    let db41 = dir.path().join("current41.sqlite");
-    let created = Engine::open(&db41, OpenOptions::default()).unwrap();
+    // 2. Golden Schema-41 DB with migrate=true upgrades cleanly 41 -> 42 via SDK opt-in!
+    let golden41 = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../../dev/fixtures/golden-0.8.39-schema41.sqlite");
+    let db41_upgrade = dir.path().join("upgrade41.sqlite");
+    std::fs::copy(&golden41, &db41_upgrade).unwrap();
+    let backup_dir_41 = dir.path().join("backups_41");
+    let upgraded = Engine::open(&db41_upgrade, OpenOptions::default().with_migrate(&backup_dir_41))
+        .expect("opt-in migrate on Schema 41 must upgrade cleanly to Schema 42");
+    assert_eq!(upgraded.open_report().schema_version_before, 41);
+    assert_eq!(upgraded.open_report().schema_version_after, 42);
+    assert_eq!(upgraded.open_report().migration_steps.len(), 1);
+    assert_eq!(upgraded.open_report().migration_steps[0].step_id, 42);
+    upgraded.close().unwrap();
+    assert!(backup_dir_41.exists(), "41 -> 42 opt-in migrate must write a verified backup");
+
+    // 3. Already-current Schema-42 DB with migrate=true succeeds as a clean no-op.
+    let db42 = dir.path().join("current42.sqlite");
+    let created = Engine::open(&db42, OpenOptions::default()).unwrap();
     assert_eq!(created.open_report().schema_version_before, 0);
-    assert_eq!(created.open_report().schema_version_after, 41);
+    assert_eq!(created.open_report().schema_version_after, 42);
     created.close().unwrap();
 
-    let reopened = Engine::open(&db41, OpenOptions::default().with_migrate(&backup_dir))
-        .expect("opt-in migrate on already-current Schema 41 must succeed");
-    assert_eq!(reopened.open_report().schema_version_before, 41);
-    assert_eq!(reopened.open_report().schema_version_after, 41);
+    let reopened = Engine::open(&db42, OpenOptions::default().with_migrate(&backup_dir))
+        .expect("opt-in migrate on already-current Schema 42 must succeed");
+    assert_eq!(reopened.open_report().schema_version_before, 42);
+    assert_eq!(reopened.open_report().schema_version_after, 42);
     assert!(reopened.open_report().migration_steps.is_empty());
     reopened.close().unwrap();
-    assert!(!backup_dir.exists(), "already-current Schema 41 open must not write a backup");
+    assert!(!backup_dir.exists(), "already-current Schema 42 open must not write a backup");
 }
 
 #[test]
@@ -127,10 +142,10 @@ fn sdk_open_opt_in_migrate_negative_guards_fail_closed_without_mutation() {
     assert_eq!(std::fs::read(&db).unwrap(), bytes_before, "policy refusal must not mutate DB");
     assert!(!backup_dir.exists(), "policy refusal must not write backup");
 
-    // 4. Future Schema 42 fails closed with IncompatibleSchemaVersion.
-    let future_db = dir.path().join("future42.sqlite");
+    // 4. Future Schema 43 fails closed with IncompatibleSchemaVersion.
+    let future_db = dir.path().join("future43.sqlite");
     let conn = rusqlite::Connection::open(&future_db).unwrap();
-    conn.execute_batch("CREATE TABLE t(x); PRAGMA user_version = 42;").unwrap();
+    conn.execute_batch("CREATE TABLE t(x); PRAGMA user_version = 43;").unwrap();
     drop(conn);
     let err =
         Engine::open(&future_db, OpenOptions::default().with_migrate(&backup_dir)).unwrap_err();

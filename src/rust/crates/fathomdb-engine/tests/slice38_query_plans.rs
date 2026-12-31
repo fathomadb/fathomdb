@@ -701,14 +701,19 @@ fn slice38_graph_expand_incident_query_plans_use_active_or_sup_kind_indexes_zero
                 .explain_graph_expand_with_kinds_for_test(direction, &kinds_vec)
                 .unwrap_or_else(|e| panic!("explain ({direction:?}, {kinds:?}) failed: {e:?}"));
             let has_from = plan.iter().any(|l| {
-                l.contains(
-                    "SEARCH canonical_edges USING INDEX canonical_edges_scope_from_active_idx",
-                ) || l.contains(
-                    "SEARCH canonical_edges USING INDEX canonical_edges_scope_from_sup_kind_idx",
-                )
+                l.contains("SEARCH canonical_edges USING INDEX canonical_edges_scope_from_active_idx")
+                    || l.contains(
+                        "SEARCH canonical_edges USING COVERING INDEX canonical_edges_scope_from_active_idx",
+                    )
+                    || l.contains(
+                        "SEARCH canonical_edges USING INDEX canonical_edges_scope_from_sup_kind_idx",
+                    )
             });
             let has_to = plan.iter().any(|l| {
                 l.contains("SEARCH canonical_edges USING INDEX canonical_edges_scope_to_active_idx")
+                    || l.contains(
+                        "SEARCH canonical_edges USING COVERING INDEX canonical_edges_scope_to_active_idx",
+                    )
                     || l.contains(
                         "SEARCH canonical_edges USING INDEX canonical_edges_scope_to_sup_kind_idx",
                     )
@@ -791,9 +796,13 @@ fn slice38_graph_arm_phase2_union_all_uses_active_or_sup_kind_indexes_zero_scan(
             .unwrap_or_else(|e| panic!("explain graph arm phase2 ({kinds:?}) failed: {e:?}"));
         let has_from = plan.iter().any(|l| {
             l.contains("SEARCH e USING INDEX canonical_edges_scope_from_active_idx")
+                || l.contains("SEARCH e USING COVERING INDEX canonical_edges_scope_from_active_idx")
                 || l.contains("SEARCH e USING INDEX canonical_edges_scope_from_sup_kind_idx")
                 || l.contains(
                     "SEARCH canonical_edges USING INDEX canonical_edges_scope_from_active_idx",
+                )
+                || l.contains(
+                    "SEARCH canonical_edges USING COVERING INDEX canonical_edges_scope_from_active_idx",
                 )
                 || l.contains(
                     "SEARCH canonical_edges USING INDEX canonical_edges_scope_from_sup_kind_idx",
@@ -801,9 +810,13 @@ fn slice38_graph_arm_phase2_union_all_uses_active_or_sup_kind_indexes_zero_scan(
         });
         let has_to = plan.iter().any(|l| {
             l.contains("SEARCH e USING INDEX canonical_edges_scope_to_active_idx")
+                || l.contains("SEARCH e USING COVERING INDEX canonical_edges_scope_to_active_idx")
                 || l.contains("SEARCH e USING INDEX canonical_edges_scope_to_sup_kind_idx")
                 || l.contains(
                     "SEARCH canonical_edges USING INDEX canonical_edges_scope_to_active_idx",
+                )
+                || l.contains(
+                    "SEARCH canonical_edges USING COVERING INDEX canonical_edges_scope_to_active_idx",
                 )
                 || l.contains(
                     "SEARCH canonical_edges USING INDEX canonical_edges_scope_to_sup_kind_idx",
@@ -907,6 +920,8 @@ fn slice40_historical_graph_expand_production_plans_use_dual_indexes_and_reverse
                     l.contains(
                         "SEARCH canonical_edges USING INDEX canonical_edges_scope_from_active_idx",
                     ) || l.contains(
+                        "SEARCH canonical_edges USING COVERING INDEX canonical_edges_scope_from_active_idx",
+                    ) || l.contains(
                         "SEARCH canonical_edges USING INDEX canonical_edges_scope_from_sup_kind_idx",
                     )
                 });
@@ -918,6 +933,8 @@ fn slice40_historical_graph_expand_production_plans_use_dual_indexes_and_reverse
                 let has_to_active = plan.iter().any(|l| {
                     l.contains(
                         "SEARCH canonical_edges USING INDEX canonical_edges_scope_to_active_idx",
+                    ) || l.contains(
+                        "SEARCH canonical_edges USING COVERING INDEX canonical_edges_scope_to_active_idx",
                     ) || l.contains(
                         "SEARCH canonical_edges USING INDEX canonical_edges_scope_to_sup_kind_idx",
                     )
@@ -1259,4 +1276,272 @@ fn fvp_correlated_cpv_exists_always_uses_primary_key_never_secondary_index_scan(
     }
 
     engine.close().expect("close");
+}
+
+#[test]
+fn schema42_erasure_and_queue_edge_queries_seek_partial_indexes_pre_and_post_analyze() {
+    use fathomdb_engine::LifecycleState;
+
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join(format!("s42_erasure_eqp{SQLITE_SUFFIX}"));
+    let opened = Engine::open(&path).expect("open");
+    let engine = opened.engine;
+
+    // Seed active + superseded nodes, active + superseded outgoing/incoming/self-loop edges,
+    // plus enough unrelated edges so post-ANALYZE statistics represent a non-trivial graph.
+    let mut batch = vec![
+        PreparedWrite::Node {
+            kind: "note".into(),
+            body: "target node v1".into(),
+            source_id: SourceId::new("src:erasure").unwrap(),
+            logical_id: Some("n-target".into()),
+            state: InitialState::Active,
+            reason: None,
+            valid_from: None,
+            valid_until: None,
+            properties: None,
+        },
+        PreparedWrite::Node {
+            kind: "note".into(),
+            body: "peer node".into(),
+            source_id: SourceId::new("src:erasure").unwrap(),
+            logical_id: Some("n-peer".into()),
+            state: InitialState::Active,
+            reason: None,
+            valid_from: None,
+            valid_until: None,
+            properties: None,
+        },
+    ];
+    for idx in 0..40 {
+        batch.push(PreparedWrite::Node {
+            kind: "note".into(),
+            body: format!("bg node {idx}"),
+            source_id: SourceId::new("src:bg").unwrap(),
+            logical_id: Some(format!("bg-{idx}")),
+            state: InitialState::Active,
+            reason: None,
+            valid_from: None,
+            valid_until: None,
+            properties: None,
+        });
+    }
+    engine.write(&batch).unwrap();
+
+    let mut edges_v1 = vec![
+        PreparedWrite::Edge {
+            kind: "supports".into(),
+            from: "n-target".into(),
+            to: "n-peer".into(),
+            source_id: SourceId::new("src:erasure").unwrap(),
+            logical_id: Some("e-out".into()),
+            body: Some("out v1".into()),
+            t_valid: None,
+            t_invalid: None,
+            confidence: None,
+            extractor_model_id: None,
+            temporal_fallback: None,
+            properties: None,
+        },
+        PreparedWrite::Edge {
+            kind: "supports".into(),
+            from: "n-peer".into(),
+            to: "n-target".into(),
+            source_id: SourceId::new("src:erasure").unwrap(),
+            logical_id: Some("e-in".into()),
+            body: None,
+            t_valid: None,
+            t_invalid: None,
+            confidence: None,
+            extractor_model_id: None,
+            temporal_fallback: None,
+            properties: None,
+        },
+        PreparedWrite::Edge {
+            kind: "references".into(),
+            from: "n-target".into(),
+            to: "n-target".into(),
+            source_id: SourceId::new("src:erasure").unwrap(),
+            logical_id: Some("e-self".into()),
+            body: Some("self v1".into()),
+            t_valid: None,
+            t_invalid: None,
+            confidence: None,
+            extractor_model_id: None,
+            temporal_fallback: None,
+            properties: None,
+        },
+    ];
+    for idx in 0..39 {
+        edges_v1.push(PreparedWrite::Edge {
+            kind: "links".into(),
+            from: format!("bg-{idx}"),
+            to: format!("bg-{}", idx + 1),
+            source_id: SourceId::new("src:bg").unwrap(),
+            logical_id: Some(format!("bg-e-{idx}")),
+            body: None,
+            t_valid: None,
+            t_invalid: None,
+            confidence: None,
+            extractor_model_id: None,
+            temporal_fallback: None,
+            properties: None,
+        });
+    }
+    engine.write(&edges_v1).unwrap();
+
+    // Supersede all three target edges so both active AND superseded partial indexes are populated.
+    engine
+        .write(&[
+            PreparedWrite::Edge {
+                kind: "supports".into(),
+                from: "n-target".into(),
+                to: "n-peer".into(),
+                source_id: SourceId::new("src:erasure").unwrap(),
+                logical_id: Some("e-out".into()),
+                body: Some("out v2".into()),
+                t_valid: None,
+                t_invalid: None,
+                confidence: None,
+                extractor_model_id: None,
+                temporal_fallback: None,
+                properties: None,
+            },
+            PreparedWrite::Edge {
+                kind: "supports".into(),
+                from: "n-peer".into(),
+                to: "n-target".into(),
+                source_id: SourceId::new("src:erasure").unwrap(),
+                logical_id: Some("e-in".into()),
+                body: None,
+                t_valid: None,
+                t_invalid: None,
+                confidence: None,
+                extractor_model_id: None,
+                temporal_fallback: None,
+                properties: None,
+            },
+            PreparedWrite::Edge {
+                kind: "references".into(),
+                from: "n-target".into(),
+                to: "n-target".into(),
+                source_id: SourceId::new("src:erasure").unwrap(),
+                logical_id: Some("e-self".into()),
+                body: Some("self v2".into()),
+                t_valid: None,
+                t_invalid: None,
+                confidence: None,
+                extractor_model_id: None,
+                temporal_fallback: None,
+                properties: None,
+            },
+        ])
+        .unwrap();
+
+    // Verify all 4 engine erasure SQL queries (erasure.rs:1074, 1131, 1309 and erasure_queue.rs:535)
+    // seek partial indexes with ZERO SCAN canonical_edges both before AND after ANALYZE.
+    let conn = Connection::open(&path).unwrap();
+    let expected_indexes = [
+        "canonical_edges_scope_from_active_idx",
+        "canonical_edges_scope_from_sup_kind_idx",
+        "canonical_edges_scope_to_active_idx",
+        "canonical_edges_scope_to_sup_kind_idx",
+    ];
+    let touching_sql = "SELECT EXISTS(\
+        SELECT 1 FROM canonical_edges INDEXED BY canonical_edges_scope_from_active_idx \
+         WHERE scope='' AND from_id='n-target' AND superseded_at IS NULL \
+        UNION ALL \
+        SELECT 1 FROM canonical_edges INDEXED BY canonical_edges_scope_from_sup_kind_idx \
+         WHERE scope='' AND from_id='n-target' AND superseded_at IS NOT NULL \
+        UNION ALL \
+        SELECT 1 FROM canonical_edges INDEXED BY canonical_edges_scope_to_active_idx \
+         WHERE scope='' AND to_id='n-target' AND superseded_at IS NULL \
+        UNION ALL \
+        SELECT 1 FROM canonical_edges INDEXED BY canonical_edges_scope_to_sup_kind_idx \
+         WHERE scope='' AND to_id='n-target' AND superseded_at IS NOT NULL\
+    )";
+    let edge_cursors_sql = "SELECT write_cursor FROM canonical_edges INDEXED BY canonical_edges_scope_from_active_idx \
+         WHERE scope='' AND from_id='n-target' AND superseded_at IS NULL \
+        UNION ALL \
+        SELECT write_cursor FROM canonical_edges INDEXED BY canonical_edges_scope_from_sup_kind_idx \
+         WHERE scope='' AND from_id='n-target' AND superseded_at IS NOT NULL \
+        UNION ALL \
+        SELECT write_cursor FROM canonical_edges INDEXED BY canonical_edges_scope_to_active_idx \
+         WHERE scope='' AND to_id='n-target' AND from_id!='n-target' AND superseded_at IS NULL \
+        UNION ALL \
+        SELECT write_cursor FROM canonical_edges INDEXED BY canonical_edges_scope_to_sup_kind_idx \
+         WHERE scope='' AND to_id='n-target' AND from_id!='n-target' AND superseded_at IS NOT NULL";
+    let delete_arms = [
+        (
+            "canonical_edges_scope_from_active_idx",
+            "DELETE FROM canonical_edges INDEXED BY canonical_edges_scope_from_active_idx \
+             WHERE scope='' AND from_id='n-target' AND superseded_at IS NULL",
+        ),
+        (
+            "canonical_edges_scope_from_sup_kind_idx",
+            "DELETE FROM canonical_edges INDEXED BY canonical_edges_scope_from_sup_kind_idx \
+             WHERE scope='' AND from_id='n-target' AND superseded_at IS NOT NULL",
+        ),
+        (
+            "canonical_edges_scope_to_active_idx",
+            "DELETE FROM canonical_edges INDEXED BY canonical_edges_scope_to_active_idx \
+             WHERE scope='' AND to_id='n-target' AND from_id!='n-target' AND superseded_at IS NULL",
+        ),
+        (
+            "canonical_edges_scope_to_sup_kind_idx",
+            "DELETE FROM canonical_edges INDEXED BY canonical_edges_scope_to_sup_kind_idx \
+             WHERE scope='' AND to_id='n-target' AND from_id!='n-target' AND superseded_at IS NOT NULL",
+        ),
+    ];
+
+    for phase in ["pre-ANALYZE", "post-ANALYZE"] {
+        if phase == "post-ANALYZE" {
+            conn.execute_batch("ANALYZE;").unwrap();
+        }
+        for (label, sql) in [
+            ("erasure::touching", touching_sql),
+            ("erasure::edge_cursors / erasure_queue::DeletedLogicalAllAtCut", edge_cursors_sql),
+        ] {
+            let plan = explain(&conn, sql);
+            assert!(
+                !plan.iter().any(|l| l.contains("SCAN canonical_edges")),
+                "{phase} {label} must not SCAN canonical_edges:\n{}",
+                plan.join("\n")
+            );
+            for idx in expected_indexes {
+                assert_uses_index(&plan, idx);
+            }
+        }
+        for (idx, sql) in delete_arms {
+            let plan = explain(&conn, sql);
+            assert!(
+                !plan.iter().any(|l| l.contains("SCAN canonical_edges")),
+                "{phase} DELETE ({idx}) must not SCAN canonical_edges:\n{}",
+                plan.join("\n")
+            );
+            assert_uses_index(&plan, idx);
+        }
+    }
+
+    // Functional purge verification: purging n-target removes all 6 touching edge revisions
+    // (active + superseded outgoing, incoming, AND self-loop) while leaving bg edges intact.
+    engine.transition("n-target", LifecycleState::Deleted, Some("test-purge".to_string())).unwrap();
+    engine.purge("n-target").unwrap();
+    engine.close().unwrap();
+
+    let remaining_target_edges: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM canonical_edges WHERE scope='' AND (from_id='n-target' OR to_id='n-target')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        remaining_target_edges, 0,
+        "purge must erase active, superseded, and self-loop edges"
+    );
+    let remaining_bg_edges: i64 = conn
+        .query_row("SELECT COUNT(*) FROM canonical_edges WHERE scope=''", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(remaining_bg_edges, 39, "unrelated edges must survive purge");
 }

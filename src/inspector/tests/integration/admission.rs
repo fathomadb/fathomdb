@@ -47,7 +47,7 @@ fn current_existing_admission_and_refusals_preserve_product() {
     assert_eq!(preflight(&path).unwrap_err(), "locked");
     drop(rlock);
     let _ = fs::remove_file(format!("{}.rlock", path.display()));
-    for version in [33_u32, 35, 37, 38, 39, 40, 42] {
+    for version in [33_u32, 35, 37, 38, 39, 40, 41, 43] {
         let target = dir.path().join(format!("schema{version}.sqlite"));
         let mut contents = original.clone();
         contents[60..64].copy_from_slice(&version.to_be_bytes());
@@ -70,7 +70,7 @@ fn current_existing_admission_and_refusals_preserve_product() {
 
 #[test]
 fn schema_41_admission_rejects_missing_tables_and_columns() {
-    assert_eq!(fathomdb_schema::SCHEMA_VERSION, 41);
+    assert_eq!(fathomdb_schema::SCHEMA_VERSION, 42);
     let dir = tempfile::tempdir().unwrap();
     let base = database(dir.path());
     let clone = |name: &str| {
@@ -93,6 +93,14 @@ fn schema_41_admission_rejects_missing_tables_and_columns() {
         (
             "drop-ep-chunk-rows",
             "ALTER TABLE _fathomdb_embedder_profiles DROP COLUMN chunk_rows;",
+        ),
+        (
+            "drop-ep-vector-retention",
+            "ALTER TABLE _fathomdb_embedder_profiles DROP COLUMN vector_retention;",
+        ),
+        (
+            "drop-vc-active-head-count",
+            "DROP INDEX _fathomdb_vector_chunks_active_head_idx; ALTER TABLE _fathomdb_vector_chunks DROP COLUMN active_head_count;",
         ),
         (
             "drop-ep-quant-mode",
@@ -126,9 +134,9 @@ fn schema_41_admission_rejects_missing_tables_and_columns() {
              DROP TRIGGER _fathomdb_read_visibility_ce_ad;\
              DROP INDEX canonical_edges_scope_source_id_idx;\
              DROP INDEX canonical_edges_scope_logical_active_idx;\
-             DROP INDEX canonical_edges_scope_from_id_idx;\
-             DROP INDEX canonical_edges_scope_to_id_idx;\
              DROP INDEX canonical_edges_scope_cursor_idx;\
+             DROP INDEX canonical_edges_scope_cursor_body_idx;\
+             DROP INDEX canonical_edges_scope_tinvalid_body_idx;\
              DROP INDEX canonical_edges_scope_from_active_idx;\
              DROP INDEX canonical_edges_scope_to_active_idx;\
              DROP INDEX canonical_edges_scope_from_sup_kind_idx;\

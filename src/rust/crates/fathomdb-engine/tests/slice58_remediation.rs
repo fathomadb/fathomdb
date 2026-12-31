@@ -540,7 +540,7 @@ fn s58_p1_2_immutable_ro_dir_holds_shared_lock_across_chmod_0555_to_0755() {
         assert_eq!(ro.read_list("note", &[], 10, &ReadView::default()).unwrap().len(), 3);
         let (uv, _hist) =
             read_migration_history(&db).expect("lockfile-free 0555 migration history");
-        assert_eq!(uv, 41);
+        assert_eq!(uv, 42);
         ro.close().unwrap();
     }
 }
@@ -866,7 +866,7 @@ fn s58_p2_02_live_ro_doctor_helpers_pin_single_read_snapshot() {
         let _schema = ro.dump_schema().expect("dump_schema");
         let _profile = ro.dump_profile().expect("dump_profile");
         let (uv, _hist) = read_migration_history(&db).expect("read_migration_history");
-        assert_eq!(uv, 41);
+        assert_eq!(uv, 42);
     }
 
     stop.store(true, Ordering::Relaxed);

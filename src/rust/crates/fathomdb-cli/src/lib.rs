@@ -1770,7 +1770,7 @@ mod tests {
         let cat_json = catalog_report_json(&cat);
         assert_eq!(cat_json["verb"], "catalog");
         assert_eq!(cat_json["schema_version"], 1);
-        assert_eq!(cat_json["db_schema_version"], 41);
+        assert_eq!(cat_json["db_schema_version"], 42);
         assert_eq!(cat_json["exact"], true);
         assert_eq!(cat_json["embedder"]["runtime_available"], false);
         assert_eq!(cat_json["embedder"]["runtime_unavailability_reason"], "no_runtime");

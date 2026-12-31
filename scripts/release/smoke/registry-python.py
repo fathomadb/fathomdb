@@ -38,8 +38,8 @@ def _verify_day2_ops(engine, record_id: str, body: str) -> None:
             raise AssertionError("backup snapshot or .sha256 receipt missing")
         if len(backup_report.sha256) != 64 or backup_report.bytes <= 0:
             raise AssertionError(f"invalid BackupReport metadata: {backup_report}")
-        if backup_report.schema_version != 41:
-            raise AssertionError(f"expected backup schema_version=41, got {backup_report.schema_version}")
+        if backup_report.schema_version != 42:
+            raise AssertionError(f"expected backup schema_version=42, got {backup_report.schema_version}")
         receipt_digest = sha_path.read_text(encoding="utf-8").strip().split()[0]
         if receipt_digest != backup_report.sha256:
             raise AssertionError("backup .sha256 receipt digest mismatch")
@@ -90,7 +90,7 @@ def _verify_day2_ops(engine, record_id: str, body: str) -> None:
             if list(bak_dir.glob("*.sha256")):
                 raise AssertionError(f"refused fixture {fixture.name} wrote backup receipts")
 
-        # Already-current Schema 41 store succeeds cleanly as a no-op with migrate=True.
+        # Already-current Schema 42 store succeeds cleanly as a no-op with migrate=True.
         noop = Engine.open(
             str(backup_path),
             use_default_embedder=False,
@@ -99,16 +99,16 @@ def _verify_day2_ops(engine, record_id: str, body: str) -> None:
         )
         try:
             report = noop.open_report()
-            if report.schema_version_before != 41 or report.schema_version_after != 41:
+            if report.schema_version_before != 42 or report.schema_version_after != 42:
                 raise AssertionError(f"unexpected current-schema migrate open_report: {report}")
         finally:
             noop.close()
         with closing(sqlite3.connect(backup_path)) as conn:
             user_version = conn.execute("PRAGMA user_version").fetchone()[0]
-        if user_version != 41:
-            raise AssertionError(f"expected user_version=41, got {user_version}")
+        if user_version != 42:
+            raise AssertionError(f"expected user_version=42, got {user_version}")
         if list(bak_dir.glob("*.sha256")):
-            raise AssertionError("already-current Schema 41 no-op wrote unexpected backup receipts")
+            raise AssertionError("already-current Schema 42 no-op wrote unexpected backup receipts")
 
 
 def _verify_0839_write_validation(engine) -> None:
@@ -352,7 +352,7 @@ def main() -> None:
             raise AssertionError("missing lookup resolved a record")
         _verify_0839_f3_and_graph(engine, seed=(phase == "write"))
         cat = read.catalog(engine)
-        if cat.schema_version != 1 or cat.db_schema_version != 41 or cat.exact is not True:
+        if cat.schema_version != 1 or cat.db_schema_version != 42 or cat.exact is not True:
             raise AssertionError(f"unexpected read.catalog result: {cat}")
         if phase == "write":
             write_metrics = engine.metrics_snapshot()
@@ -375,7 +375,7 @@ def main() -> None:
                     raise AssertionError("open_readonly handle missing persisted record")
                 ro_cat = read.catalog(ro)
                 if (
-                    ro_cat.db_schema_version != 41
+                    ro_cat.db_schema_version != 42
                     or ro_cat.exact is not True
                     or ro_cat.namespace_counts.nodes != cat.namespace_counts.nodes
                 ):

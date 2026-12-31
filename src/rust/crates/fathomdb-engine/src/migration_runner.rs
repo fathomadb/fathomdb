@@ -1190,31 +1190,54 @@ pub(crate) fn apply_41_pre_stamp(conn: &Connection) -> Result<usize, String> {
 
 /// Staged Schema `40 -> 41` post-commit verifier (`S41-PATH-A-VECTOR`, `ADR-0.8.36`).
 ///
+/// Delegates to [`verify_path_a_post`] with `expected_schema_version = 41`.
+pub(crate) fn verify_41_post(conn: &Connection) -> Result<(), String> {
+    verify_path_a_post(conn, PATH_A_SCHEMA_VERSION)
+}
+
+/// Shared Path A post-commit verifier invoked by both [`verify_41_post`] (for
+/// direct `40 -> 41` tests) and [`verify_42_post`] (so chained `37..40 -> 42`
+/// upgrades never skip Path A invariants).
+///
 /// Audits `sqlite_master` against `(TABLE_MANIFEST \ {"vector_default"}) ∪ PATH_A_TABLE_MANIFEST`,
 /// proves `vector_default` and all `vector_default_*` shadows are absent, proves unconditional
 /// `COUNT(*)` + two-way `LEFT JOIN` anti-join rowid-set bijection across
 /// `_fathomdb_vector_rows <-> _fathomdb_vector_row_loc <-> _fathomdb_vector_f32`, and runs
 /// `PackedVectorStore::verify_integrity(conn)`.
-pub(crate) fn verify_41_post(conn: &Connection) -> Result<(), String> {
+fn verify_path_a_post(conn: &Connection, expected_schema_version: u32) -> Result<(), String> {
     use std::collections::BTreeSet;
 
     use crate::packed_vector::PackedVectorStore;
 
     // 1. Core schema-level invariants (shared with validate_schema_invariants).
-    erasure_maintenance::read_policy(conn)
-        .map_err(|_| "Schema 41 post-verify failed: invalid physical erasure policy".to_string())?;
-    erasure_queue::validate(conn)
-        .map_err(|_| "Schema 41 post-verify failed: invalid erasure queue state".to_string())?;
-    validate_dependency_generation_on_open(conn, PATH_A_SCHEMA_VERSION).map_err(|err| {
-        format!("Schema 41 post-verify failed: dependency generation invalid: {err}")
+    erasure_maintenance::read_policy(conn).map_err(|_| {
+        format!(
+            "Schema {expected_schema_version} post-verify failed: invalid physical erasure policy"
+        )
     })?;
-    frozen_read::validate_on_open(conn, PATH_A_SCHEMA_VERSION)
-        .map_err(|_| "Schema 41 post-verify failed: read visibility state invalid".to_string())?;
-    dependency_closure::validate_closure_state_on_open(conn, PATH_A_SCHEMA_VERSION).map_err(
-        |err| format!("Schema 41 post-verify failed: dependency closure state invalid: {err}"),
+    erasure_queue::validate(conn).map_err(|_| {
+        format!("Schema {expected_schema_version} post-verify failed: invalid erasure queue state")
+    })?;
+    validate_dependency_generation_on_open(conn, expected_schema_version).map_err(|err| {
+        format!("Schema {expected_schema_version} post-verify failed: dependency generation invalid: {err}")
+    })?;
+    frozen_read::validate_on_open(conn, expected_schema_version).map_err(|_| {
+        format!(
+            "Schema {expected_schema_version} post-verify failed: read visibility state invalid"
+        )
+    })?;
+    dependency_closure::validate_closure_state_on_open(conn, expected_schema_version).map_err(
+        |err| {
+            format!(
+                "Schema {expected_schema_version} post-verify failed: dependency closure state invalid: {err}"
+            )
+        },
     )?;
-    physical_erasure::validate_state(conn)
-        .map_err(|_| "Schema 41 post-verify failed: physical erasure state invalid".to_string())?;
+    physical_erasure::validate_state(conn).map_err(|_| {
+        format!(
+            "Schema {expected_schema_version} post-verify failed: physical erasure state invalid"
+        )
+    })?;
 
     // 2. Exact sqlite_master table-classification audit against
     // (TABLE_MANIFEST \ {"vector_default"}) ∪ PATH_A_TABLE_MANIFEST.
@@ -1384,7 +1407,355 @@ pub(crate) fn verify_41_post(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
-/// Test-only Stage 5/6 harness for staged Schema `40 -> 41` execution in Slice 40
+/// Strictly validate `_fathomdb_vector_chunks` bitmask and lifecycle blobs
+/// (matching `packed_vector/mod.rs` invariants) and compute the exact count of
+/// active head slots (`active_bit == 1 && lifecycle == 0`).
+pub(crate) fn count_validated_active_head_slots(
+    chunk_id: i64,
+    row_count: i64,
+    live_count: i64,
+    active_mask: &[u8],
+    lifecycle_blob: &[u8],
+) -> Result<i64, String> {
+    if row_count < 0 {
+        return Err(format!("chunk {chunk_id}: negative row_count {row_count}"));
+    }
+    if live_count < 0 || live_count > row_count {
+        return Err(format!("chunk {chunk_id}: live_count {live_count} outside 0..={row_count}"));
+    }
+    let row_count_usize = usize::try_from(row_count)
+        .map_err(|_| format!("chunk {chunk_id}: row_count {row_count} overflows usize"))?;
+    let expected_mask_len = row_count_usize.div_ceil(8);
+    if active_mask.len() != expected_mask_len {
+        return Err(format!(
+            "chunk {chunk_id}: active_mask byte length {} != expected {expected_mask_len} for row_count={row_count_usize}",
+            active_mask.len()
+        ));
+    }
+    let rem = row_count_usize & 7;
+    if rem != 0 && (active_mask[expected_mask_len - 1] >> rem) != 0 {
+        return Err(format!(
+            "chunk {chunk_id}: active_mask has non-zero trailing padding bits above slot {row_count_usize}"
+        ));
+    }
+    if lifecycle_blob.len() != row_count_usize {
+        return Err(format!(
+            "chunk {chunk_id}: lifecycle_blob byte length {} != row_count {row_count_usize}",
+            lifecycle_blob.len()
+        ));
+    }
+    let mut observed_live: i64 = 0;
+    let mut active_head_count: i64 = 0;
+    for (slot, &lc) in lifecycle_blob.iter().enumerate() {
+        if (lc & !3) != 0 {
+            return Err(format!(
+                "chunk {chunk_id}: invalid lifecycle_blob byte {lc:#04x} at slot {slot}"
+            ));
+        }
+        let is_active = ((active_mask[slot >> 3] >> (slot & 7)) & 1) != 0;
+        if is_active {
+            observed_live += 1;
+            if lc == 0 {
+                active_head_count += 1;
+            }
+        }
+    }
+    if observed_live != live_count {
+        return Err(format!(
+            "chunk {chunk_id}: active_mask popcount {observed_live} != stored live_count {live_count}"
+        ));
+    }
+    Ok(active_head_count)
+}
+
+/// Schema `41 -> 42` pre-stamp engine hook (`S42-SCALE-RETENTION`, `ADR-0.8.40` `#116`, `#117`).
+///
+/// Validates `active_mask` and `lifecycle_blob` on every `_fathomdb_vector_chunks`
+/// row (failing closed on corruption) and backfills exact `active_head_count`.
+fn apply_42_pre_stamp(conn: &Connection, _ctx: &mut MigrationContext) -> Result<(), String> {
+    struct ChunkBackfillRow {
+        chunk_id: i64,
+        row_count: i64,
+        live_count: i64,
+        active_mask: Vec<u8>,
+        lifecycle_blob: Vec<u8>,
+    }
+
+    let guard = MigrationVisibilityCoalesceGuard::begin(conn)?;
+    let chunks: Vec<ChunkBackfillRow> = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT chunk_id, row_count, live_count, active_mask, lifecycle_blob \
+                 FROM _fathomdb_vector_chunks ORDER BY chunk_id ASC",
+            )
+            .map_err(|err| format!("failed to prepare Schema 42 chunk backfill query: {err}"))?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(ChunkBackfillRow {
+                    chunk_id: row.get::<_, i64>(0)?,
+                    row_count: row.get::<_, i64>(1)?,
+                    live_count: row.get::<_, i64>(2)?,
+                    active_mask: row.get::<_, Vec<u8>>(3)?,
+                    lifecycle_blob: row.get::<_, Vec<u8>>(4)?,
+                })
+            })
+            .map_err(|err| format!("failed to query _fathomdb_vector_chunks: {err}"))?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|err| format!("failed to collect _fathomdb_vector_chunks: {err}"))?;
+        rows
+    };
+
+    let mut update_stmt = conn
+        .prepare("UPDATE _fathomdb_vector_chunks SET active_head_count = ?1 WHERE chunk_id = ?2")
+        .map_err(|err| format!("failed to prepare active_head_count update: {err}"))?;
+    for chunk in chunks {
+        let active_head_count = count_validated_active_head_slots(
+            chunk.chunk_id,
+            chunk.row_count,
+            chunk.live_count,
+            &chunk.active_mask,
+            &chunk.lifecycle_blob,
+        )
+        .map_err(|msg| format!("Schema 42 pre-stamp active_head_count backfill failed: {msg}"))?;
+        update_stmt.execute(rusqlite::params![active_head_count, chunk.chunk_id]).map_err(
+            |err| {
+                format!(
+                    "Schema 42 pre-stamp failed updating active_head_count for chunk {}: {err}",
+                    chunk.chunk_id
+                )
+            },
+        )?;
+    }
+    drop(update_stmt);
+    guard.finish()
+}
+
+/// Schema `41 -> 42` post-stamp engine hook: refreshes the serving projection
+/// generation's `declaration_sha256` to include `vector_retention` inside the
+/// same migration transaction.
+fn apply_42_post_stamp(conn: &Connection, _ctx: &mut MigrationContext) -> Result<(), String> {
+    projection_generation::rehash_serving_declaration_for_schema_42(conn)
+        .map_err(|err| format!("failed to refresh Schema 42 serving declaration digest: {err}"))
+}
+
+/// Schema `41 -> 42` post-commit verifier (`S42-SCALE-RETENTION`).
+///
+/// Always invokes shared Path A verification ([`verify_path_a_post`]) first so
+/// chained `37..40 -> 41 -> 42` upgrades never skip `vec0` drop checks,
+/// `sqlite_master` audit, triggers, 4-way vector bijection, or
+/// `PackedVectorStore::verify_integrity`, then verifies all Schema 42 columns,
+/// backfilled `active_head_count`, partial/covering indexes, dropped redundant
+/// indexes, and serving `declaration_sha256`.
+pub(crate) fn verify_42_post(conn: &Connection) -> Result<(), String> {
+    use rusqlite::OptionalExtension as _;
+
+    // 1. Run full shared Path A post-verify first (P1-3 chained-upgrade safety).
+    verify_path_a_post(conn, SCHEMA_VERSION)?;
+
+    // 2. Verify `_fathomdb_embedder_profiles.vector_retention` column & values.
+    let has_vr_col: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('_fathomdb_embedder_profiles') WHERE name = 'vector_retention')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|err| format!("Schema 42 post-verify failed checking vector_retention column: {err}"))?;
+    if !has_vr_col {
+        return Err(
+            "Schema 42 post-verify failed: _fathomdb_embedder_profiles missing vector_retention column"
+                .to_string(),
+        );
+    }
+    let bad_vr_rows: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM _fathomdb_embedder_profiles \
+             WHERE vector_retention NOT IN ('all_revisions', 'active_only')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|err| {
+            format!("Schema 42 post-verify failed checking vector_retention values: {err}")
+        })?;
+    if bad_vr_rows != 0 {
+        return Err(format!(
+            "Schema 42 post-verify failed: {bad_vr_rows} _fathomdb_embedder_profiles row(s) have invalid vector_retention"
+        ));
+    }
+
+    // 3. Verify `_fathomdb_vector_chunks.active_head_count` column & exact popcount on every chunk.
+    let has_ahc_col: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('_fathomdb_vector_chunks') WHERE name = 'active_head_count')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|err| format!("Schema 42 post-verify failed checking active_head_count column: {err}"))?;
+    if !has_ahc_col {
+        return Err(
+            "Schema 42 post-verify failed: _fathomdb_vector_chunks missing active_head_count column"
+                .to_string(),
+        );
+    }
+    {
+        let mut stmt = conn
+            .prepare(
+                "SELECT chunk_id, row_count, live_count, active_head_count, active_mask, lifecycle_blob \
+                 FROM _fathomdb_vector_chunks ORDER BY chunk_id ASC",
+            )
+            .map_err(|err| format!("Schema 42 post-verify failed querying vector chunks: {err}"))?;
+        let mut rows = stmt
+            .query([])
+            .map_err(|err| format!("Schema 42 post-verify failed stepping vector chunks: {err}"))?;
+        while let Some(row) = rows
+            .next()
+            .map_err(|err| format!("Schema 42 post-verify failed reading vector chunk: {err}"))?
+        {
+            let chunk_id: i64 = row.get(0).map_err(|err| format!("chunk_id read error: {err}"))?;
+            let row_count: i64 =
+                row.get(1).map_err(|err| format!("row_count read error: {err}"))?;
+            let live_count: i64 =
+                row.get(2).map_err(|err| format!("live_count read error: {err}"))?;
+            let stored_ahc: i64 =
+                row.get(3).map_err(|err| format!("active_head_count read error: {err}"))?;
+            let active_mask: Vec<u8> =
+                row.get(4).map_err(|err| format!("active_mask read error: {err}"))?;
+            let lifecycle_blob: Vec<u8> =
+                row.get(5).map_err(|err| format!("lifecycle_blob read error: {err}"))?;
+            let expected_ahc = count_validated_active_head_slots(
+                chunk_id,
+                row_count,
+                live_count,
+                &active_mask,
+                &lifecycle_blob,
+            )
+            .map_err(|msg| format!("Schema 42 post-verify failed: {msg}"))?;
+            if stored_ahc != expected_ahc {
+                return Err(format!(
+                    "Schema 42 post-verify failed: chunk {chunk_id} active_head_count {stored_ahc} != expected {expected_ahc}"
+                ));
+            }
+        }
+    }
+
+    // 4. Verify new partial indexes exist.
+    for required_idx in [
+        "_fathomdb_vector_chunks_active_head_idx",
+        "canonical_edges_scope_cursor_body_idx",
+        "canonical_edges_scope_tinvalid_body_idx",
+        "canonical_edges_write_cursor_body_idx",
+    ] {
+        let exists: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?1)",
+                [required_idx],
+                |row| row.get(0),
+            )
+            .map_err(|err| {
+                format!("Schema 42 post-verify failed checking index {required_idx}: {err}")
+            })?;
+        if !exists {
+            return Err(format!(
+                "Schema 42 post-verify failed: missing required index {required_idx:?}"
+            ));
+        }
+    }
+
+    // 5. Verify covering 4-column active canonical_edges indexes.
+    for (idx_name, expected_cols) in [
+        ("canonical_edges_scope_from_active_idx", ["scope", "from_id", "kind", "to_id"]),
+        ("canonical_edges_scope_to_active_idx", ["scope", "to_id", "kind", "from_id"]),
+    ] {
+        let sql: Option<String> = conn
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?1",
+                [idx_name],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|err| format!("Schema 42 post-verify failed inspecting {idx_name}: {err}"))?;
+        let Some(sql) = sql else {
+            return Err(format!(
+                "Schema 42 post-verify failed: missing covering index {idx_name:?}"
+            ));
+        };
+        if !sql.contains("superseded_at IS NULL") {
+            return Err(format!(
+                "Schema 42 post-verify failed: {idx_name:?} must be partial WHERE superseded_at IS NULL"
+            ));
+        }
+        let cols: Vec<String> = {
+            let mut stmt = conn
+                .prepare(&format!(
+                    "SELECT name FROM pragma_index_info('{idx_name}') ORDER BY seqno ASC"
+                ))
+                .map_err(|err| {
+                    format!(
+                        "Schema 42 post-verify failed reading pragma_index_info({idx_name}): {err}"
+                    )
+                })?;
+            let res = stmt
+                .query_map([], |row| row.get::<_, String>(0))
+                .map_err(|err| format!("Schema 42 post-verify failed querying index info: {err}"))?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(|err| {
+                    format!("Schema 42 post-verify failed collecting index info: {err}")
+                })?;
+            res
+        };
+        let expected_vec: Vec<&str> = expected_cols.to_vec();
+        let actual_refs: Vec<&str> = cols.iter().map(String::as_str).collect();
+        if actual_refs != expected_vec {
+            return Err(format!(
+                "Schema 42 post-verify failed: {idx_name:?} columns {actual_refs:?} != expected {expected_vec:?}"
+            ));
+        }
+    }
+
+    // 6. Verify redundant non-partial edge indexes are dropped.
+    for dropped_idx in ["canonical_edges_scope_from_id_idx", "canonical_edges_scope_to_id_idx"] {
+        let exists: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?1)",
+                [dropped_idx],
+                |row| row.get(0),
+            )
+            .map_err(|err| {
+                format!("Schema 42 post-verify failed checking dropped index {dropped_idx}: {err}")
+            })?;
+        if exists {
+            return Err(format!(
+                "Schema 42 post-verify failed: redundant index {dropped_idx:?} still present"
+            ));
+        }
+    }
+
+    // 7. Verify serving projection generation declaration_sha256 matches Schema 42 digest.
+    let serving_digest: Option<String> = conn
+        .query_row(
+            "SELECT g.declaration_sha256 \
+             FROM _fathomdb_projection_generation_current c \
+             JOIN _fathomdb_projection_generations g ON g.generation_id = c.generation_id \
+             WHERE c.singleton = 1 AND g.role = 'serving'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|err| {
+            format!("Schema 42 post-verify failed querying serving projection generation: {err}")
+        })?;
+    if let Some(stored) = serving_digest {
+        let expected = projection_generation::declaration_digest(conn).map_err(|err| {
+            format!("Schema 42 post-verify failed computing Schema 42 declaration_digest: {err}")
+        })?;
+        if stored != expected {
+            return Err(format!(
+                "Schema 42 post-verify failed: serving declaration_sha256 {stored} != expected {expected}"
+            ));
+        }
+    }
+
+    Ok(())
+}
 /// (mirrors production `MigrationChainRunner` Stage 5 & 6 verbatim).
 #[cfg(all(test, feature = "legacy-vec0-migrate"))]
 pub(crate) fn run_staged_40_to_41_migration(
@@ -1547,6 +1918,14 @@ pub(crate) const ENGINE_STEPS: &[EngineMigrationStep] = &[
         apply_pre_stamp: apply_41_pre_stamp_hook,
         apply_post_stamp: noop_apply,
         verify_post: verify_41_post,
+    },
+    EngineMigrationStep {
+        meta: &UPGRADE_STEPS[4],
+        chain_preflight: noop_chain_preflight,
+        pre_apply_check: noop_pre_apply_check,
+        apply_pre_stamp: apply_42_pre_stamp,
+        apply_post_stamp: apply_42_post_stamp,
+        verify_post: verify_42_post,
     },
 ];
 
@@ -3807,20 +4186,39 @@ fn validate_schema_invariants(
                 return Err(schema_corruption(entry.name));
             }
         }
-        // Validate Schema 41 Path A embedder-profile columns when a default profile exists.
+        // Validate Schema 41/42 Path A embedder-profile columns (and fail closed if columns are missing even when empty).
         use rusqlite::OptionalExtension as _;
-        if let Some((chunk_rows, quant_mode)) = connection
+        if let Some((chunk_rows, quant_mode, vector_retention)) = connection
             .query_row(
-                "SELECT chunk_rows, quant_mode FROM _fathomdb_embedder_profiles WHERE profile = 'default'",
+                "SELECT chunk_rows, quant_mode, vector_retention FROM _fathomdb_embedder_profiles WHERE profile = 'default'",
                 [],
-                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                },
             )
             .optional()
             .map_err(|_| schema_corruption("_fathomdb_embedder_profiles"))?
         {
-            if chunk_rows <= 0 || crate::packed_vector::QuantMode::parse(&quant_mode).is_err() {
+            if chunk_rows <= 0
+                || crate::packed_vector::QuantMode::parse(&quant_mode).is_err()
+                || !matches!(vector_retention.as_str(), "all_revisions" | "active_only")
+            {
                 return Err(schema_corruption("_fathomdb_embedder_profiles"));
             }
+        }
+        let bad_active_head_chunk: bool = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM _fathomdb_vector_chunks WHERE active_head_count < 0 OR active_head_count > live_count)",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|_| schema_corruption("_fathomdb_vector_chunks"))?;
+        if bad_active_head_chunk {
+            return Err(schema_corruption("_fathomdb_vector_chunks"));
         }
         for trigger_name in fathomdb_schema::BUILTIN_NON_VISIBILITY_TRIGGERS {
             let exists: bool = connection
@@ -4154,9 +4552,11 @@ mod tests {
     fn live_migration_chain_runner_upgrades_golden_37_and_40_to_41() {
         crate::configure_runtime(crate::RuntimeSqliteMode::Performance).unwrap();
         let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
-        for (name, start_ver) in
-            [("golden-0.8.30-schema37.sqlite", 37u32), ("golden-0.8.35-schema40.sqlite", 40u32)]
-        {
+        for (name, start_ver) in [
+            ("golden-0.8.30-schema37.sqlite", 37u32),
+            ("golden-0.8.35-schema40.sqlite", 40u32),
+            ("golden-0.8.39-schema41.sqlite", 41u32),
+        ] {
             let dir = tempfile::TempDir::new().unwrap();
             let db = dir.path().join(name);
             let backup_dir = dir.path().join("backups");
@@ -4167,7 +4567,7 @@ mod tests {
             assert_eq!(outcome.to_version, SCHEMA_VERSION);
             assert!(!outcome.already_current);
             let conn = Connection::open(&db).unwrap();
-            verify_41_post(&conn).unwrap();
+            verify_42_post(&conn).unwrap();
         }
     }
 
@@ -5329,5 +5729,193 @@ mod tests {
         );
         assert_eq!(observed.len(), expected.len(), "row count mismatch after eviction flushes");
         assert_eq!(observed, expected, "evicted partition payloads did not round-trip identically");
+    }
+
+    #[test]
+    fn step42_count_validated_active_head_slots_fails_closed_on_corrupt_blobs() {
+        // Valid mixed chunk: 5 slots, active_mask = 0b0001_1101 (slots 0,2,3,4 live; slot 1 deleted),
+        // lifecycle_blob = [0, 0, 1, 2, 0] => active_head_count = 2 (slots 0 and 4).
+        assert_eq!(
+            count_validated_active_head_slots(1, 5, 4, &[0b0001_1101], &[0, 0, 1, 2, 0]).unwrap(),
+            2
+        );
+        // Valid all-non-head chunk: 2 slots live, both superseded/deleted => active_head_count = 0.
+        assert_eq!(count_validated_active_head_slots(2, 2, 2, &[0b0000_0011], &[1, 2]).unwrap(), 0);
+        // Empty chunk: 0 slots => active_head_count = 0.
+        assert_eq!(count_validated_active_head_slots(3, 0, 0, &[], &[]).unwrap(), 0);
+
+        // Negative row_count.
+        assert!(count_validated_active_head_slots(1, -1, 0, &[], &[]).is_err());
+        // live_count > row_count.
+        assert!(count_validated_active_head_slots(1, 2, 3, &[0b11], &[0, 0]).is_err());
+        // Wrong active_mask length.
+        assert!(count_validated_active_head_slots(1, 2, 2, &[0b11, 0], &[0, 0]).is_err());
+        // Non-zero trailing padding bit above row_count=2 (bit 2 set in 0b0000_0111).
+        let pad_err =
+            count_validated_active_head_slots(1, 2, 2, &[0b0000_0111], &[0, 0]).unwrap_err();
+        assert!(pad_err.contains("trailing padding"), "{pad_err}");
+        // Wrong lifecycle_blob length.
+        assert!(count_validated_active_head_slots(1, 2, 2, &[0b11], &[0]).is_err());
+        // Invalid lifecycle byte (bit >= 4).
+        let lc_err = count_validated_active_head_slots(1, 2, 2, &[0b11], &[0, 4]).unwrap_err();
+        assert!(lc_err.contains("invalid lifecycle_blob"), "{lc_err}");
+        // active_mask popcount mismatch with live_count.
+        assert!(count_validated_active_head_slots(1, 2, 1, &[0b11], &[0, 0]).is_err());
+    }
+
+    #[cfg(feature = "legacy-vec0-migrate")]
+    #[test]
+    fn step42_migration_upgrades_golden_41_and_rolls_back_on_fault_or_corrupt_blob() {
+        crate::configure_runtime(crate::RuntimeSqliteMode::Performance).unwrap();
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+        let golden41 = repo_root.join("dev/fixtures/golden-0.8.39-schema41.sqlite");
+
+        // 1. Fault-injection rollback on 41 -> 42 leaves DB cleanly at user_version == 41.
+        {
+            let dir = tempfile::TempDir::new().unwrap();
+            let db = dir.path().join("fault41.sqlite");
+            let bak = dir.path().join("bak");
+            std::fs::copy(&golden41, &db).unwrap();
+            arm_migrate_before_version_stamp_hook_for_test(&db, 42, || {
+                Err("injected step-42 rollback fault".to_string())
+            });
+            let err = run_migration_chain_for_test(&db, &bak, 42)
+                .expect_err("fault hook must abort 41->42");
+            assert_eq!(err.code, MigrateErrorCode::RollbackFailedOrDdlAborted);
+            let conn = Connection::open(&db).unwrap();
+            let uv: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+            assert_eq!(uv, 41, "rolled back 41->42 must remain at user_version 41");
+            let has_ahc: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM pragma_table_info('_fathomdb_vector_chunks') WHERE name='active_head_count')",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(!has_ahc, "rolled back 41->42 must not leave partial DDL columns");
+        }
+
+        // 2. Corrupt active_mask trailing padding bit fails closed and rolls back to 41.
+        {
+            let dir = tempfile::TempDir::new().unwrap();
+            let db = dir.path().join("corrupt_mask41.sqlite");
+            let bak = dir.path().join("bak");
+            std::fs::copy(&golden41, &db).unwrap();
+            {
+                let conn = Connection::open(&db).unwrap();
+                let (cid, mut mask): (i64, Vec<u8>) = conn
+                    .query_row(
+                        "SELECT chunk_id, active_mask FROM _fathomdb_vector_chunks WHERE (row_count & 7) != 0 LIMIT 1",
+                        [],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .unwrap();
+                *mask.last_mut().unwrap() |= 0x80;
+                conn.execute(
+                    "UPDATE _fathomdb_vector_chunks SET active_mask = ?1 WHERE chunk_id = ?2",
+                    rusqlite::params![mask, cid],
+                )
+                .unwrap();
+            }
+            let err = run_migration_chain_for_test(&db, &bak, 42)
+                .expect_err("corrupt active_mask padding bits must fail closed");
+            assert_eq!(err.code, MigrateErrorCode::RollbackFailedOrDdlAborted);
+            assert!(err.message.contains("trailing padding"), "{}", err.message);
+            let conn = Connection::open(&db).unwrap();
+            let uv: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+            assert_eq!(uv, 41);
+        }
+
+        // 3. Corrupt lifecycle_blob byte fails closed and rolls back to 41.
+        {
+            let dir = tempfile::TempDir::new().unwrap();
+            let db = dir.path().join("corrupt_lc41.sqlite");
+            let bak = dir.path().join("bak");
+            std::fs::copy(&golden41, &db).unwrap();
+            {
+                let conn = Connection::open(&db).unwrap();
+                let (cid, mut lc): (i64, Vec<u8>) = conn
+                    .query_row(
+                        "SELECT chunk_id, lifecycle_blob FROM _fathomdb_vector_chunks WHERE row_count > 0 LIMIT 1",
+                        [],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .unwrap();
+                lc[0] = 0x04;
+                conn.execute(
+                    "UPDATE _fathomdb_vector_chunks SET lifecycle_blob = ?1 WHERE chunk_id = ?2",
+                    rusqlite::params![lc, cid],
+                )
+                .unwrap();
+            }
+            let err = run_migration_chain_for_test(&db, &bak, 42)
+                .expect_err("corrupt lifecycle_blob byte must fail closed");
+            assert_eq!(err.code, MigrateErrorCode::RollbackFailedOrDdlAborted);
+            assert!(err.message.contains("invalid lifecycle_blob"), "{}", err.message);
+            let conn = Connection::open(&db).unwrap();
+            let uv: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+            assert_eq!(uv, 41);
+        }
+
+        // 4. Clean 41 -> 42 upgrade backfills exact active_head_count & refreshes declaration_sha256,
+        //    and verify_42_post rejects tampered active_head_count or tampered declaration_sha256.
+        {
+            let dir = tempfile::TempDir::new().unwrap();
+            let db = dir.path().join("clean41.sqlite");
+            let bak = dir.path().join("bak");
+            std::fs::copy(&golden41, &db).unwrap();
+            let outcome = run_migration_chain_for_test(&db, &bak, 42).expect("clean 41->42");
+            assert_eq!(outcome.from_version, 41);
+            assert_eq!(outcome.to_version, 42);
+            let conn = Connection::open(&db).unwrap();
+            verify_42_post(&conn).expect("verify_42_post must pass after clean 41->42");
+
+            let mut stmt = conn
+                .prepare(
+                    "SELECT kind, live_count, active_head_count FROM _fathomdb_vector_chunks ORDER BY chunk_id ASC",
+                )
+                .unwrap();
+            let chunks: Vec<(String, i64, i64)> = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            assert!(
+                chunks.iter().any(|(_, lc, ahc)| *ahc > 0 && *ahc < *lc),
+                "expected mixed active+superseded chunk in golden 41 fixture: {chunks:?}"
+            );
+            assert!(
+                chunks.iter().any(|(_, lc, ahc)| *ahc == 0 && *lc > 0),
+                "expected all-non-head chunk in golden 41 fixture: {chunks:?}"
+            );
+
+            // Tamper active_head_count -> verify_42_post must reject.
+            conn.execute(
+                "UPDATE _fathomdb_vector_chunks SET active_head_count = active_head_count + 1 WHERE chunk_id = 1",
+                [],
+            )
+            .unwrap();
+            assert!(
+                verify_42_post(&conn).unwrap_err().contains("active_head_count"),
+                "verify_42_post must catch active_head_count drift"
+            );
+            conn.execute(
+                "UPDATE _fathomdb_vector_chunks SET active_head_count = active_head_count - 1 WHERE chunk_id = 1",
+                [],
+            )
+            .unwrap();
+            verify_42_post(&conn).unwrap();
+
+            // Mutate vector_retention without transitioning serving generation -> verify_42_post must reject stale declaration_sha256.
+            conn.execute(
+                "UPDATE _fathomdb_embedder_profiles SET vector_retention = 'active_only' WHERE profile = 'default'",
+                [],
+            )
+            .unwrap();
+            assert!(
+                verify_42_post(&conn).unwrap_err().contains("declaration_sha256"),
+                "verify_42_post must catch stale serving declaration_sha256"
+            );
+        }
     }
 }

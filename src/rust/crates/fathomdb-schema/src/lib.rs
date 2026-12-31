@@ -19,7 +19,7 @@ mod schema;
 pub use schema::*;
 
 /// Exact admitted on-disk format; nonempty stores at another version are refused.
-pub const SCHEMA_VERSION: u32 = 41;
+pub const SCHEMA_VERSION: u32 = 42;
 
 /// SQLite `PRAGMA` name carrying the on-disk schema-version sentinel.
 ///
@@ -56,7 +56,8 @@ mod tests {
     use super::{
         check_migration_accretion, check_migration_logical_id_pin, compute_step_checksum_sha256,
         expected_visibility_trigger_sql, migrate, migrate_with_steps, MIGRATIONS, SCHEMA_VERSION,
-        STEP_38_SQL, STEP_39_SQL, STEP_40_SQL, STEP_41_SQL, TABLE_MANIFEST, UPGRADE_STEPS,
+        STEP_38_SQL, STEP_39_SQL, STEP_40_SQL, STEP_41_SQL, STEP_42_SQL, TABLE_MANIFEST,
+        UPGRADE_STEPS,
     };
 
     fn normalize(sql: &str) -> String {
@@ -71,13 +72,15 @@ mod tests {
 
     #[test]
     fn step39_sql_triggers_match_expected_visibility_trigger_sql_manifest() {
-        assert_eq!(SCHEMA_VERSION, 41);
+        assert_eq!(SCHEMA_VERSION, 42);
         assert_eq!(MIGRATIONS[38].step_id, 39);
         assert_eq!(MIGRATIONS[38].sql, STEP_39_SQL);
         assert_eq!(MIGRATIONS[39].step_id, 40);
         assert_eq!(MIGRATIONS[39].sql, STEP_40_SQL);
         assert_eq!(MIGRATIONS[40].step_id, 41);
         assert_eq!(MIGRATIONS[40].sql, STEP_41_SQL);
+        assert_eq!(MIGRATIONS[41].step_id, 42);
+        assert_eq!(MIGRATIONS[41].sql, STEP_42_SQL);
         assert_eq!(TABLE_MANIFEST.len(), 40);
         check_migration_accretion("step_39", STEP_39_SQL).unwrap();
         check_migration_logical_id_pin("step_39", STEP_39_SQL).unwrap();
@@ -85,6 +88,8 @@ mod tests {
         check_migration_logical_id_pin("step_40", STEP_40_SQL).unwrap();
         check_migration_accretion("step_41", STEP_41_SQL).unwrap();
         check_migration_logical_id_pin("step_41", STEP_41_SQL).unwrap();
+        check_migration_accretion("step_42", STEP_42_SQL).unwrap();
+        check_migration_logical_id_pin("step_42", STEP_42_SQL).unwrap();
 
         let conn = Connection::open_in_memory().unwrap();
         migrate(&conn).unwrap();
@@ -123,12 +128,12 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         let report = migrate(&conn).unwrap();
         assert_eq!(report.schema_version_before, 0);
-        assert_eq!(report.schema_version_after, 41);
+        assert_eq!(report.schema_version_after, 42);
 
         let auto_vacuum: i64 = conn.query_row("PRAGMA auto_vacuum", [], |row| row.get(0)).unwrap();
         assert_eq!(
             auto_vacuum, 2,
-            "fresh Schema-41 DB must set PRAGMA auto_vacuum = INCREMENTAL (2)"
+            "fresh Schema-42 DB must set PRAGMA auto_vacuum = INCREMENTAL (2)"
         );
 
         let legacy_exists: i64 = conn
@@ -149,7 +154,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             (from_v, to_v, step_id.as_str(), mode.as_str(), backup_sha),
-            (0, 41, "BOOTSTRAP", "bootstrap", None)
+            (0, 42, "BOOTSTRAP", "bootstrap", None)
         );
 
         for step in UPGRADE_STEPS {

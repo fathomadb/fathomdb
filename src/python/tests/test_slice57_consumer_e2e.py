@@ -716,7 +716,7 @@ def test_e57_1_day1_to_day30_ingest_saved_item_graph_and_ops(tmp_path: Path) -> 
         # 5. Live hot backup -> clean-path restore -> identical query serving + RO restart + compact.
         backup_path = tmp_path / "core_backup.sqlite"
         b_rep = engine.backup(backup_path)
-        assert b_rep.bytes > 0 and b_rep.schema_version == 41
+        assert b_rep.bytes > 0 and b_rep.schema_version == 42
 
         ro = Engine.open_readonly(str(backup_path), use_default_embedder=False)
         try:

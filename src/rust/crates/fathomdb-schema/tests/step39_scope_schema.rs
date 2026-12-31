@@ -87,8 +87,8 @@ fn visibility_state(conn: &Connection) -> (i64, String) {
 
 #[test]
 fn step39_schema_version_and_migration_lints() {
-    assert_eq!(SCHEMA_VERSION, 41);
-    assert_eq!(MIGRATIONS.len(), 41);
+    assert_eq!(SCHEMA_VERSION, 42);
+    assert_eq!(MIGRATIONS.len(), 42);
     let step39 = &MIGRATIONS[38];
     assert_eq!(step39.step_id, 39);
 
@@ -176,9 +176,9 @@ fn step39_table_manifest_completeness_and_shadow_helpers() {
 fn step39_composite_indexes_and_keys_enforce_scope_isolation() {
     let conn = Connection::open_in_memory().unwrap();
     let report = migrate(&conn).unwrap();
-    assert_eq!(report.schema_version_after, 41);
+    assert_eq!(report.schema_version_after, 42);
     let user_version: u32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0)).unwrap();
-    assert_eq!(user_version, 41);
+    assert_eq!(user_version, 42);
 
     // canonical_nodes indexes
     let cn_indexes = table_indexes(&conn, "canonical_nodes");
@@ -223,6 +223,8 @@ fn step39_composite_indexes_and_keys_enforce_scope_isolation() {
         "canonical_edges_to_active_idx",
         "canonical_edges_from_sup_kind_idx",
         "canonical_edges_to_sup_kind_idx",
+        "canonical_edges_scope_from_id_idx",
+        "canonical_edges_scope_to_id_idx",
     ] {
         assert!(!ce_indexes.contains(old_idx), "old edge index {old_idx} should be dropped");
     }
@@ -230,8 +232,6 @@ fn step39_composite_indexes_and_keys_enforce_scope_isolation() {
         "canonical_edges_write_cursor_idx",
         "canonical_edges_scope_source_id_idx",
         "canonical_edges_scope_logical_active_idx",
-        "canonical_edges_scope_from_id_idx",
-        "canonical_edges_scope_to_id_idx",
         "canonical_edges_scope_cursor_idx",
         "canonical_edges_scope_from_active_idx",
         "canonical_edges_scope_to_active_idx",
@@ -433,8 +433,8 @@ fn step39_upgrade_from_38_preserves_existing_rows_and_triggers() {
     ))
     .unwrap();
 
-    migrate_with_steps(&conn, &MIGRATIONS[38..]).expect("upgrade 38 -> 41 must succeed");
-    assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0)).unwrap(), 41);
+    migrate_with_steps(&conn, &MIGRATIONS[38..]).expect("upgrade 38 -> 42 must succeed");
+    assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0)).unwrap(), 42);
 
     assert_eq!(
         conn.query_row("SELECT COUNT(*) FROM canonical_nodes WHERE scope=''", [], |r| r

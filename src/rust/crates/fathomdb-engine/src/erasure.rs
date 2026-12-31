@@ -1071,7 +1071,19 @@ impl Engine {
             None => {
                 let touching: bool = tx
                     .query_row(
-                        "SELECT EXISTS(SELECT 1 FROM canonical_edges WHERE scope=?1 AND (from_id=?2 OR to_id=?2))",
+                        "SELECT EXISTS(\
+                            SELECT 1 FROM canonical_edges INDEXED BY canonical_edges_scope_from_active_idx \
+                             WHERE scope=?1 AND from_id=?2 AND superseded_at IS NULL \
+                            UNION ALL \
+                            SELECT 1 FROM canonical_edges INDEXED BY canonical_edges_scope_from_sup_kind_idx \
+                             WHERE scope=?1 AND from_id=?2 AND superseded_at IS NOT NULL \
+                            UNION ALL \
+                            SELECT 1 FROM canonical_edges INDEXED BY canonical_edges_scope_to_active_idx \
+                             WHERE scope=?1 AND to_id=?2 AND superseded_at IS NULL \
+                            UNION ALL \
+                            SELECT 1 FROM canonical_edges INDEXED BY canonical_edges_scope_to_sup_kind_idx \
+                             WHERE scope=?1 AND to_id=?2 AND superseded_at IS NOT NULL\
+                        )",
                         params![scope, lid],
                         |r| r.get(0),
                     )
@@ -1127,8 +1139,17 @@ impl Engine {
         let mut edge_cursors: Vec<i64> = {
             let mut stmt = tx
                 .prepare(
-                    "SELECT write_cursor FROM canonical_edges \
-                     WHERE scope = ?1 AND (from_id = ?2 OR to_id = ?2)",
+                    "SELECT write_cursor FROM canonical_edges INDEXED BY canonical_edges_scope_from_active_idx \
+                      WHERE scope = ?1 AND from_id = ?2 AND superseded_at IS NULL \
+                     UNION ALL \
+                     SELECT write_cursor FROM canonical_edges INDEXED BY canonical_edges_scope_from_sup_kind_idx \
+                      WHERE scope = ?1 AND from_id = ?2 AND superseded_at IS NOT NULL \
+                     UNION ALL \
+                     SELECT write_cursor FROM canonical_edges INDEXED BY canonical_edges_scope_to_active_idx \
+                      WHERE scope = ?1 AND to_id = ?2 AND from_id != ?2 AND superseded_at IS NULL \
+                     UNION ALL \
+                     SELECT write_cursor FROM canonical_edges INDEXED BY canonical_edges_scope_to_sup_kind_idx \
+                      WHERE scope = ?1 AND to_id = ?2 AND from_id != ?2 AND superseded_at IS NOT NULL",
                 )
                 .map_err(|_| EngineError::Storage)?;
             let rows = stmt
@@ -1306,7 +1327,26 @@ impl Engine {
         )
         .map_err(|_| EngineError::Storage)?;
         tx.execute(
-            "DELETE FROM canonical_edges WHERE scope = ?1 AND (from_id = ?2 OR to_id = ?2)",
+            "DELETE FROM canonical_edges INDEXED BY canonical_edges_scope_from_active_idx \
+              WHERE scope = ?1 AND from_id = ?2 AND superseded_at IS NULL",
+            params![scope, lid],
+        )
+        .map_err(|_| EngineError::Storage)?;
+        tx.execute(
+            "DELETE FROM canonical_edges INDEXED BY canonical_edges_scope_from_sup_kind_idx \
+              WHERE scope = ?1 AND from_id = ?2 AND superseded_at IS NOT NULL",
+            params![scope, lid],
+        )
+        .map_err(|_| EngineError::Storage)?;
+        tx.execute(
+            "DELETE FROM canonical_edges INDEXED BY canonical_edges_scope_to_active_idx \
+              WHERE scope = ?1 AND to_id = ?2 AND from_id != ?2 AND superseded_at IS NULL",
+            params![scope, lid],
+        )
+        .map_err(|_| EngineError::Storage)?;
+        tx.execute(
+            "DELETE FROM canonical_edges INDEXED BY canonical_edges_scope_to_sup_kind_idx \
+              WHERE scope = ?1 AND to_id = ?2 AND from_id != ?2 AND superseded_at IS NOT NULL",
             params![scope, lid],
         )
         .map_err(|_| EngineError::Storage)?;

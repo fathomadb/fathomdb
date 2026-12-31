@@ -19,7 +19,7 @@ desc: Engineering design note defining how FathomDB manages on-disk SQLite schem
 
 > **Current state (`0.8.36` / `0.8.37`, `SCHEMA_VERSION = 41`):** All seven
 > pre-`0.8.34` gaps cataloged below are **closed**. FathomDB ships
-> `MigrationChainRunner` (`37..=40 -> 41`, `40` `TABLE_MANIFEST` tables,
+> `MigrationChainRunner` (`37..=41 -> 42`, `40` `TABLE_MANIFEST` tables,
 > `_fathomdb_schema_migrations` audit ledger, `O_NOFOLLOW`/`FILE_ATTRIBUTE_REPARSE_POINT`
 > lock hardening, atomic `.part` backups, streaming `fathomdb.logical-export/v2`,
 > Rust-backed `scripts/agent-lint-migrations.sh`, `ADR-0.8.34 #104`, and
@@ -258,6 +258,7 @@ Use the existing committed SHA-256-pinned fixtures under `dev/fixtures/`:
 - `dev/fixtures/golden-0.8.31-schema38.sqlite` (`984 KiB`, published `0.8.31`, retains `src-erase-1` absence check)
 - `dev/fixtures/golden-0.8.32-schema39.sqlite` (`<= 1.5 MiB` budget, published `0.8.32`, includes completed physical erasure of `CANARY_ERASED_PII` plus one unadmitted `phase = 'queued'` erasure request)
 - `dev/fixtures/golden-0.8.35-schema40.sqlite` (`1.14 MiB`, `<= 1.5 MiB` budget, Schema `40`, includes completed physical erasure of `CANARY_ERASED_PII`, one unadmitted `phase = 'queued'` erasure request, pinned `384`-d `mean_vec`, multi-scope/lifecycle/`edge_fact` vectors, and all four `Filterable` `attr_<hex>` metadata states)
+- `dev/fixtures/golden-0.8.39-schema41.sqlite` (`404 KiB`, `< 512 KiB` budget, Schema `41`, generated from published `v0.8.39` `15f0e9fdd`, containing active + superseded nodes, active + superseded body/bodyless/self-loop edges, mixed and all-non-head Path A packed vector chunks, and completed GDPR canary erasure)
 - Plus one newly frozen golden fixture (`<= 1.5 MiB`) added at every future `SCHEMA_VERSION` release.
 
 ### 7.1.1 Schema `40 -> 41` Path A Migration (`S41-PATH-A-VECTOR`, `ADR-0.8.36`)
@@ -265,6 +266,11 @@ Use the existing committed SHA-256-pinned fixtures under `dev/fixtures/`:
 - **Tier B atomic upgrade inside Stage 5 `BEGIN IMMEDIATE`:** `STEP_41_SQL` adds `chunk_rows` (`DEFAULT 256`), `quant_mode` (`DEFAULT 'bin1_f32'`), and `model_blob` (`BLOB`) to `_fathomdb_embedder_profiles` and creates the five Path A `OptInVector` tables (`_fathomdb_vector_{chunks,chunk_sq8,chunk_attrs,row_loc,f32}`) single-sourced from `fathomdb_schema::PATH_A_VECTOR_TABLES_SQL`.
 - **Fail-closed packing & `secure_delete` drop:** `apply_41_pre_stamp` validates `'default'` profile/dimension/`mean_vec` consistency and `vector_default` <-> `_fathomdb_vector_rows` bijection, packs all rows via `PackedVectorStore::upsert_batch_with_source_type_on_conn` (explicit SQLite `SAVEPOINT`), preserves `encode_vector_property_attr` typed prefixes (`\u{1}...` for `String`, `\u{2}b:0`/`\u{2}b:1` for `Bool`; empty `""`/`NULL` mapped to absent) in `_fathomdb_vector_chunk_attrs`, runs `PackedVectorStore::verify_integrity`, and executes `DELETE FROM vector_default` (zeroing shadow pages under `PRAGMA secure_delete = ON`) before `DROP TABLE vector_default`.
 - **CLI-only `legacy-vec0-migrate` boundary (`ADR-0.8.34 #104` carve-out):** `legacy-vec0-migrate` is enabled on `fathomdb-cli` only (`fathomdb-sdk`, Python, TypeScript, MCP, and Inspector never forward it). In Stage 2 (`check_legacy_vec0_migrate_policy`), `MigrateCaller::SdkOptIn` refuses `seen < 41 && target_version >= 41` unconditionally with `IncompatibleSchemaVersion` directing users to `fathomdb migrate --backup-dir <dir> <db_path>`, while forward `>= 41` SDK opt-in migrations continue without `sqlite-vec`.
+
+### 7.1.2 Schema `41 -> 42` Scale & Vector-Retention Migration (`S42-SCALE-RETENTION`, `ADR-0.8.40` `#116`, `#117`)
+
+- **Tier B additive upgrade inside Stage 5 `BEGIN IMMEDIATE` (zero table rebuilds, zero `INSERT...SELECT`):** `STEP_42_SQL` adds `_fathomdb_embedder_profiles.vector_retention` (`DEFAULT 'all_revisions'`, `CHECK(vector_retention IN ('all_revisions', 'active_only'))`) and `_fathomdb_vector_chunks.active_head_count` (`DEFAULT 0`, `CHECK(active_head_count >= 0)`), adds partial `_fathomdb_vector_chunks_active_head_idx` and the three `canonical_edges WHERE body IS NOT NULL` partial indexes, replaces `canonical_edges_scope_{from,to}_active_idx` with 4-column covering variants, and drops redundant non-partial `canonical_edges_scope_{from,to}_id_idx`.
+- **Fail-closed backfill, atomic declaration digest & chained post-verify:** `apply_42_pre_stamp` strictly validates `active_mask` length/padding bits and `lifecycle_blob` bytes on every chunk before backfilling exact `active_head_count`; `apply_42_post_stamp` atomically refreshes serving `declaration_sha256` to include `vector_retention`; `verify_42_post` runs shared Path A post-verification first (so `37..40 -> 42` chains never skip Path A invariants) before checking all Schema `42` columns, backfilled popcounts, indexes, and serving digest.
 
 **Required CI & Qualification Gates:**
 

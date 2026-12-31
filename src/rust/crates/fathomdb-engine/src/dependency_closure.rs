@@ -1168,6 +1168,23 @@ pub(crate) fn vector_arm_requires_fallback(
              AND (source_node.valid_until IS NULL OR source_node.valid_until > ?{now_idx})"
         ));
     }
+    let active_owner_predicate = if !include_superseded && !include_inactive {
+        " AND (\
+           (owner.artifact_class='node' AND EXISTS(\
+             SELECT 1 FROM canonical_nodes own \
+             WHERE own.scope=owner.scope AND own.write_cursor=owner.write_cursor \
+               AND own.superseded_at IS NULL AND own.state='active'\
+           )) \
+           OR \
+           (owner.artifact_class='edge' AND EXISTS(\
+             SELECT 1 FROM canonical_edges own \
+             WHERE own.scope=owner.scope AND own.write_cursor=owner.write_cursor \
+               AND own.superseded_at IS NULL\
+           ))\
+         )"
+    } else {
+        ""
+    };
     let result: rusqlite::Result<bool> = (|| {
         // Fast O(1) check: if no incomplete dependency closures exist in `scope`,
         // omit the per-row closure subquery and deduplicate `(owner.scope,
@@ -1193,7 +1210,7 @@ pub(crate) fn vector_arm_requires_fallback(
                      ON dependency.scope=owner.scope AND dependency.derived_revision_id=owner.revision_id \
                    JOIN _fathomdb_source_links derived_link \
                      ON derived_link.scope=owner.scope AND derived_link.artifact_revision_id=owner.revision_id \
-                   WHERE ({owner_scope_sql}) AND (EXISTS(\
+                   WHERE ({owner_scope_sql}){active_owner_predicate} AND (EXISTS(\
                      SELECT 1 FROM _fathomdb_dependency_closures closure \
                      LEFT JOIN _fathomdb_source_links source_link \
                        ON source_link.scope=owner.scope \
@@ -1227,7 +1244,7 @@ pub(crate) fn vector_arm_requires_fallback(
                        ON dependency.scope=owner.scope AND dependency.derived_revision_id=owner.revision_id \
                      JOIN _fathomdb_source_links derived_link \
                        ON derived_link.scope=owner.scope AND derived_link.artifact_revision_id=owner.revision_id \
-                     WHERE ({owner_scope_sql})\
+                     WHERE ({owner_scope_sql}){active_owner_predicate}\
                    ) src \
                    WHERE NOT EXISTS(\
                      SELECT 1 FROM _fathomdb_artifact_revisions source_revision \

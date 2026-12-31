@@ -467,3 +467,7 @@ required-features = ["operator", "test-hooks"]
 [[test]]
 name = "slice30_high_scale_qualification"
 required-features = ["operator", "test-hooks"]
+
+[[test]]
+name = "slice40_parent_chunk_cutover"
+required-features = ["operator", "test-hooks"]

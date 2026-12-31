@@ -75,7 +75,7 @@ owned by [`dev/interfaces/contracts/`](README.md):
 - **Open & CUDA diagnostics:**
   - `OpenReport` exposes `` `visibleCudaDevices: readonly CudaVisibleDevice[]` ``.
   - Forced CUDA is an open rejection, never a CPU report.
-  - `Engine.open(path, options?)` accepts `{ useDefaultEmbedder?, createIfMissing?, migrate?, migrateBackupDir?, engineConfig?, scopePolicy? }` (`syncMode: "normal" | "full"`, default `"normal"`; `walReplicationMode?: WalReplicationMode` where `WalReplicationMode = "standard" | "external_litestream"`, default `"standard"`; `vectorRetention?: VectorRetentionMode` where `VectorRetentionMode = "all_revisions" | "active_only"`, default `"all_revisions"` on fresh DB, rejecting unknown values with `CODE_INVALID_ARGUMENT` / `InvalidArgumentError`).
+  - `Engine.open(path, options?)` accepts `{ useDefaultEmbedder?, createIfMissing?, migrate?, migrateBackupDir?, engineConfig?, scopePolicy? }` (`syncMode: "normal" | "full"`, default `"normal"`; `walReplicationMode?: WalReplicationMode` where `WalReplicationMode = "standard" | "external_litestream"`, default `"standard"`; `vectorRetention?: VectorRetentionMode` where `VectorRetentionMode = "all_revisions" | "active_only"`, default `"all_revisions"` on fresh DB; unknown values throw `TypeError` in the TS facade (native `fathomdb-napi` rejects invalid strings with `CODE_INVALID_ARGUMENT`); explicit open mismatch rejects with `InvalidArgumentError`).
   - `Engine.openReadonly(path, options?)` (`0.8.38`): opens an existing Schema
     `42` store read-only under a shared `<db>.rlock`
     ([`contracts/open-config.md`](contracts/open-config.md#5-cross-process-read-only-open-engineopen_readonly-0838)),

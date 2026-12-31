@@ -5,11 +5,13 @@
 
 use fathomdb_sdk::{
     read, ActivateStagedSourceV1, ActuationBatchV1, ActuationOperationV1, ActuationOutcomeV1,
-    ArtifactRevisionId, CanonicalHash, Engine, EngineConfigurationError, EngineOpenError, Error,
-    ErrorKind, InitialState, OpenOptions, PreparedWrite, ProvenancedNodeV1, ReadView,
+    ActuationRefusalReasonV1, ArtifactRevisionId, CanonicalHash, Engine, EngineConfigurationError,
+    EngineOpenError, Error, ErrorKind, InitialState, OpenOptions, PreparedWrite, ProjectionRole,
+    ProjectionSpec, ProjectionVector, PropertyEntityClass, ProvenancedNodeV1, ReadView,
     SearchOptions, SourceDependencyRegistrationV1, SourceId, SourceLocator, SourceRevisionId,
     SourceVersionId, VectorRetentionMode, WriteProvenanceV1,
 };
+use std::collections::BTreeSet;
 use tempfile::TempDir;
 
 #[test]
@@ -199,6 +201,26 @@ fn activate_staged_source_atomic_cutover_and_supersede() {
     let path = dir.path().join("staged_cutover.sqlite");
     let engine = Engine::open(&path, OpenOptions::default()).unwrap();
 
+    // Enroll `chunk` as vector-indexed so activating an unembedded Pending chunk
+    // with require_embedded=true fails closed with LifecycleRefused before relaxing.
+    engine
+        .configure_projections(
+            &[ProjectionSpec {
+                name: "chunk_vec".into(),
+                roles: BTreeSet::from([ProjectionRole::Searchable]),
+                fts: None,
+                vector: Some(ProjectionVector {
+                    embedder: None,
+                    dense_readiness: None,
+                    kinds: Some(vec!["chunk".into()]),
+                }),
+                source: None,
+                entity_class: PropertyEntityClass::Node,
+            }],
+            &[],
+        )
+        .unwrap();
+
     // Write v1 Active parent + Active derived chunk and register dependency.
     engine
         .write(&[
@@ -303,13 +325,38 @@ fn activate_staged_source_atomic_cutover_and_supersede() {
     let pre_hits = engine.search("beta", SearchOptions::default()).unwrap();
     assert!(pre_hits.results.is_empty());
 
-    // Atomic cutover via ActivateStagedSourceV1.
-    let op = ActivateStagedSourceV1::new("doc:v2", "rev:doc:v2")
+    // Default / explicit require_embedded=true refuses unembedded vector-enrolled staged chunk.
+    let refused_op = ActivateStagedSourceV1::new("doc:v2", "rev:doc:v2")
         .unwrap()
         .with_supersede("doc:v1", "rev:doc:v1")
         .unwrap()
         .with_reason("sdk-cutover")
         .with_require_embedded(true);
+    let refused = engine
+        .actuate(
+            ActuationBatchV1::new(
+                "sdk-cutover-refused-unembedded",
+                vec![ActuationOperationV1::ActivateStagedSource(refused_op)],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(refused.outcome, ActuationOutcomeV1::Refused);
+    assert_eq!(refused.refused_operation_index, Some(0));
+    assert_eq!(refused.refused_field_path.as_deref(), Some("/operations/0/requireEmbedded"));
+    assert!(
+        refused.reason_codes.contains(&ActuationRefusalReasonV1::LifecycleRefused),
+        "expected LifecycleRefused reason code, got {:?}",
+        refused.reason_codes
+    );
+
+    // Atomic cutover succeeds when require_embedded=false.
+    let op = ActivateStagedSourceV1::new("doc:v2", "rev:doc:v2")
+        .unwrap()
+        .with_supersede("doc:v1", "rev:doc:v1")
+        .unwrap()
+        .with_reason("sdk-cutover")
+        .with_require_embedded(false);
     let receipt = engine
         .actuate(
             ActuationBatchV1::new(

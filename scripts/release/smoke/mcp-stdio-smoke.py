@@ -434,9 +434,13 @@ def _run_fixture_stdio_session(
             raise AssertionError(
                 f"search(include_properties=true) returned malformed payload: {props_search!r}"
             )
+        observed_non_empty_props = False
         for hit in props_search_body["results"]:
-            if "properties" in hit and not isinstance(hit["properties"], dict):
-                raise AssertionError(f"search hit properties must be object: {hit!r}")
+            if "properties" in hit:
+                if not isinstance(hit["properties"], dict):
+                    raise AssertionError(f"search hit properties must be object: {hit!r}")
+                if hit["properties"]:
+                    observed_non_empty_props = True
             if "properties_cut" in hit and hit["properties_cut"] is not True:
                 raise AssertionError(f"search hit properties_cut must be true when set: {hit!r}")
 
@@ -454,8 +458,11 @@ def _run_fixture_stdio_session(
         if len(props_fetch_items) != 1 or "record" not in props_fetch_items[0]:
             raise AssertionError(f"fetch(include_properties=true) malformed: {props_fetch!r}")
         fetch_rec = props_fetch_items[0]["record"]
-        if "properties" in fetch_rec and not isinstance(fetch_rec["properties"], dict):
-            raise AssertionError(f"fetch record properties must be object: {fetch_rec!r}")
+        if "properties" in fetch_rec:
+            if not isinstance(fetch_rec["properties"], dict):
+                raise AssertionError(f"fetch record properties must be object: {fetch_rec!r}")
+            if fetch_rec["properties"]:
+                observed_non_empty_props = True
         if "properties_cut" in fetch_rec and fetch_rec["properties_cut"] is not True:
             raise AssertionError(
                 f"fetch record properties_cut must be true when set: {fetch_rec!r}"
@@ -481,12 +488,21 @@ def _run_fixture_stdio_session(
                 f"expand(include_properties=true) malformed: {props_expand!r}"
             )
         for target in props_expand_body["targets"]:
-            if "properties" in target and not isinstance(target["properties"], dict):
-                raise AssertionError(f"expand target properties must be object: {target!r}")
+            if "properties" in target:
+                if not isinstance(target["properties"], dict):
+                    raise AssertionError(f"expand target properties must be object: {target!r}")
+                if target["properties"]:
+                    observed_non_empty_props = True
             if "properties_cut" in target and target["properties_cut"] is not True:
                 raise AssertionError(
                     f"expand target properties_cut must be true when set: {target!r}"
                 )
+        if not observed_non_empty_props:
+            raise AssertionError(
+                "include_properties=true smoke expected at least one returned search hit, "
+                "fetch record, or expand target to carry non-empty properties; "
+                f"search={props_search_body!r}, fetch={fetch_rec!r}, expand={props_expand_body!r}"
+            )
 
         proc.stdin.close()
         stderr = proc.stderr.read()

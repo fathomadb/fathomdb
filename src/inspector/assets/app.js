@@ -252,6 +252,7 @@ async function api(request, retain = true, accept = () => true, options = {}) {
       options?.preserveViewOnFailure === true ||
       (Array.isArray(options?.localFailureCodes) &&
         options.localFailureCodes.includes(data.error));
+    const invalidateOnRefusal = options?.invalidateOnRefusal ?? retain;
     if (
       data.status === "cancelled" ||
       ("attachment" in data && data.attachment === null && request.op !== "detach")
@@ -261,7 +262,8 @@ async function api(request, retain = true, accept = () => true, options = {}) {
     } else if (
       !localFailure &&
       pair.attachment &&
-      (data.status === "expired" || (retain && ["refused", "unavailable"].includes(data.status)))
+      (data.status === "expired" ||
+        (invalidateOnRefusal && ["refused", "unavailable"].includes(data.status)))
     ) {
       invalidate("This observation is no longer readable. Refresh explicitly.");
     }
@@ -2640,7 +2642,7 @@ function renderGraph() {
         const accept=()=>token===navigation&&view===current&&current.data===owner;
         let nextData;
         try{
-          nextData=await api(nextPayload,false,accept,{localFailureCodes:["reference_expired","invalid_range","unsupported_constraint"]});
+          nextData=await api(nextPayload,false,accept,{localFailureCodes:["reference_expired","invalid_range","unsupported_constraint"],invalidateOnRefusal:true});
         }catch(error){
           if(error.silent||!accept())return;
           if(error.message==="reference_expired"){

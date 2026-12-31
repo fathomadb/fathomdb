@@ -402,7 +402,7 @@ export interface EngineOpenOptions {
    * Under the 0.8.36 `H2` carve-out (ADR-0.8.36 #105), default SDK builds do
    * not link `sqlite-vec`, so `< 41` legacy stores fail closed with
    * `IncompatibleSchemaVersionError` and must be upgraded once via
-   * `fathomdb migrate`; already-current Schema `41` stores succeed as a no-op.
+   * `fathomdb migrate`; already-current Schema `42` stores succeed as a no-op.
    */
   migrate?: boolean;
   /**

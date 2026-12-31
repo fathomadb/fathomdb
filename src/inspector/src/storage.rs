@@ -1028,25 +1028,36 @@ impl Reader {
         c: &rusqlite::Connection,
         scope_filter: Option<&str>,
     ) -> Result<Value, &'static str> {
-        let (total_chunks, chunks_with_active_heads, live_vectors, active_head_vectors, dead_slots): (
-            i64,
-            i64,
-            i64,
-            i64,
-            i64,
-        ) = match scope_filter {
+        let (
+            total_chunks,
+            chunks_with_active_heads,
+            live_vectors,
+            active_head_vectors,
+            non_active_live_vectors,
+            dead_slots,
+        ): (i64, i64, i64, i64, i64, i64) = match scope_filter {
             Some(scope) => c
                 .query_row(
                     "SELECT \
                         COUNT(*), \
                         COALESCE(SUM(CASE WHEN active_head_count > 0 THEN 1 ELSE 0 END), 0), \
-                        COALESCE(SUM(live_count), 0), \
-                        COALESCE(SUM(active_head_count), 0), \
-                        COALESCE(SUM(row_count - live_count), 0) \
+                        COALESCE(SUM(MAX(0, live_count)), 0), \
+                        COALESCE(SUM(MAX(0, active_head_count)), 0), \
+                        COALESCE(SUM(MAX(0, live_count - active_head_count)), 0), \
+                        COALESCE(SUM(MAX(0, row_count - live_count)), 0) \
                      FROM _fathomdb_vector_chunks \
                      WHERE scope = ?1",
                     params![scope],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+                    |row| {
+                        Ok((
+                            row.get(0)?,
+                            row.get(1)?,
+                            row.get(2)?,
+                            row.get(3)?,
+                            row.get(4)?,
+                            row.get(5)?,
+                        ))
+                    },
                 )
                 .map_err(|_| "storage")?,
             None => c
@@ -1054,12 +1065,22 @@ impl Reader {
                     "SELECT \
                         COUNT(*), \
                         COALESCE(SUM(CASE WHEN active_head_count > 0 THEN 1 ELSE 0 END), 0), \
-                        COALESCE(SUM(live_count), 0), \
-                        COALESCE(SUM(active_head_count), 0), \
-                        COALESCE(SUM(row_count - live_count), 0) \
+                        COALESCE(SUM(MAX(0, live_count)), 0), \
+                        COALESCE(SUM(MAX(0, active_head_count)), 0), \
+                        COALESCE(SUM(MAX(0, live_count - active_head_count)), 0), \
+                        COALESCE(SUM(MAX(0, row_count - live_count)), 0) \
                      FROM _fathomdb_vector_chunks",
                     [],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+                    |row| {
+                        Ok((
+                            row.get(0)?,
+                            row.get(1)?,
+                            row.get(2)?,
+                            row.get(3)?,
+                            row.get(4)?,
+                            row.get(5)?,
+                        ))
+                    },
                 )
                 .map_err(|_| "storage")?,
         };
@@ -1067,7 +1088,7 @@ impl Reader {
         let chunks_with_active_heads = u64::try_from(chunks_with_active_heads.max(0)).unwrap_or(0);
         let live_vectors = u64::try_from(live_vectors.max(0)).unwrap_or(0);
         let active_head_vectors = u64::try_from(active_head_vectors.max(0)).unwrap_or(0);
-        let non_active_live_vectors = live_vectors.saturating_sub(active_head_vectors);
+        let non_active_live_vectors = u64::try_from(non_active_live_vectors.max(0)).unwrap_or(0);
         let dead_slots = u64::try_from(dead_slots.max(0)).unwrap_or(0);
         Ok(json!({
             "total_chunks": total_chunks,

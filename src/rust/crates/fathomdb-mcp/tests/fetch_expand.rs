@@ -427,6 +427,14 @@ async fn expand_depth1_streaming_10001_leaves_paginates_cleanly() {
     assert_eq!(page2["complete"], false, "{page2}");
     assert_eq!(page2["bound"], "result_limit", "{page2}");
     assert_eq!(page2["truncation_reason"], "result_limit", "{page2}");
+    let next_cursor2 =
+        page2["next_cursor"].as_str().expect("page 2 must return an opaque next_cursor handle");
+    assert!(next_cursor2.starts_with('g'), "expected opaque g-handle: {next_cursor2}");
+    assert!(!next_cursor2.contains("fdbgc1."), "raw cursor must never leak: {next_cursor2}");
+    assert_ne!(
+        page2["next_cursor"], page1["next_cursor"],
+        "page 2 next_cursor must advance past page 1 next_cursor: {page2}"
+    );
 
     let refs1: std::collections::BTreeSet<&str> =
         targets1.iter().map(|t| t["ref"].as_str().unwrap()).collect();

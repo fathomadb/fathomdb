@@ -76,9 +76,11 @@ rogue-table guards):
 - **Schema `42` high-scale edge indexes (`ADR-0.8.40 #117`):** Replaces
   active edge indexes with 4-column covering partial indexes
   `canonical_edges_scope_{from,to}_active_idx(scope, from_id/to_id, kind, to_id/from_id) WHERE superseded_at IS NULL`,
-  adds partial body-bearing edge indexes (`WHERE body IS NOT NULL` on
-  `(scope, write_cursor)`, `(scope, t_invalid)`, and `(write_cursor)`), and
-  drops redundant non-partial `canonical_edges_scope_{from,to}_id_idx`
+  adds three partial body-bearing edge indexes:
+  `canonical_edges_scope_cursor_body_idx(scope, write_cursor) WHERE body IS NOT NULL`,
+  `canonical_edges_scope_tinvalid_body_idx(scope, t_invalid) WHERE body IS NOT NULL AND t_invalid IS NOT NULL`,
+  and `canonical_edges_write_cursor_body_idx(write_cursor) WHERE body IS NOT NULL`,
+  and drops redundant non-partial `canonical_edges_scope_{from,to}_id_idx`
   (`-26.4 MiB` net vs. Schema `41`).
 - **Typed inline properties & operational store:** Nullable `properties` columns
   store sorted-key flat primitive JSON (`Str | Int(i64) | finite Float | Bool`;

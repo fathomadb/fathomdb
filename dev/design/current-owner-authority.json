@@ -18,7 +18,8 @@
       "semantic_authority": [
         "dev/adr/ADR-0.8.25-bounded-atomic-actuation.md",
         "dev/adr/ADR-0.8.32-frozen-read-additive-stability-and-evidence-eligibility.md",
-        "dev/adr/ADR-0.8.32-mcp-read-write-and-distribution.md"
+        "dev/adr/ADR-0.8.32-mcp-read-write-and-distribution.md",
+        "dev/adr/ADR-0.8.40-1e-staged-parent-chunk-cutover.md"
       ],
       "implementation_witness": [
         "src/rust/crates/fathomdb-engine/tests/default_core/slice25_actuation.rs"
@@ -173,6 +174,9 @@
         "dev/adr/ADR-0.8.39-graph-neighbor-pagination-and-truthfulness.md",
         "dev/adr/ADR-0.8.39-low-latency-observability-and-error-ergonomics.md",
         "dev/adr/ADR-0.8.39-node-lts-window-and-cli-release-binaries.md",
+        "dev/adr/ADR-0.8.40-1e-staged-parent-chunk-cutover.md",
+        "dev/adr/ADR-0.8.40-high-scale-graph-readiness-and-ops.md",
+        "dev/adr/ADR-0.8.40-superseded-vector-hygiene-and-active-only-retention.md",
         "dev/interfaces/rust.md",
         "dev/requirements.md"
       ],
@@ -249,6 +253,7 @@
         "dev/adr/ADR-0.8.38-wal-checkpoint-and-stage1-replication.md",
         "dev/adr/ADR-0.8.39-governed-read-catalog.md",
         "dev/adr/ADR-0.8.39-graph-neighbor-pagination-and-truthfulness.md",
+        "dev/adr/ADR-0.8.40-1e-staged-parent-chunk-cutover.md",
         "dev/interfaces/mcp.md"
       ],
       "implementation_witness": [
@@ -280,6 +285,7 @@
         "dev/adr/ADR-0.8.38-wal-checkpoint-and-stage1-replication.md",
         "dev/adr/ADR-0.8.39-governed-read-catalog.md",
         "dev/adr/ADR-0.8.39-graph-neighbor-pagination-and-truthfulness.md",
+        "dev/adr/ADR-0.8.40-1e-staged-parent-chunk-cutover.md",
         "dev/interfaces/mcp.md"
       ],
       "implementation_witness": [
@@ -300,7 +306,9 @@
       "semantic_authority": [
         "dev/adr/ADR-0.8.26-breaking-v1-contract-and-fresh-database-boundary.md",
         "dev/adr/ADR-0.8.34-standing-migration-and-day2-maintenance.md",
-        "dev/adr/ADR-0.8.36-path-a-vector-storage.md"
+        "dev/adr/ADR-0.8.36-path-a-vector-storage.md",
+        "dev/adr/ADR-0.8.40-high-scale-graph-readiness-and-ops.md",
+        "dev/adr/ADR-0.8.40-superseded-vector-hygiene-and-active-only-retention.md"
       ],
       "implementation_witness": [
         "src/rust/crates/fathomdb-schema/tests/migrations.rs"
@@ -358,7 +366,8 @@
       "profile": "current",
       "semantic_authority": [
         "dev/adr/ADR-0.8.26-cli-derived-maintenance-boundary.md",
-        "dev/adr/ADR-0.8.32-durability-sync-mode-and-power-loss-oracle.md"
+        "dev/adr/ADR-0.8.32-durability-sync-mode-and-power-loss-oracle.md",
+        "dev/adr/ADR-0.8.40-high-scale-graph-readiness-and-ops.md"
       ],
       "implementation_witness": [
         "src/rust/crates/fathomdb-cli/tests/recovery_cli.rs",
@@ -394,6 +403,8 @@
         "dev/adr/ADR-0.8.39-f3-property-predicate-in-and-bounded-or.md",
         "dev/adr/ADR-0.8.39-governed-read-catalog.md",
         "dev/adr/ADR-0.8.39-graph-neighbor-pagination-and-truthfulness.md",
+        "dev/adr/ADR-0.8.40-1e-staged-parent-chunk-cutover.md",
+        "dev/adr/ADR-0.8.40-high-scale-graph-readiness-and-ops.md",
         "dev/interfaces/rust.md"
       ],
       "implementation_witness": [
@@ -415,7 +426,8 @@
         "dev/adr/ADR-0.8.28-vector-compatibility-open-policy.md",
         "dev/adr/ADR-0.8.36-path-a-vector-storage.md",
         "dev/adr/ADR-0.8.37-group-aware-bounded-grouping.md",
-        "dev/adr/ADR-0.8.39-f3-property-predicate-in-and-bounded-or.md"
+        "dev/adr/ADR-0.8.39-f3-property-predicate-in-and-bounded-or.md",
+        "dev/adr/ADR-0.8.40-superseded-vector-hygiene-and-active-only-retention.md"
       ],
       "implementation_witness": [
         "src/rust/crates/fathomdb-engine/src/packed_vector/grouped.rs",

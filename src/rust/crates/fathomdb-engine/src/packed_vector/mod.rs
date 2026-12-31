@@ -2260,6 +2260,149 @@ impl PackedVectorStore {
         })
     }
 
+    /// Batch in-place lifecycle & validity update across multiple rowids inside one
+    /// SAVEPOINT, grouping by `chunk_id` so each affected chunk's `lifecycle_blob`,
+    /// `valid_from_blob`, `valid_until_blob`, zone maps, and `active_head_count`
+    /// are loaded, validated, and written at most once per chunk.
+    ///
+    /// Missing rowids (`_fathomdb_vector_row_loc` absent) are skipped so callers can
+    /// pass batches that include unembedded rows without spurious failures.
+    pub(crate) fn update_eligibility_for_rowids_batch_on_conn(
+        conn: &Connection,
+        entries: &[(i64, u8, i64, i64)],
+    ) -> Result<usize, PackedVecError> {
+        if entries.is_empty() {
+            return Ok(0);
+        }
+        for &(_, lifecycle, _, _) in entries {
+            if lifecycle & !3 != 0 {
+                return Err(PackedVecError::InvalidInput(format!("invalid lifecycle {lifecycle}")));
+            }
+        }
+        type ChunkEligibilityUpdates = Vec<(i64, i64, u8, i64, i64)>;
+        let mut by_chunk: std::collections::BTreeMap<i64, ChunkEligibilityUpdates> =
+            std::collections::BTreeMap::new();
+        {
+            let mut loc_stmt = conn.prepare_cached(
+                "SELECT chunk_id, slot FROM _fathomdb_vector_row_loc WHERE rowid = ?1",
+            )?;
+            for &(rowid, lifecycle, valid_from, valid_until) in entries {
+                let loc: Option<(i64, i64)> =
+                    loc_stmt.query_row([rowid], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+                if let Some((chunk_id, slot_i64)) = loc {
+                    by_chunk.entry(chunk_id).or_default().push((
+                        rowid,
+                        slot_i64,
+                        lifecycle,
+                        valid_from,
+                        valid_until,
+                    ));
+                }
+            }
+        }
+        if by_chunk.is_empty() {
+            return Ok(0);
+        }
+        let meta = Self::load_meta(conn)?;
+        let bin_bytes = meta.dim.div_ceil(8);
+        Self::with_savepoint(conn, "fathomdb_packed_elig_batch", |sp| {
+            let has_ahc = Self::chunks_table_has_active_head_count(sp)?;
+            let mut updated = 0usize;
+            for (chunk_id, chunk_entries) in by_chunk {
+                let mut c =
+                    Self::load_chunk_row_inner(sp, chunk_id, meta.chunk_rows, bin_bytes, has_ahc)?;
+                let active_popcount =
+                    Self::validate_active_mask_popcount(chunk_id, &c, "batch eligibility update")?;
+                let mut new_active_head_count = c.active_head_count;
+                for (rowid, slot_i64, lifecycle, valid_from, valid_until) in chunk_entries {
+                    let slot = Self::validate_row_loc_slot(chunk_id, &c, slot_i64, rowid)?;
+                    let old_lc = c.lc_blob[slot];
+                    new_active_head_count = match (old_lc == 0, lifecycle == 0) {
+                        (true, false) => new_active_head_count.checked_sub(1).ok_or_else(|| {
+                            PackedVecError::CorruptChunk {
+                                chunk_id,
+                                reason: format!(
+                                    "batch eligibility update of rowid={rowid} underflows active_head_count"
+                                ),
+                            }
+                        })?,
+                        (false, true) => {
+                            let next = new_active_head_count.checked_add(1).ok_or_else(|| {
+                                PackedVecError::CorruptChunk {
+                                    chunk_id,
+                                    reason: format!(
+                                        "batch eligibility update of rowid={rowid} overflows active_head_count"
+                                    ),
+                                }
+                            })?;
+                            if next > active_popcount {
+                                return Err(PackedVecError::CorruptChunk {
+                                    chunk_id,
+                                    reason: format!(
+                                        "batch eligibility update of rowid={rowid} exceeds active_mask popcount {active_popcount}"
+                                    ),
+                                });
+                            }
+                            next
+                        }
+                        _ => new_active_head_count,
+                    };
+                    c.lc_blob[slot] = lifecycle;
+                    c.vf_blob[slot * 8..(slot + 1) * 8].copy_from_slice(&valid_from.to_le_bytes());
+                    c.vu_blob[slot * 8..(slot + 1) * 8].copy_from_slice(&valid_until.to_le_bytes());
+                    updated += 1;
+                }
+                let (min_vf, max_vu, min_ca, max_ca) = recompute_chunk_zone_maps(
+                    c.row_count,
+                    &c.active_mask,
+                    &c.vf_blob,
+                    &c.vu_blob,
+                    &c.ca_blob,
+                );
+                if has_ahc {
+                    sp.prepare_cached(
+                        "UPDATE _fathomdb_vector_chunks
+                         SET active_head_count = ?2,
+                             min_valid_from = ?3, max_valid_until = ?4,
+                             min_created_at = ?5, max_created_at = ?6,
+                             lifecycle_blob = ?7, valid_from_blob = ?8, valid_until_blob = ?9
+                         WHERE chunk_id = ?1",
+                    )?
+                    .execute(rusqlite::params![
+                        chunk_id,
+                        new_active_head_count as i64,
+                        min_vf,
+                        max_vu,
+                        min_ca,
+                        max_ca,
+                        c.lc_blob.as_slice(),
+                        c.vf_blob.as_slice(),
+                        c.vu_blob.as_slice(),
+                    ])?;
+                } else {
+                    sp.prepare_cached(
+                        "UPDATE _fathomdb_vector_chunks
+                         SET min_valid_from = ?2, max_valid_until = ?3,
+                             min_created_at = ?4, max_created_at = ?5,
+                             lifecycle_blob = ?6, valid_from_blob = ?7, valid_until_blob = ?8
+                         WHERE chunk_id = ?1",
+                    )?
+                    .execute(rusqlite::params![
+                        chunk_id,
+                        min_vf,
+                        max_vu,
+                        min_ca,
+                        max_ca,
+                        c.lc_blob.as_slice(),
+                        c.vf_blob.as_slice(),
+                        c.vu_blob.as_slice(),
+                    ])?;
+                }
+            }
+            Ok(updated)
+        })
+    }
+
     /// Replace one live row's `_fathomdb_vector_chunk_attrs` values in place
     /// (backfilling late-appearing keys across prior chunk slots and pruning keys
     /// that have zero remaining present slots in the chunk).

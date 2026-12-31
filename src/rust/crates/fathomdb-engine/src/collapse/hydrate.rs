@@ -73,7 +73,7 @@ pub(crate) fn hydrate(
                     .and_then(|bytes| {
                         properties
                             .map_or(0, str::len)
-                            .checked_mul(64)
+                            .checked_mul(10)
                             .and_then(|properties| bytes.checked_add(properties))
                     })
                     .and_then(|bytes| bytes.checked_add(2048))
@@ -129,6 +129,8 @@ pub(crate) fn reserve_evidence(
     ledger: &mut TextLedger,
 ) -> Result<(), EngineError> {
     use rusqlite::OptionalExtension;
+    let mut seen_sources: std::collections::HashSet<(String, String)> =
+        std::collections::HashSet::new();
     for hit in hits {
         let (class, table, state) = match hit.ownership {
             FusionOwnership::CanonicalNode => ("node", "canonical_nodes", "own.state"),
@@ -150,24 +152,26 @@ pub(crate) fn reserve_evidence(
         connection
             .query_row(&sql, rusqlite::params![class, hit.write_cursor], |row| {
                 let source = row.get_ref(0)?.as_str_or_null()?.map_or(0, str::len);
-                let properties = row.get_ref(1)?.as_str_or_null()?.map_or(0, str::len);
+                let scope_str = row.get_ref(3)?.as_str_or_null()?;
+                let source_rev = row.get_ref(7)?.as_str_or_null()?;
+                let charge_source = match (scope_str, source_rev) {
+                    (Some(scope_val), Some(rev_val)) => {
+                        seen_sources.insert((scope_val.to_string(), rev_val.to_string()))
+                    }
+                    _ => true,
+                };
                 let mut metadata = 0usize;
                 for index in 2..16 {
                     metadata = metadata
                         .saturating_add(row.get_ref(index)?.as_str_or_null()?.map_or(0, str::len));
                 }
-                // Source-cache residency and temporary source validation coexist with the
-                // output. Metadata/property upper reservations cover owned decoding,
-                // commitments and bounded evidence-token staging before those copies occur.
-                let bytes = source
-                    .checked_mul(2)
+                // `hydrate()` already reserved `properties`; charge each distinct
+                // `(scope, source_revision_id)` parent body once (`2 * source.len()`)
+                // and reserve `12x` for owned evidence metadata + bounded token staging.
+                let source_bytes = if charge_source { source.checked_mul(2) } else { Some(0) };
+                let bytes = source_bytes
                     .and_then(|bytes| {
-                        properties
-                            .checked_mul(64)
-                            .and_then(|properties| bytes.checked_add(properties))
-                    })
-                    .and_then(|bytes| {
-                        metadata.checked_mul(64).and_then(|metadata| bytes.checked_add(metadata))
+                        metadata.checked_mul(12).and_then(|metadata| bytes.checked_add(metadata))
                     })
                     .and_then(|bytes| bytes.checked_add(8192));
                 Ok(bytes.ok_or_else(bound_error).and_then(|bytes| ledger.reserve(bytes)))

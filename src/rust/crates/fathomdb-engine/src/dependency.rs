@@ -371,6 +371,22 @@ pub(crate) fn validate_source_dependency_registration(
     request: SourceDependencyRegistrationV1,
     prospective: &DependencyProspectiveState,
 ) -> Result<ValidatedSourceDependencyRegistration, EngineError> {
+    validate_source_dependency_registration_with_cache(
+        connection,
+        scope,
+        request,
+        prospective,
+        None,
+    )
+}
+
+pub(crate) fn validate_source_dependency_registration_with_cache(
+    connection: &Connection,
+    scope: &str,
+    request: SourceDependencyRegistrationV1,
+    prospective: &DependencyProspectiveState,
+    mut source_cache: Option<&mut SourceBodyCache>,
+) -> Result<ValidatedSourceDependencyRegistration, EngineError> {
     let dependency_id = request.dependency_id.as_str();
     let requested_source = request.source_revision_id.as_str();
     let requested_derived = request.derived_revision_id.as_str();
@@ -426,12 +442,19 @@ pub(crate) fn validate_source_dependency_registration(
                 |row| row.get(0),
             )
             .map_err(|_| EngineError::Storage)?;
-        validate_dependency_chain(
+        let cached = lookup_or_load_cached_source(
+            connection,
+            scope,
+            &stored_source,
+            source_cache.as_deref_mut(),
+        );
+        validate_dependency_chain_with_cached_source(
             connection,
             scope,
             &stored_source,
             requested_derived,
             DependencyValidationMode::Persisted,
+            cached.as_ref(),
         )?;
         if stored_source != requested_source {
             return Err(DependencyError::new(DependencyErrorReason::DependencyConflict, "").into());
@@ -459,12 +482,19 @@ pub(crate) fn validate_source_dependency_registration(
             .optional()
             .map_err(|_| EngineError::Storage)?;
         let stored_source = stored_source.ok_or(EngineError::Storage)?;
-        validate_dependency_chain(
+        let cached = lookup_or_load_cached_source(
+            connection,
+            scope,
+            &stored_source,
+            source_cache.as_deref_mut(),
+        );
+        validate_dependency_chain_with_cached_source(
             connection,
             scope,
             &stored_source,
             requested_derived,
             DependencyValidationMode::Persisted,
+            cached.as_ref(),
         )?;
         return Err(DependencyError::new(DependencyErrorReason::DependencyConflict, "").into());
     }
@@ -473,12 +503,15 @@ pub(crate) fn validate_source_dependency_registration(
         .valid_chains
         .contains(&(requested_source.to_string(), requested_derived.to_string()))
     {
-        validate_dependency_chain(
+        let cached =
+            lookup_or_load_cached_source(connection, scope, requested_source, source_cache);
+        validate_dependency_chain_with_cached_source(
             connection,
             scope,
             requested_source,
             requested_derived,
             DependencyValidationMode::Requested,
+            cached.as_ref(),
         )?;
     }
     Ok(ValidatedSourceDependencyRegistration::Insert(request))
@@ -556,21 +589,50 @@ pub(crate) fn store_dependency_generation(
     Ok(())
 }
 
+struct CanonicalRevisionRow {
+    source_id: String,
+    body: Option<String>,
+    node_lifecycle: Option<(String, Option<i64>)>,
+}
+
 fn canonical_row_for_revision(
     connection: &Connection,
     scope: &str,
     artifact_class: &str,
     write_cursor: i64,
-) -> Result<Option<(String, Option<String>)>, EngineError> {
-    let sql = match artifact_class {
-        "node" => "SELECT source_id, body FROM canonical_nodes WHERE scope=?1 AND write_cursor=?2",
-        "edge" => "SELECT source_id, body FROM canonical_edges WHERE scope=?1 AND write_cursor=?2",
-        _ => return Err(EngineError::Storage),
-    };
-    connection
-        .query_row(sql, params![scope, write_cursor], |row| Ok((row.get(0)?, row.get(1)?)))
-        .optional()
-        .map_err(|_| EngineError::Storage)
+) -> Result<Option<CanonicalRevisionRow>, EngineError> {
+    match artifact_class {
+        "node" => connection
+            .prepare_cached(
+                "SELECT source_id, body, state, superseded_at FROM canonical_nodes \
+                 WHERE scope=?1 AND write_cursor=?2",
+            )
+            .map_err(|_| EngineError::Storage)?
+            .query_row(params![scope, write_cursor], |row| {
+                Ok(CanonicalRevisionRow {
+                    source_id: row.get(0)?,
+                    body: row.get(1)?,
+                    node_lifecycle: Some((row.get(2)?, row.get(3)?)),
+                })
+            })
+            .optional()
+            .map_err(|_| EngineError::Storage),
+        "edge" => connection
+            .prepare_cached(
+                "SELECT source_id, body FROM canonical_edges WHERE scope=?1 AND write_cursor=?2",
+            )
+            .map_err(|_| EngineError::Storage)?
+            .query_row(params![scope, write_cursor], |row| {
+                Ok(CanonicalRevisionRow {
+                    source_id: row.get(0)?,
+                    body: row.get(1)?,
+                    node_lifecycle: None,
+                })
+            })
+            .optional()
+            .map_err(|_| EngineError::Storage),
+        _ => Err(EngineError::Storage),
+    }
 }
 
 pub(crate) fn stored_source_id_is_valid(value: &str) -> bool {
@@ -602,6 +664,199 @@ pub(crate) struct VerifiedSourceBody<'a> {
     pub(crate) sha256_hex: &'a str,
 }
 
+/// Immutable persisted canonical-source facts verified once per `(scope, source_revision_id)`.
+///
+/// NEVER stores mutable lifecycle or visibility state (`state`, `superseded_at`, `valid_from`,
+/// `valid_until`, or closure barrier status) — callers always re-check those live on SQLite.
+#[derive(Clone, Debug)]
+pub(crate) struct VerifiedPersistedSource {
+    pub(crate) canonical_source_id: String,
+    pub(crate) canonical_body: String,
+    pub(crate) body_sha256_hex: String,
+    pub(crate) source_version_id: String,
+    pub(crate) logical_id: Option<String>,
+}
+
+/// Per-batch cache of immutable [`VerifiedPersistedSource`] entries keyed by
+/// `(scope, source_revision_id)`. Separate instances are used for simulation and
+/// execution, disabled (`None`) when custom SQLite triggers are present, and
+/// invalidated on any same-batch mutation touching that revision or logical ID.
+pub(crate) type SourceBodyCache =
+    std::collections::HashMap<(String, String), VerifiedPersistedSource>;
+
+pub(crate) fn invalidate_source_body_cache(
+    cache: &mut SourceBodyCache,
+    scope: &str,
+    revision_id: Option<&str>,
+    logical_id: Option<&str>,
+) {
+    cache.retain(|(cached_scope, cached_rev), entry| {
+        if cached_scope != scope {
+            return true;
+        }
+        if revision_id.is_some_and(|rev| cached_rev == rev) {
+            return false;
+        }
+        if logical_id.is_some_and(|lid| entry.logical_id.as_deref() == Some(lid)) {
+            return false;
+        }
+        true
+    });
+}
+
+/// Loads and fully verifies immutable canonical-source metadata (`_fathomdb_artifact_revisions`,
+/// `canonical_nodes`, `_fathomdb_source_versions`, `_fathomdb_source_links` self-link, and
+/// SHA-256 body digest) once per `(scope, source_revision)`.
+///
+/// Returns `None` if any row is missing or any invariant fails so callers fall back to the
+/// uncached validation path with 100% identical error codes.
+pub(crate) fn try_load_verified_persisted_source(
+    connection: &Connection,
+    scope: &str,
+    source_revision: &str,
+) -> Option<VerifiedPersistedSource> {
+    if !stored_canonical_source_revision_id_is_valid(source_revision) {
+        return None;
+    }
+    let (source_cursor, source_class, source_role, source_completeness, source_schema): (
+        i64,
+        String,
+        String,
+        String,
+        i64,
+    ) = connection
+        .prepare_cached(
+            "SELECT write_cursor, artifact_class, artifact_role, completeness, schema_version \
+             FROM _fathomdb_artifact_revisions WHERE scope=?1 AND revision_id=?2",
+        )
+        .ok()?
+        .query_row(params![scope, source_revision], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
+        })
+        .optional()
+        .ok()??;
+    if source_schema != 1
+        || source_completeness != "complete"
+        || source_role != "canonical_source"
+        || source_class != "node"
+    {
+        return None;
+    }
+    let (canonical_source_id, canonical_body, logical_id): (String, String, Option<String>) =
+        connection
+            .prepare_cached(
+                "SELECT source_id, body, logical_id FROM canonical_nodes \
+                 WHERE scope=?1 AND write_cursor=?2",
+            )
+            .ok()?
+            .query_row(params![scope, source_cursor], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .optional()
+            .ok()??;
+    let (version_schema, version_source_id, version_id, version_revision): (
+        i64,
+        String,
+        String,
+        String,
+    ) = connection
+        .prepare_cached(
+            "SELECT schema_version, source_id, source_version_id, source_revision_id \
+             FROM _fathomdb_source_versions WHERE scope=?1 AND source_revision_id=?2",
+        )
+        .ok()?
+        .query_row(params![scope, source_revision], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })
+        .optional()
+        .ok()??;
+    #[allow(clippy::type_complexity)]
+    let (
+        self_schema,
+        self_source_id,
+        self_version_id,
+        self_revision,
+        self_locator,
+        self_start,
+        self_end,
+        self_algorithm,
+        self_hash,
+    ): (i64, String, String, String, String, Option<i64>, Option<i64>, String, String) = connection
+        .prepare_cached(
+            "SELECT schema_version, source_id, source_version_id, source_revision_id, \
+                    locator_kind, start_byte, end_byte, hash_algorithm, hash_digest \
+             FROM _fathomdb_source_links WHERE scope=?1 AND artifact_revision_id=?2",
+        )
+        .ok()?
+        .query_row(params![scope, source_revision], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get(5)?,
+                row.get(6)?,
+                row.get(7)?,
+                row.get(8)?,
+            ))
+        })
+        .optional()
+        .ok()??;
+
+    if ![canonical_source_id.as_str(), version_source_id.as_str(), self_source_id.as_str()]
+        .into_iter()
+        .all(stored_source_id_is_valid)
+        || ![version_id.as_str(), self_version_id.as_str()]
+            .into_iter()
+            .all(stored_source_version_id_is_valid)
+        || ![version_revision.as_str(), self_revision.as_str()]
+            .into_iter()
+            .all(stored_canonical_source_revision_id_is_valid)
+    {
+        return None;
+    }
+    let body_sha256_hex = canonical_body_hash(&canonical_body);
+    let consistent = version_schema == 1
+        && self_schema == 1
+        && canonical_source_id == version_source_id
+        && canonical_source_id == self_source_id
+        && version_id == self_version_id
+        && version_revision == source_revision
+        && self_revision == source_revision
+        && self_locator == "whole_body"
+        && self_start.is_none()
+        && self_end.is_none()
+        && self_algorithm == "sha256"
+        && self_hash == body_sha256_hex;
+    if !consistent {
+        return None;
+    }
+    Some(VerifiedPersistedSource {
+        canonical_source_id,
+        canonical_body,
+        body_sha256_hex,
+        source_version_id: version_id,
+        logical_id,
+    })
+}
+
+pub(crate) fn lookup_or_load_cached_source(
+    connection: &Connection,
+    scope: &str,
+    source_revision: &str,
+    source_cache: Option<&mut SourceBodyCache>,
+) -> Option<VerifiedPersistedSource> {
+    let cache = source_cache?;
+    let key = (scope.to_string(), source_revision.to_string());
+    if let Some(existing) = cache.get(&key) {
+        return Some(existing.clone());
+    }
+    let loaded = try_load_verified_persisted_source(connection, scope, source_revision)?;
+    cache.insert(key, loaded.clone());
+    Some(loaded)
+}
+
 #[allow(dead_code)] // Used by the Slice 25 prospective-write constructor.
 pub(crate) fn load_persisted_canonical_source(
     connection: &Connection,
@@ -615,6 +870,7 @@ pub(crate) fn load_persisted_canonical_source(
 /// across multiple `validate_dependency_chain_with_verified_hash` calls for the
 /// same `source_revision`. Returns `None` if the row is missing or non-node so
 /// the caller falls back to full validation without altering any error behavior.
+#[allow(dead_code)] // Retained alongside VerifiedPersistedSource for callers needing body+hash only.
 pub(crate) fn load_cached_source_body_hash(
     connection: &Connection,
     scope: &str,
@@ -796,7 +1052,7 @@ pub(crate) fn validate_dependency_chain(
     derived_revision: &str,
     mode: DependencyValidationMode,
 ) -> Result<(), EngineError> {
-    validate_dependency_chain_with_verified_hash(
+    validate_dependency_chain_with_cached_source(
         connection,
         scope,
         requested_source_revision,
@@ -806,6 +1062,7 @@ pub(crate) fn validate_dependency_chain(
     )
 }
 
+#[allow(dead_code)] // Retained for callers passing VerifiedSourceBody directly.
 pub(crate) fn validate_dependency_chain_with_verified_hash(
     connection: &Connection,
     scope: &str,
@@ -813,6 +1070,45 @@ pub(crate) fn validate_dependency_chain_with_verified_hash(
     derived_revision: &str,
     mode: DependencyValidationMode,
     verified: Option<VerifiedSourceBody<'_>>,
+) -> Result<(), EngineError> {
+    validate_dependency_chain_inner(
+        connection,
+        scope,
+        requested_source_revision,
+        derived_revision,
+        mode,
+        verified,
+        None,
+    )
+}
+
+pub(crate) fn validate_dependency_chain_with_cached_source(
+    connection: &Connection,
+    scope: &str,
+    requested_source_revision: &str,
+    derived_revision: &str,
+    mode: DependencyValidationMode,
+    cached_source: Option<&VerifiedPersistedSource>,
+) -> Result<(), EngineError> {
+    validate_dependency_chain_inner(
+        connection,
+        scope,
+        requested_source_revision,
+        derived_revision,
+        mode,
+        None,
+        cached_source,
+    )
+}
+
+fn validate_dependency_chain_inner(
+    connection: &Connection,
+    scope: &str,
+    requested_source_revision: &str,
+    derived_revision: &str,
+    mode: DependencyValidationMode,
+    verified: Option<VerifiedSourceBody<'_>>,
+    cached_source: Option<&VerifiedPersistedSource>,
 ) -> Result<(), EngineError> {
     if !stored_canonical_source_revision_id_is_valid(requested_source_revision)
         || !stored_artifact_revision_id_is_valid(derived_revision)
@@ -827,20 +1123,20 @@ pub(crate) fn validate_dependency_chain_with_verified_hash(
     }
 
     let derived_owner: Option<(i64, String, String, String)> = connection
-        .query_row(
+        .prepare_cached(
             "SELECT schema_version, artifact_class, artifact_role, completeness, write_cursor \
              FROM _fathomdb_artifact_revisions WHERE scope=?1 AND revision_id=?2",
-            params![scope, derived_revision],
-            |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, i64>(4)?,
-                ))
-            },
         )
+        .map_err(|_| EngineError::Storage)?
+        .query_row(params![scope, derived_revision], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, i64>(4)?,
+            ))
+        })
         .optional()
         .map_err(|_| EngineError::Storage)?
         .map(|(schema, class, role, completeness, cursor)| {
@@ -869,7 +1165,7 @@ pub(crate) fn validate_dependency_chain_with_verified_hash(
             DependencyErrorReason::DependencyCycleOrRoleInvalid,
         ));
     }
-    let Some((derived_source_id, _)) =
+    let Some(derived_row) =
         canonical_row_for_revision(connection, scope, &derived_class, derived_cursor)?
     else {
         return Err(dependency_validation_error(
@@ -877,6 +1173,7 @@ pub(crate) fn validate_dependency_chain_with_verified_hash(
             DependencyErrorReason::DependencyReferenceMissing,
         ));
     };
+    let derived_source_id = derived_row.source_id;
 
     #[allow(clippy::type_complexity)]
     let link: Option<(
@@ -890,25 +1187,25 @@ pub(crate) fn validate_dependency_chain_with_verified_hash(
         String,
         String,
     )> = connection
-        .query_row(
+        .prepare_cached(
             "SELECT schema_version, source_id, source_version_id, source_revision_id, \
                     locator_kind, start_byte, end_byte, hash_algorithm, hash_digest \
              FROM _fathomdb_source_links WHERE scope=?1 AND artifact_revision_id=?2",
-            params![scope, derived_revision],
-            |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                    row.get(5)?,
-                    row.get(6)?,
-                    row.get(7)?,
-                    row.get(8)?,
-                ))
-            },
         )
+        .map_err(|_| EngineError::Storage)?
+        .query_row(params![scope, derived_revision], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get(5)?,
+                row.get(6)?,
+                row.get(7)?,
+                row.get(8)?,
+            ))
+        })
         .optional()
         .map_err(|_| EngineError::Storage)?;
     let Some((
@@ -938,168 +1235,204 @@ pub(crate) fn validate_dependency_chain_with_verified_hash(
         ));
     }
 
-    let source_owner: Option<(i64, String, String, String, i64)> = connection
-        .query_row(
-            "SELECT write_cursor, artifact_class, artifact_role, completeness, schema_version \
-             FROM _fathomdb_artifact_revisions WHERE scope=?1 AND revision_id=?2",
-            params![scope, requested_source_revision],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
-        )
-        .optional()
-        .map_err(|_| EngineError::Storage)?;
-    let Some((source_cursor, source_class, source_role, source_completeness, source_schema)) =
-        source_owner
-    else {
-        return Err(dependency_validation_error(
-            mode,
-            DependencyErrorReason::DependencyReferenceMissing,
-        ));
-    };
-    if source_completeness != "complete" {
-        return Err(dependency_validation_error(
-            mode,
-            DependencyErrorReason::DependencyProvenanceIncomplete,
-        ));
-    }
-    if source_role != "canonical_source" || source_class != "node" {
-        return Err(dependency_validation_error(
-            mode,
-            DependencyErrorReason::DependencyCycleOrRoleInvalid,
-        ));
-    }
-    let Some((canonical_source_id, canonical_body)) =
-        canonical_row_for_revision(connection, scope, &source_class, source_cursor)?
-    else {
-        return Err(dependency_validation_error(
-            mode,
-            DependencyErrorReason::DependencyReferenceMissing,
-        ));
-    };
-    let canonical_body = canonical_body.ok_or(EngineError::Storage)?;
-
-    let source_version: Option<(i64, String, String, String)> = connection
-        .query_row(
-            "SELECT schema_version, source_id, source_version_id, source_revision_id \
-             FROM _fathomdb_source_versions WHERE scope=?1 AND source_revision_id=?2",
-            params![scope, requested_source_revision],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-        )
-        .optional()
-        .map_err(|_| EngineError::Storage)?;
-    #[allow(clippy::type_complexity)]
-    let self_link: Option<(
-        i64,
-        String,
-        String,
-        String,
-        String,
-        Option<i64>,
-        Option<i64>,
-        String,
-        String,
-    )> = connection
-        .query_row(
-            "SELECT schema_version, source_id, source_version_id, source_revision_id, \
-                    locator_kind, start_byte, end_byte, hash_algorithm, hash_digest \
-             FROM _fathomdb_source_links WHERE scope=?1 AND artifact_revision_id=?2",
-            params![scope, requested_source_revision],
-            |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                    row.get(5)?,
-                    row.get(6)?,
-                    row.get(7)?,
-                    row.get(8)?,
-                ))
+    let consistent = if let Some(cached) = cached_source {
+        if ![derived_source_id.as_str(), link_source_id.as_str()]
+            .into_iter()
+            .all(stored_source_id_is_valid)
+            || !stored_source_version_id_is_valid(link_source_version.as_str())
+        {
+            return Err(EngineError::Storage);
+        }
+        let locator_valid = match locator_kind.as_str() {
+            "whole_body" => start_byte.is_none() && end_byte.is_none(),
+            "utf8_bytes" => match (start_byte, end_byte) {
+                (Some(start), Some(end)) => {
+                    start >= 0
+                        && start <= end
+                        && usize::try_from(end).is_ok_and(|end| end <= cached.canonical_body.len())
+                        && usize::try_from(start)
+                            .is_ok_and(|start| cached.canonical_body.is_char_boundary(start))
+                        && usize::try_from(end)
+                            .is_ok_and(|end| cached.canonical_body.is_char_boundary(end))
+                }
+                _ => false,
             },
-        )
-        .optional()
-        .map_err(|_| EngineError::Storage)?;
-    let Some((version_schema, version_source_id, version_id, version_revision)) = source_version
-    else {
-        return Err(dependency_validation_error(
-            mode,
-            DependencyErrorReason::DependencyReferenceMissing,
-        ));
-    };
-    let Some((
-        self_schema,
-        self_source_id,
-        self_version_id,
-        self_revision,
-        self_locator,
-        self_start,
-        self_end,
-        self_algorithm,
-        self_hash,
-    )) = self_link
-    else {
-        return Err(dependency_validation_error(
-            mode,
-            DependencyErrorReason::DependencyReferenceMissing,
-        ));
-    };
-    let hash_matches = match verified {
-        Some(v) if v.body == canonical_body => self_hash == v.sha256_hex,
-        _ => self_hash == canonical_body_hash(&canonical_body),
-    };
-    if ![
-        derived_source_id.as_str(),
-        link_source_id.as_str(),
-        canonical_source_id.as_str(),
-        version_source_id.as_str(),
-        self_source_id.as_str(),
-    ]
-    .into_iter()
-    .all(stored_source_id_is_valid)
-        || ![link_source_version.as_str(), version_id.as_str(), self_version_id.as_str()]
-            .into_iter()
-            .all(stored_source_version_id_is_valid)
-        || ![version_revision.as_str(), self_revision.as_str()]
-            .into_iter()
-            .all(stored_canonical_source_revision_id_is_valid)
-    {
-        return Err(EngineError::Storage);
-    }
-    let locator_valid = match locator_kind.as_str() {
-        "whole_body" => start_byte.is_none() && end_byte.is_none(),
-        "utf8_bytes" => match (start_byte, end_byte) {
-            (Some(start), Some(end)) => {
-                start >= 0
-                    && start <= end
-                    && usize::try_from(end).is_ok_and(|end| end <= canonical_body.len())
-                    && usize::try_from(start)
-                        .is_ok_and(|start| canonical_body.is_char_boundary(start))
-                    && usize::try_from(end).is_ok_and(|end| canonical_body.is_char_boundary(end))
-            }
             _ => false,
-        },
-        _ => false,
+        };
+        link_schema == 1
+            && derived_source_id == link_source_id
+            && cached.canonical_source_id == link_source_id
+            && cached.source_version_id == link_source_version
+            && hash_algorithm == "sha256"
+            && link_hash == cached.body_sha256_hex
+            && locator_valid
+    } else {
+        let source_owner: Option<(i64, String, String, String, i64)> = connection
+            .query_row(
+                "SELECT write_cursor, artifact_class, artifact_role, completeness, schema_version \
+                 FROM _fathomdb_artifact_revisions WHERE scope=?1 AND revision_id=?2",
+                params![scope, requested_source_revision],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+            )
+            .optional()
+            .map_err(|_| EngineError::Storage)?;
+        let Some((source_cursor, source_class, source_role, source_completeness, source_schema)) =
+            source_owner
+        else {
+            return Err(dependency_validation_error(
+                mode,
+                DependencyErrorReason::DependencyReferenceMissing,
+            ));
+        };
+        if source_completeness != "complete" {
+            return Err(dependency_validation_error(
+                mode,
+                DependencyErrorReason::DependencyProvenanceIncomplete,
+            ));
+        }
+        if source_role != "canonical_source" || source_class != "node" {
+            return Err(dependency_validation_error(
+                mode,
+                DependencyErrorReason::DependencyCycleOrRoleInvalid,
+            ));
+        }
+        let Some(source_row) =
+            canonical_row_for_revision(connection, scope, &source_class, source_cursor)?
+        else {
+            return Err(dependency_validation_error(
+                mode,
+                DependencyErrorReason::DependencyReferenceMissing,
+            ));
+        };
+        let canonical_source_id = source_row.source_id;
+        let canonical_body = source_row.body.ok_or(EngineError::Storage)?;
+
+        let source_version: Option<(i64, String, String, String)> = connection
+            .query_row(
+                "SELECT schema_version, source_id, source_version_id, source_revision_id \
+                 FROM _fathomdb_source_versions WHERE scope=?1 AND source_revision_id=?2",
+                params![scope, requested_source_revision],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional()
+            .map_err(|_| EngineError::Storage)?;
+        #[allow(clippy::type_complexity)]
+        let self_link: Option<(
+            i64,
+            String,
+            String,
+            String,
+            String,
+            Option<i64>,
+            Option<i64>,
+            String,
+            String,
+        )> = connection
+            .query_row(
+                "SELECT schema_version, source_id, source_version_id, source_revision_id, \
+                        locator_kind, start_byte, end_byte, hash_algorithm, hash_digest \
+                 FROM _fathomdb_source_links WHERE scope=?1 AND artifact_revision_id=?2",
+                params![scope, requested_source_revision],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
+                        row.get(7)?,
+                        row.get(8)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|_| EngineError::Storage)?;
+        let Some((version_schema, version_source_id, version_id, version_revision)) =
+            source_version
+        else {
+            return Err(dependency_validation_error(
+                mode,
+                DependencyErrorReason::DependencyReferenceMissing,
+            ));
+        };
+        let Some((
+            self_schema,
+            self_source_id,
+            self_version_id,
+            self_revision,
+            self_locator,
+            self_start,
+            self_end,
+            self_algorithm,
+            self_hash,
+        )) = self_link
+        else {
+            return Err(dependency_validation_error(
+                mode,
+                DependencyErrorReason::DependencyReferenceMissing,
+            ));
+        };
+        let hash_matches = match verified {
+            Some(v) if v.body == canonical_body => self_hash == v.sha256_hex,
+            _ => self_hash == canonical_body_hash(&canonical_body),
+        };
+        if ![
+            derived_source_id.as_str(),
+            link_source_id.as_str(),
+            canonical_source_id.as_str(),
+            version_source_id.as_str(),
+            self_source_id.as_str(),
+        ]
+        .into_iter()
+        .all(stored_source_id_is_valid)
+            || ![link_source_version.as_str(), version_id.as_str(), self_version_id.as_str()]
+                .into_iter()
+                .all(stored_source_version_id_is_valid)
+            || ![version_revision.as_str(), self_revision.as_str()]
+                .into_iter()
+                .all(stored_canonical_source_revision_id_is_valid)
+        {
+            return Err(EngineError::Storage);
+        }
+        let locator_valid = match locator_kind.as_str() {
+            "whole_body" => start_byte.is_none() && end_byte.is_none(),
+            "utf8_bytes" => match (start_byte, end_byte) {
+                (Some(start), Some(end)) => {
+                    start >= 0
+                        && start <= end
+                        && usize::try_from(end).is_ok_and(|end| end <= canonical_body.len())
+                        && usize::try_from(start)
+                            .is_ok_and(|start| canonical_body.is_char_boundary(start))
+                        && usize::try_from(end)
+                            .is_ok_and(|end| canonical_body.is_char_boundary(end))
+                }
+                _ => false,
+            },
+            _ => false,
+        };
+        link_schema == 1
+            && source_schema == 1
+            && version_schema == 1
+            && self_schema == 1
+            && derived_source_id == link_source_id
+            && canonical_source_id == link_source_id
+            && version_source_id == link_source_id
+            && self_source_id == link_source_id
+            && version_id == link_source_version
+            && self_version_id == link_source_version
+            && version_revision == requested_source_revision
+            && self_revision == requested_source_revision
+            && self_locator == "whole_body"
+            && self_start.is_none()
+            && self_end.is_none()
+            && hash_algorithm == "sha256"
+            && self_algorithm == "sha256"
+            && link_hash == self_hash
+            && hash_matches
+            && locator_valid
     };
-    let consistent = link_schema == 1
-        && source_schema == 1
-        && version_schema == 1
-        && self_schema == 1
-        && derived_source_id == link_source_id
-        && canonical_source_id == link_source_id
-        && version_source_id == link_source_id
-        && self_source_id == link_source_id
-        && version_id == link_source_version
-        && self_version_id == link_source_version
-        && version_revision == requested_source_revision
-        && self_revision == requested_source_revision
-        && self_locator == "whole_body"
-        && self_start.is_none()
-        && self_end.is_none()
-        && hash_algorithm == "sha256"
-        && self_algorithm == "sha256"
-        && link_hash == self_hash
-        && hash_matches
-        && locator_valid;
     if !consistent {
         return Err(match mode {
             DependencyValidationMode::Requested => dependency_validation_error(
@@ -1121,12 +1454,27 @@ pub(crate) fn validate_dependency_chain_with_verified_hash(
             )
             .into());
         }
-        if !dependency_closure::source_revision_is_strictly_eligible(
-            connection,
-            scope,
-            requested_source_revision,
-            current_epoch_seconds(),
-        )? {
+        let derived_is_staged_pending_node = derived_class == "node"
+            && derived_row
+                .node_lifecycle
+                .as_ref()
+                .is_some_and(|(state, sup)| state == "pending" && sup.is_none());
+        let source_eligible = if derived_is_staged_pending_node {
+            dependency_closure::source_revision_is_strictly_eligible_for_staging(
+                connection,
+                scope,
+                requested_source_revision,
+                current_epoch_seconds(),
+            )?
+        } else {
+            dependency_closure::source_revision_is_strictly_eligible(
+                connection,
+                scope,
+                requested_source_revision,
+                current_epoch_seconds(),
+            )?
+        };
+        if !source_eligible {
             return Err(DependencyError::new(
                 DependencyErrorReason::DependencySourceIneligible,
                 "/sourceRevisionId",

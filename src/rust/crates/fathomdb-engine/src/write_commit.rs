@@ -610,6 +610,7 @@ fn register_artifact_identity(
     cursor: u64,
     precomputed_runtime_rev: Option<&str>,
     registered_revisions: &mut std::collections::HashSet<String>,
+    source_cache: Option<&mut crate::dependency::SourceBodyCache>,
 ) -> Result<(), CommitBatchError> {
     let (artifact_class, provenance) = match original {
         PreparedWrite::ProvenancedNode(node) => ("node", Some(&node.provenance)),
@@ -720,27 +721,48 @@ fn register_artifact_identity(
                 .source_revision_id
                 .as_ref()
                 .expect("derived constructor always sets source revision");
-            let source: Option<(String, String, String)> = tx
-                .prepare_cached(
-                    "SELECT sv.source_id, sv.source_version_id, n.body \
-                     FROM _fathomdb_artifact_revisions ar \
-                     JOIN _fathomdb_source_versions sv \
-                       ON sv.scope = ar.scope AND sv.source_revision_id = ar.revision_id \
-                     JOIN canonical_nodes n \
-                       ON n.scope = ar.scope AND n.write_cursor = ar.write_cursor \
-                     WHERE ar.scope = ?1 AND ar.revision_id = ?2 AND ar.artifact_class = 'node' \
-                       AND ar.artifact_role = 'canonical_source'",
-                )?
-                .query_row(params![scope, source_revision_id.as_str()], |row| {
-                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-                })
-                .optional()?;
-            let Some((stored_source_id, stored_version_id, source_body)) = source else {
-                return Err(ProvenanceError::new(
-                    ProvenanceErrorReason::SourceRevisionMissing,
-                    "/provenance/sourceRevisionId",
+            let cached = crate::dependency::lookup_or_load_cached_source(
+                tx,
+                scope,
+                source_revision_id.as_str(),
+                source_cache,
+            );
+            let (stored_source_id, stored_version_id, source_body, cached_hash): (
+                String,
+                String,
+                String,
+                Option<String>,
+            ) = if let Some(verified) = cached {
+                (
+                    verified.canonical_source_id,
+                    verified.source_version_id,
+                    verified.canonical_body,
+                    Some(verified.body_sha256_hex),
                 )
-                .into());
+            } else {
+                let source: Option<(String, String, String)> = tx
+                    .prepare_cached(
+                        "SELECT sv.source_id, sv.source_version_id, n.body \
+                         FROM _fathomdb_artifact_revisions ar \
+                         JOIN _fathomdb_source_versions sv \
+                           ON sv.scope = ar.scope AND sv.source_revision_id = ar.revision_id \
+                         JOIN canonical_nodes n \
+                           ON n.scope = ar.scope AND n.write_cursor = ar.write_cursor \
+                         WHERE ar.scope = ?1 AND ar.revision_id = ?2 AND ar.artifact_class = 'node' \
+                           AND ar.artifact_role = 'canonical_source'",
+                    )?
+                    .query_row(params![scope, source_revision_id.as_str()], |row| {
+                        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                    })
+                    .optional()?;
+                let Some((stored_source_id, stored_version_id, source_body)) = source else {
+                    return Err(ProvenanceError::new(
+                        ProvenanceErrorReason::SourceRevisionMissing,
+                        "/provenance/sourceRevisionId",
+                    )
+                    .into());
+                };
+                (stored_source_id, stored_version_id, source_body, None)
             };
             let written_source_id = match original {
                 PreparedWrite::ProvenancedNode(node) => node.source_id.as_str(),
@@ -764,7 +786,11 @@ fn register_artifact_identity(
                 .canonical_source_hash
                 .as_ref()
                 .expect("derived constructor always sets hash");
-            if supplied_hash.digest_hex() != canonical_body_hash(&source_body) {
+            let expected_hash = match cached_hash {
+                Some(h) => h,
+                None => canonical_body_hash(&source_body),
+            };
+            if supplied_hash.digest_hex() != expected_hash {
                 return Err(ProvenanceError::new(
                     ProvenanceErrorReason::HashMismatch,
                     "/provenance/canonicalSourceHash",
@@ -780,14 +806,27 @@ fn register_artifact_identity(
                 )
                 .into());
             }
-            if !dependency_closure::source_revision_is_strictly_eligible(
-                tx,
-                scope,
-                source_revision_id.as_str(),
-                current_epoch_seconds(),
-            )
-            .map_err(|_| rusqlite::Error::InvalidQuery)?
-            {
+            let is_staged_pending_node = matches!(
+                original,
+                PreparedWrite::ProvenancedNode(node) if node.state == InitialState::Pending
+            );
+            let source_eligible = if is_staged_pending_node {
+                dependency_closure::source_revision_is_strictly_eligible_for_staging(
+                    tx,
+                    scope,
+                    source_revision_id.as_str(),
+                    current_epoch_seconds(),
+                )
+            } else {
+                dependency_closure::source_revision_is_strictly_eligible(
+                    tx,
+                    scope,
+                    source_revision_id.as_str(),
+                    current_epoch_seconds(),
+                )
+            }
+            .map_err(|_| rusqlite::Error::InvalidQuery)?;
+            if !source_eligible {
                 return Err(ProvenanceError::new(
                     ProvenanceErrorReason::SourceRevisionIneligible,
                     "/provenance/sourceRevisionId",
@@ -1064,6 +1103,7 @@ fn commit_batch_transaction(
             Some(&mut visibility_delta),
             preloaded_registry,
             prechecked_guards,
+            None,
         )
         .and_then(|result| {
             if !batch.is_empty() {
@@ -1121,6 +1161,7 @@ fn commit_batch_transaction(
         None,
         preloaded_registry,
         prechecked_guards,
+        None,
     )?;
     if !batch.is_empty() {
         crate::temporal::record_batch_commit_timestamp(
@@ -1302,6 +1343,7 @@ pub(crate) fn apply_batch_in_transaction(
     visibility_delta: Option<&mut VisibilityDelta>,
     preloaded_registry: Option<&BTreeMap<(crate::PropertyEntityClass, String), StoredProjection>>,
     prechecked_guards: Option<PrecheckedWriteGuards>,
+    mut source_cache: Option<&mut crate::dependency::SourceBodyCache>,
 ) -> Result<(u64, bool, Vec<ClosureOperationId>), CommitBatchError> {
     let (scoped_physical, queued_erasure) = match prechecked_guards {
         Some(guards) => (guards.scoped_physical, guards.queued_erasure),
@@ -1930,6 +1972,7 @@ pub(crate) fn apply_batch_in_transaction(
                 cursor,
                 runtime_revisions[i].as_deref(),
                 &mut registered_revisions,
+                source_cache.as_deref_mut(),
             )?;
         } else {
             match original_write {

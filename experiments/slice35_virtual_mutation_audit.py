@@ -321,6 +321,7 @@ PRODUCTION_HELPER_CALLERS = {
         {
             ("projection_registry.rs", "erase_row_projections"): 1,
             ("projection_registry.rs", "purge_row_projections_for_cursor_in"): 1,
+            ("projection_registry.rs", "purge_row_projections_for_cursors_in"): 1,
         }
     ),
     "truncate_row_projections_in": Counter(

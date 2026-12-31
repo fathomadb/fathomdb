@@ -511,6 +511,28 @@ pub(crate) fn purge_row_projections_for_cursor_in(
     Ok(deleted)
 }
 
+pub(crate) fn purge_row_projections_for_cursors_in(
+    tx: &Connection,
+    cursors: &[i64],
+    classes: &[ProjectionClass],
+) -> rusqlite::Result<u64> {
+    if cursors.is_empty() {
+        return Ok(0);
+    }
+    let mut deleted: u64 = 0;
+    for chunk in cursors.chunks(4096) {
+        let encoded = serde_json::to_string(chunk).map_err(|_| rusqlite::Error::InvalidQuery)?;
+        let targets = EraseTargets::Many(chunk.to_vec());
+        for projection in ROW_OWNED_PROJECTIONS.iter().filter(|p| classes.contains(&p.class)) {
+            deleted = saturating_add_u64(
+                deleted,
+                delete_row_owned_projection(tx, projection, &targets, Some(&encoded))?,
+            );
+        }
+    }
+    Ok(deleted)
+}
+
 /// 0.8.20 Slice 5a (R-20-E1) — truncate the row-owned projections in `classes`.
 /// Returns the number of shadow rows deleted.
 pub(crate) fn truncate_row_projections_in(
@@ -2912,7 +2934,7 @@ fn vector_eligible_node_kinds(tx: &Connection) -> rusqlite::Result<Vec<String>> 
 /// transient one, which is the very conflation TC-67 exists to end — a
 /// no-embedder caller is exactly the caller who most needs to know that
 /// attaching an embedder later will still not embed these kinds.
-fn declared_custom_vector_kinds_from(
+pub(crate) fn declared_custom_vector_kinds_from(
     registry: &BTreeMap<(PropertyEntityClass, String), StoredProjection>,
 ) -> BTreeSet<String> {
     let mut out = BTreeSet::new();

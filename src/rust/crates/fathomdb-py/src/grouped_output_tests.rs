@@ -271,10 +271,10 @@ fn exact_cap_cap_plus_one_checked_overflow_and_many_small_metadata_nodes() {
             .engine;
     configure_doc_id(&engine);
     let mut writes = Vec::new();
-    for i in 0..85 {
+    for i in 0..100 {
         let mut props = BTreeMap::new();
         props.insert("doc_id".into(), PropertyValue::String(format!("m-{i}")));
-        for k in 0..50 {
+        for k in 0..60 {
             props.insert(format!("k{k:02}"), PropertyValue::String(format!("v{k}")));
         }
         writes.push(PreparedWrite::Node {
@@ -295,12 +295,12 @@ fn exact_cap_cap_plus_one_checked_overflow_and_many_small_metadata_nodes() {
             "manymetaneedle",
             None,
             &Default::default(),
-            85,
+            100,
             None,
             Some(&CollapseOptions::new("doc_id").unwrap()),
         )
         .unwrap();
-    assert_eq!(many.results.len(), 85);
+    assert_eq!(many.results.len(), 100);
     let before_conv = conversion_entries();
     let before_enc = encode_entries();
     assert!(convert_search_result(many).is_err());
@@ -395,4 +395,58 @@ fn collapse_transport_limit_closed_schema_and_expand_refusals() {
     assert!(refuse_expand_collapse(None).is_ok());
     let err = refuse_expand_collapse(Some(r#"{"collapse_by":"doc_id"}"#)).unwrap_err();
     assert!(matches!(err, fathomdb_engine::EngineError::InvalidArgument { .. }));
+}
+
+#[test]
+fn pattern3_100_hit_rich_metadata_admitted_under_16_mib() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine =
+        Engine::open_with_choice(dir.path().join("pattern3-100.sqlite"), EmbedderChoice::None)
+            .unwrap()
+            .engine;
+    configure_doc_id(&engine);
+    let mut writes = Vec::with_capacity(100);
+    let breadcrumbs = "docs/architecture/section-4/".repeat(25);
+    for i in 0..100usize {
+        let mut props = BTreeMap::new();
+        props.insert("doc_id".into(), PropertyValue::String(format!("p3-doc-{i:03}")));
+        props.insert("parent_id".into(), PropertyValue::String(format!("parent-{i:03}")));
+        props.insert("url".into(), PropertyValue::String(format!("https://example.test/p3/{i}")));
+        props.insert("breadcrumbs".into(), PropertyValue::String(breadcrumbs.clone()));
+        props.insert("section".into(), PropertyValue::String(format!("Section {i}")));
+        props.insert("start_byte".into(), PropertyValue::Int((i * 512) as i64));
+        props.insert("end_byte".into(), PropertyValue::Int(((i + 1) * 512) as i64));
+        props.insert("chunk_idx".into(), PropertyValue::Int(i as i64));
+        writes.push(PreparedWrite::Node {
+            kind: "doc".into(),
+            body: format!("pattern3richneedle chunk {i} passage text"),
+            source_id: SourceId::new("pattern3-rich").unwrap(),
+            logical_id: Some(format!("p3-{i}")),
+            state: InitialState::Active,
+            reason: None,
+            valid_from: None,
+            valid_until: None,
+            properties: Some(props),
+        });
+    }
+    engine.write(&writes).unwrap();
+    let res = engine
+        .search_text_only_filtered_with_snippets(
+            "pattern3richneedle",
+            None,
+            &Default::default(),
+            100,
+            None,
+            Some(&CollapseOptions::new("doc_id").unwrap()),
+        )
+        .unwrap();
+    assert_eq!(res.results.len(), 100);
+    assert!(admit_search(&res).is_ok(), "100-hit Pattern 3 rich metadata must fit under 16 MiB");
+    let before_conv = conversion_entries();
+    let _converted = convert_search_result(res).unwrap();
+    assert!(
+        conversion_entries() > before_conv,
+        "converter must run for admitted 100-hit Pattern 3 result"
+    );
+    engine.close().unwrap();
 }

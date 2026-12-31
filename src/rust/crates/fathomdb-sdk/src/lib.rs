@@ -96,14 +96,14 @@ pub use fathomdb_engine::lifecycle::{
 };
 pub use fathomdb_engine::HINT_LIMIT_CAP;
 pub use fathomdb_engine::{
-    ActuationBatchV1, ActuationError, ActuationErrorReason, ActuationOperationV1,
-    ActuationOutcomeV1, ActuationReceiptV1, ActuationRefusalReasonV1, ArmDegradation,
-    ArtifactRevisionId, BoundaryCrossing, CanonicalHash, ClosureCauseV1, ClosureLookupV1,
-    ClosureOperationId, ClosurePhaseV1, ClosureProofV1, ClosureRootV1, ClosureStatusV1,
-    ComparisonOp, ConsolidateAxis, ConsolidateReceipt, ContextItem, ContextOrder, ContextPack,
-    ContextPackEntry, ContextPart, ContextPartEntry, ContextPolicy, ContextSource, ContextTier,
-    CorruptionDetail, CorruptionKind, CorruptionLocator, CounterSnapshot, DegradationReason,
-    DenseReadiness, DependencyClosureError, DependencyClosureErrorReason,
+    ActivateStagedSourceV1, ActuationBatchV1, ActuationError, ActuationErrorReason,
+    ActuationOperationV1, ActuationOutcomeV1, ActuationReceiptV1, ActuationRefusalReasonV1,
+    ArmDegradation, ArtifactRevisionId, BoundaryCrossing, CanonicalHash, ClosureCauseV1,
+    ClosureLookupV1, ClosureOperationId, ClosurePhaseV1, ClosureProofV1, ClosureRootV1,
+    ClosureStatusV1, ComparisonOp, ConsolidateAxis, ConsolidateReceipt, ContextItem, ContextOrder,
+    ContextPack, ContextPackEntry, ContextPart, ContextPartEntry, ContextPolicy, ContextSource,
+    ContextTier, CorruptionDetail, CorruptionKind, CorruptionLocator, CounterSnapshot,
+    DegradationReason, DenseReadiness, DependencyClosureError, DependencyClosureErrorReason,
     DependencyDerivedLookupV1, DependencyError, DependencyErrorReason, DependencyId,
     DependencyListV1, DependencySourceLookupV1, DependencyTraceDirectionV1, DependencyTraceEdgeV1,
     DependencyTraceErrorReasonV1, DependencyTraceErrorV1, DependencyTraceNodeV1,

@@ -127,7 +127,7 @@ fn plan_search(result: &SearchResult) -> Result<Plan, EngineError> {
         }
         if let Some(properties) = &hit.properties {
             // BTree nodes, map entries, native tagged-property carriers and host map slots.
-            plan.repeated(properties.len(), 2048)?;
+            plan.repeated(properties.len(), 512)?;
             for (key, value) in properties {
                 plan.string(key)?;
                 if let PropertyValue::String(value) = value {

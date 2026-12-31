@@ -3119,3 +3119,113 @@ fn f03_grouped_ce_windows_fails_closed_when_reranker_offline() {
 
     engine.close().unwrap();
 }
+
+#[test]
+fn w40_4_reserve_evidence_deduplicates_shared_source_body_and_uses_10x_12x_bounds() {
+    use crate::collapse::hydrate::{reserve_evidence, TextLedger};
+    use crate::fusion::{FusionHit, FusionOwnership};
+    use crate::identity::derive_stable_id;
+    use crate::{
+        ActuationBatchV1, ActuationOperationV1, ArtifactRevisionId, CanonicalHash, EmbedderChoice,
+        Engine, InitialState, PropertyValue, ProvenancedNodeV1, SearchHit, SoftFallbackBranch,
+        SourceDependencyRegistrationV1, SourceId, SourceLocator, SourceRevisionId, SourceVersionId,
+        WriteProvenanceV1,
+    };
+    use sha2::{Digest, Sha256};
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("w40_4_unit.sqlite");
+    let engine = Engine::open_with_choice(&db, EmbedderChoice::None).unwrap().engine;
+    let parent_body = "S".repeat(100 * 1024);
+    let parent_hash: String =
+        Sha256::digest(parent_body.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+
+    let mut ops = vec![ActuationOperationV1::PutCanonicalNode(ProvenancedNodeV1 {
+        kind: "parent_doc".into(),
+        body: parent_body.clone(),
+        source_id: SourceId::new("src-u").unwrap(),
+        logical_id: Some("u-parent".into()),
+        state: InitialState::Active,
+        reason: None,
+        valid_from: None,
+        valid_until: None,
+        properties: None,
+        provenance: WriteProvenanceV1::canonical(
+            ArtifactRevisionId::new("u-parent-rev").unwrap(),
+            SourceVersionId::new("u-parent-ver").unwrap(),
+        ),
+    })];
+    let pad = "p".repeat(4_000);
+    for i in 0..20usize {
+        let rev = format!("u-c-rev-{i}");
+        let mut props = std::collections::BTreeMap::new();
+        props.insert("parent_id".into(), PropertyValue::String(format!("g-{i}")));
+        props.insert("meta".into(), PropertyValue::String(pad.clone()));
+        ops.push(ActuationOperationV1::PutDerivedNode(ProvenancedNodeV1 {
+            kind: "chunk".into(),
+            body: format!("unit chunk {i}"),
+            source_id: SourceId::new("src-u").unwrap(),
+            logical_id: Some(format!("u-c-{i}")),
+            state: InitialState::Active,
+            reason: None,
+            valid_from: None,
+            valid_until: None,
+            properties: Some(props),
+            provenance: WriteProvenanceV1::derived(
+                ArtifactRevisionId::new(&rev).unwrap(),
+                SourceVersionId::new("u-parent-ver").unwrap(),
+                SourceRevisionId::new("u-parent-rev").unwrap(),
+                SourceLocator::whole_body(),
+                CanonicalHash::sha256(&parent_hash).unwrap(),
+            ),
+        }));
+        ops.push(ActuationOperationV1::RegisterSourceDependency(
+            SourceDependencyRegistrationV1::new(format!("u-dep-{i}"), "u-parent-rev", &rev)
+                .unwrap(),
+        ));
+    }
+    engine.actuate(ActuationBatchV1::new("u-seed", ops).unwrap()).unwrap();
+    engine.close().unwrap();
+
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    let cursors: Vec<u64> = conn
+        .prepare(
+            "SELECT write_cursor FROM canonical_nodes WHERE kind='chunk' ORDER BY write_cursor",
+        )
+        .unwrap()
+        .query_map([], |r| r.get::<_, i64>(0))
+        .unwrap()
+        .map(|r| r.unwrap() as u64)
+        .collect();
+    assert_eq!(cursors.len(), 20);
+
+    let hits: Vec<FusionHit> = cursors
+        .iter()
+        .enumerate()
+        .map(|(i, &cursor)| FusionHit {
+            hit: SearchHit {
+                id: derive_stable_id(Some(&format!("u-c-{i}")), &format!("unit chunk {i}")),
+                kind: "chunk".into(),
+                body: format!("unit chunk {i}"),
+                write_cursor: cursor,
+                score: 1.0,
+                branch: SoftFallbackBranch::Text,
+                source_id: Some("src-u".into()),
+                ce_score: None,
+                properties: None,
+            },
+            ownership: FusionOwnership::CanonicalNode,
+        })
+        .collect();
+
+    let mut ledger = TextLedger::new();
+    let base = ledger.used();
+    reserve_evidence(&conn, &hits, &mut ledger).unwrap();
+    let evidence_delta = ledger.used() - base;
+    // Shared 100 KiB parent body charged ONCE (200 KiB), NOT 20 * 200 KiB = 4 MiB,
+    // and duplicate properties charge is omitted (previously 20 * 4030 * 64 = 5.1 MiB)!
+    assert!(
+        (200 * 1024..1024 * 1024).contains(&evidence_delta),
+        "evidence_delta={evidence_delta} must deduplicate shared 100 KiB parent body (200 KiB once) and omit duplicate properties charge"
+    );
+}

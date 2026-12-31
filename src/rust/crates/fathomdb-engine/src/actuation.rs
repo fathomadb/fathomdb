@@ -37,6 +37,195 @@ pub enum ActuationOperationV1 {
     TransitionLifecycle(LifecycleActuationV1),
     /// Atomically upsert one record in a registered `latest_state` operational collection.
     PutLatestState(LatestStateActuationV1),
+    /// Atomically promote a staged `Pending` canonical source and all of its staged `Pending`
+    /// derived chunks to `Active`, optionally superseding and soft-closing a live `v1` parent
+    /// in the same transaction (`ADR #118`, Option B2).
+    ActivateStagedSource(ActivateStagedSourceV1),
+}
+
+fn default_require_embedded() -> bool {
+    true
+}
+
+/// Atomic staged parent/chunk cutover operation (`ADR #118`, Option B2).
+///
+/// Promotes a `Pending` canonical source revision (`staged_logical_id` /
+/// `expected_staged_revision_id`) together with every staged `Pending` derived
+/// child node depending on it, and optionally supersedes a live `Active` canonical
+/// parent (`supersede_logical_id` / `expected_superseded_revision_id`) in one
+/// atomic transaction.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ActivateStagedSourceV1 {
+    /// Bare logical ID of the staged `Pending` canonical source parent.
+    pub staged_logical_id: String,
+    /// Revision ID the caller observed on the staged `Pending` parent.
+    pub expected_staged_revision_id: String,
+    /// Optional bare logical ID of an `Active` canonical source parent to supersede atomically.
+    pub supersede_logical_id: Option<String>,
+    /// Revision ID the caller observed on the superseded parent (required iff `supersede_logical_id` is `Some`).
+    pub expected_superseded_revision_id: Option<String>,
+    /// Optional advisory reason recorded on the superseded parent.
+    pub reason: Option<String>,
+    /// When `true` (default), refuse cutover if any vector-enrolled staged row is not yet embedded (`terminal = 'up_to_date'`).
+    #[serde(default = "default_require_embedded")]
+    pub require_embedded: bool,
+}
+
+fn normalize_logical_id(supplied: &str, field_path: &str) -> Result<String, ActuationError> {
+    let bare = supplied.strip_prefix("l:").unwrap_or(supplied);
+    if bare.is_empty()
+        || bare.contains('\x1e')
+        || supplied.starts_with("h:")
+        || supplied.starts_with("p:")
+    {
+        return Err(ActuationError::new(ActuationErrorReason::LogicalIdInvalid, field_path));
+    }
+    Ok(bare.to_string())
+}
+
+impl ActivateStagedSourceV1 {
+    /// Construct and validate an atomic staged-source activation operation (`require_embedded = true`).
+    ///
+    /// # Errors
+    ///
+    /// Returns `logical_id_invalid` or `revision_id_invalid` when the staged parent
+    /// address or revision ID violates the closed v1 grammar.
+    pub fn new(
+        staged_logical_id: impl Into<String>,
+        expected_staged_revision_id: impl Into<String>,
+    ) -> Result<Self, ActuationError> {
+        let staged_logical_id =
+            normalize_logical_id(&staged_logical_id.into(), "/stagedLogicalId")?;
+        let expected_staged_revision_id = expected_staged_revision_id.into();
+        if !stored_artifact_revision_id_is_valid(&expected_staged_revision_id) {
+            return Err(ActuationError::new(
+                ActuationErrorReason::RevisionIdInvalid,
+                "/expectedStagedRevisionId",
+            ));
+        }
+        Ok(Self {
+            staged_logical_id,
+            expected_staged_revision_id,
+            supersede_logical_id: None,
+            expected_superseded_revision_id: None,
+            reason: None,
+            require_embedded: true,
+        })
+    }
+
+    /// Attach an `Active` canonical parent to supersede atomically in the same cutover.
+    ///
+    /// # Errors
+    ///
+    /// Returns `logical_id_invalid` or `revision_id_invalid` when the target logical ID
+    /// or revision ID is invalid or collides with the staged parent.
+    pub fn with_supersede(
+        mut self,
+        supersede_logical_id: impl Into<String>,
+        expected_superseded_revision_id: impl Into<String>,
+    ) -> Result<Self, ActuationError> {
+        let sup_lid = normalize_logical_id(&supersede_logical_id.into(), "/supersedeLogicalId")?;
+        if sup_lid == self.staged_logical_id {
+            return Err(ActuationError::new(
+                ActuationErrorReason::LogicalIdInvalid,
+                "/supersedeLogicalId",
+            ));
+        }
+        let sup_rev = expected_superseded_revision_id.into();
+        if !stored_artifact_revision_id_is_valid(&sup_rev)
+            || sup_rev == self.expected_staged_revision_id
+        {
+            return Err(ActuationError::new(
+                ActuationErrorReason::RevisionIdInvalid,
+                "/expectedSupersededRevisionId",
+            ));
+        }
+        self.supersede_logical_id = Some(sup_lid);
+        self.expected_superseded_revision_id = Some(sup_rev);
+        Ok(self)
+    }
+
+    /// Attach an optional advisory reason recorded on the superseded parent.
+    #[must_use]
+    pub fn with_reason(mut self, reason: impl Into<String>) -> Self {
+        self.reason = Some(reason.into());
+        self
+    }
+
+    /// Configure whether cutover requires all vector-enrolled staged rows to be embedded first.
+    #[must_use]
+    pub fn with_require_embedded(mut self, require_embedded: bool) -> Self {
+        self.require_embedded = require_embedded;
+        self
+    }
+}
+
+fn validate_activate_staged_source_fields(
+    op: &ActivateStagedSourceV1,
+    prefix: &str,
+) -> Result<(), ActuationError> {
+    if op.staged_logical_id.is_empty()
+        || op.staged_logical_id.contains('\x1e')
+        || op.staged_logical_id.starts_with("l:")
+        || op.staged_logical_id.starts_with("h:")
+        || op.staged_logical_id.starts_with("p:")
+    {
+        return Err(ActuationError::new(
+            ActuationErrorReason::LogicalIdInvalid,
+            format!("{prefix}/stagedLogicalId"),
+        ));
+    }
+    if !stored_artifact_revision_id_is_valid(&op.expected_staged_revision_id) {
+        return Err(ActuationError::new(
+            ActuationErrorReason::RevisionIdInvalid,
+            format!("{prefix}/expectedStagedRevisionId"),
+        ));
+    }
+    match (&op.supersede_logical_id, &op.expected_superseded_revision_id) {
+        (Some(sup_lid), Some(sup_rev)) => {
+            if sup_lid.is_empty()
+                || sup_lid.contains('\x1e')
+                || sup_lid.starts_with("l:")
+                || sup_lid.starts_with("h:")
+                || sup_lid.starts_with("p:")
+                || sup_lid == &op.staged_logical_id
+            {
+                return Err(ActuationError::new(
+                    ActuationErrorReason::LogicalIdInvalid,
+                    format!("{prefix}/supersedeLogicalId"),
+                ));
+            }
+            if !stored_artifact_revision_id_is_valid(sup_rev)
+                || sup_rev == &op.expected_staged_revision_id
+            {
+                return Err(ActuationError::new(
+                    ActuationErrorReason::RevisionIdInvalid,
+                    format!("{prefix}/expectedSupersededRevisionId"),
+                ));
+            }
+        }
+        (Some(_), None) => {
+            return Err(ActuationError::new(
+                ActuationErrorReason::FieldMissing,
+                format!("{prefix}/expectedSupersededRevisionId"),
+            ));
+        }
+        (None, Some(_)) => {
+            return Err(ActuationError::new(
+                ActuationErrorReason::FieldMissing,
+                format!("{prefix}/supersedeLogicalId"),
+            ));
+        }
+        (None, None) => {}
+    }
+    if op.reason.as_deref().is_some_and(|r| r.contains('\0')) {
+        return Err(ActuationError::new(
+            ActuationErrorReason::NestedRequestInvalid,
+            format!("{prefix}/reason"),
+        ));
+    }
+    Ok(())
 }
 
 /// Atomic `latest_state` operational checkpoint upsert in an actuation batch.
@@ -507,6 +696,9 @@ fn validate_request(request: &ActuationBatchV1) -> Result<(), EngineError> {
                     &format!("/operations/{index}"),
                 )?;
             }
+            ActuationOperationV1::ActivateStagedSource(activate) => {
+                validate_activate_staged_source_fields(activate, &format!("/operations/{index}"))?;
+            }
         }
     }
     Ok(())
@@ -557,6 +749,23 @@ fn encode_operation(hasher: &mut Sha256, operation: &ActuationOperationV1) {
             encode_string(hasher, &state.record_key);
             hasher.update([0x62]);
             encode_string(hasher, &state.payload_json);
+        }
+        ActuationOperationV1::ActivateStagedSource(activate) => {
+            hasher.update([0x16, 0x70]);
+            encode_string(hasher, &activate.staged_logical_id);
+            hasher.update([0x71]);
+            encode_string(hasher, &activate.expected_staged_revision_id);
+            hasher.update([0x72]);
+            encode_optional(hasher, activate.supersede_logical_id.as_deref(), encode_string);
+            hasher.update([0x73]);
+            encode_optional(
+                hasher,
+                activate.expected_superseded_revision_id.as_deref(),
+                encode_string,
+            );
+            hasher.update([0x74]);
+            encode_optional(hasher, activate.reason.as_deref(), encode_string);
+            hasher.update([0x75, u8::from(activate.require_embedded)]);
         }
     }
 }
@@ -993,6 +1202,10 @@ pub(super) fn load_receipt(
                             operation,
                             ActuationOperationV1::PutDerivedEdge(edge)
                                 if edge.provenance.artifact_revision_id.as_str() == revision_id
+                        ) || matches!(
+                            operation,
+                            ActuationOperationV1::ActivateStagedSource(activate)
+                                if activate.expected_staged_revision_id == revision_id
                         )
                     });
                     if !created_by_request {
@@ -1105,7 +1318,9 @@ fn validate_refusal_shape(
             "/recordKey",
             "/payloadJson",
         ]),
-        ActuationRefusalReasonV1::WriteCursorExhausted => matches_one(&["/record", "/collection"]),
+        ActuationRefusalReasonV1::WriteCursorExhausted => {
+            matches_one(&["/record", "/collection", "/supersedeLogicalId"])
+        }
         ActuationRefusalReasonV1::ProvenanceRoleMismatch => {
             matches_one(&["/record/provenance/role"])
         }
@@ -1118,9 +1333,15 @@ fn validate_refusal_shape(
         ]),
         ActuationRefusalReasonV1::DependencyRefused
         | ActuationRefusalReasonV1::DependencyGenerationExhausted => matches_one(&["/dependency"]),
-        ActuationRefusalReasonV1::LifecycleRefused => {
-            matches_one(&["/expectedCurrentRevisionId", "/toState"])
-        }
+        ActuationRefusalReasonV1::LifecycleRefused => matches_one(&[
+            "/expectedCurrentRevisionId",
+            "/toState",
+            "/requireEmbedded",
+            "/stagedLogicalId",
+            "/expectedStagedRevisionId",
+            "/supersedeLogicalId",
+            "/expectedSupersededRevisionId",
+        ]),
         ActuationRefusalReasonV1::DependencyClosureRequired => matches_one(&[""]),
         ActuationRefusalReasonV1::ExpectedWriteBoundaryMismatch => unreachable!(),
     };
@@ -1285,6 +1506,14 @@ fn collect_source_refs(request: &ActuationBatchV1) -> BTreeSet<(&'static str, St
                 ));
             }
             ActuationOperationV1::PutLatestState(_) => {}
+            ActuationOperationV1::ActivateStagedSource(activate) => {
+                refs.insert(("artifact_revision_id", activate.expected_staged_revision_id.clone()));
+                refs.insert(("source_revision_id", activate.expected_staged_revision_id.clone()));
+                if let Some(sup_rev) = &activate.expected_superseded_revision_id {
+                    refs.insert(("artifact_revision_id", sup_rev.clone()));
+                    refs.insert(("source_revision_id", sup_rev.clone()));
+                }
+            }
         }
     }
     refs
@@ -1620,6 +1849,12 @@ fn expected_affected_revisions(
                 push(lifecycle.expected_current_revision_id.as_str().to_string());
             }
             ActuationOperationV1::PutLatestState(_) => {}
+            ActuationOperationV1::ActivateStagedSource(activate) => {
+                push(activate.expected_staged_revision_id.clone());
+                if let Some(sup_rev) = &activate.expected_superseded_revision_id {
+                    push(sup_rev.clone());
+                }
+            }
         }
     }
     Ok(revisions)
@@ -1692,6 +1927,7 @@ fn simulate_request(
     request: &ActuationBatchV1,
     base_cursor: u64,
     provenance_row_cap: u64,
+    enable_source_cache: bool,
 ) -> Result<Option<Refusal>, EngineError> {
     connection
         .execute_batch("SAVEPOINT fathomdb_actuation_validation")
@@ -1699,6 +1935,8 @@ fn simulate_request(
     let outcome = (|| {
         let mut next_cursor = base_cursor;
         let mut affected = BTreeSet::new();
+        let mut sim_source_cache =
+            enable_source_cache.then(crate::dependency::SourceBodyCache::new);
         for (index, operation) in request.operations.iter().enumerate() {
             match operation {
                 ActuationOperationV1::PutCanonicalNode(node)
@@ -1739,8 +1977,27 @@ fn simulate_request(
                         None,
                         None,
                         None,
+                        sim_source_cache.as_mut(),
                     ) {
                         Ok(_) => {
+                            if let Some(cache) = sim_source_cache.as_mut() {
+                                if expected_role {
+                                    crate::dependency::invalidate_source_body_cache(
+                                        cache,
+                                        scope,
+                                        Some(node.provenance.artifact_revision_id.as_str()),
+                                        node.logical_id.as_deref(),
+                                    );
+                                    if let Some(prev) = previous.as_deref() {
+                                        crate::dependency::invalidate_source_body_cache(
+                                            cache,
+                                            scope,
+                                            Some(prev),
+                                            None,
+                                        );
+                                    }
+                                }
+                            }
                             next_cursor = next_cursor.saturating_add(1);
                             affected
                                 .insert(node.provenance.artifact_revision_id.as_str().to_string());
@@ -1792,6 +2049,7 @@ fn simulate_request(
                         None,
                         None,
                         None,
+                        sim_source_cache.as_mut(),
                     ) {
                         Ok(_) => {
                             next_cursor = next_cursor.saturating_add(1);
@@ -1822,19 +2080,21 @@ fn simulate_request(
                 }
                 ActuationOperationV1::RegisterSourceDependency(dependency) => {
                     let prospective = DependencyProspectiveState::default();
-                    let validated = match validate_source_dependency_registration(
-                        connection,
-                        scope,
-                        dependency.clone(),
-                        &prospective,
-                    ) {
-                        Ok(validated) => validated,
-                        Err(error) => {
-                            let field =
-                                missing_dependency_field(connection, scope, dependency).ok();
-                            return map_domain_error(error, index, operation, field).map(Some);
-                        }
-                    };
+                    let validated =
+                        match crate::dependency::validate_source_dependency_registration_with_cache(
+                            connection,
+                            scope,
+                            dependency.clone(),
+                            &prospective,
+                            sim_source_cache.as_mut(),
+                        ) {
+                            Ok(validated) => validated,
+                            Err(error) => {
+                                let field =
+                                    missing_dependency_field(connection, scope, dependency).ok();
+                                return map_domain_error(error, index, operation, field).map(Some);
+                            }
+                        };
                     apply_validated_source_dependency(connection, scope, &validated, 1)?;
                 }
                 ActuationOperationV1::TransitionLifecycle(lifecycle) => {
@@ -1846,6 +2106,14 @@ fn simulate_request(
                         dependency_closure::SoftClosureMode::Proving,
                     ) {
                         Ok(outcome) => {
+                            if let Some(cache) = sim_source_cache.as_mut() {
+                                crate::dependency::invalidate_source_body_cache(
+                                    cache,
+                                    scope,
+                                    Some(&outcome.revision),
+                                    Some(&lifecycle.logical_id),
+                                );
+                            }
                             affected.insert(outcome.revision);
                             if affected.len() > MAX_AFFECTED_REVISIONS {
                                 return Ok(Some(Refusal {
@@ -1894,6 +2162,7 @@ fn simulate_request(
                         None,
                         None,
                         None,
+                        None,
                     ) {
                         Ok(_) => {
                             next_cursor = next_cursor.saturating_add(1);
@@ -1910,6 +2179,37 @@ fn simulate_request(
                         Err(CommitBatchError::Sql(_)) => return Err(EngineError::Storage),
                         Err(CommitBatchError::Engine(error)) => return Err(error),
                         Err(CommitBatchError::WriterPoisoned) => return Err(EngineError::Storage),
+                    }
+                }
+                ActuationOperationV1::ActivateStagedSource(activate) => {
+                    match apply_activate_staged_source(
+                        connection,
+                        scope,
+                        activate,
+                        index,
+                        &mut next_cursor,
+                        dependency_closure::SoftClosureMode::Proving,
+                        sim_source_cache.as_mut(),
+                    ) {
+                        Ok(outcome) => {
+                            affected.insert(outcome.staged_revision);
+                            if let Some(sup_rev) = outcome.superseded_revision {
+                                affected.insert(sup_rev);
+                            }
+                            if affected.len() > MAX_AFFECTED_REVISIONS {
+                                return Ok(Some(Refusal {
+                                    reason: ActuationRefusalReasonV1::WriteRefused,
+                                    index: Some(index),
+                                    path: Some(format!("/operations/{index}/record")),
+                                }));
+                            }
+                        }
+                        Err(error) => {
+                            return match error {
+                                RefusalOrInfrastructure::Refusal(refusal) => Ok(Some(refusal)),
+                                RefusalOrInfrastructure::Infrastructure(error) => Err(error),
+                            }
+                        }
                     }
                 }
             }
@@ -2185,6 +2485,594 @@ fn apply_lifecycle(
     })
 }
 
+struct ActivateStagedSourceOutcome {
+    staged_revision: String,
+    staged_cursor: u64,
+    staged_kind: String,
+    promoted_kinds: BTreeSet<String>,
+    superseded_revision: Option<String>,
+    superseded_cursor: Option<u64>,
+    superseded_kind: Option<String>,
+    closure_id: Option<ClosureOperationId>,
+    staged_parent_pending_projection: bool,
+    any_promoted_pending_projection: bool,
+    enrolled_vk: bool,
+    vector_retired: Option<(String, String)>,
+    superseded_boundary: Option<u64>,
+}
+
+struct StagedNodeRow {
+    cursor: i64,
+    kind: String,
+    row_kind: String,
+    body: String,
+    props: Option<crate::PropertyMap>,
+}
+
+const ACTIVATE_STAGED_BATCH_CHUNK: usize = 4096;
+
+fn lifecycle_refusal(index: usize, suffix: &str) -> RefusalOrInfrastructure {
+    RefusalOrInfrastructure::Refusal(Refusal {
+        reason: ActuationRefusalReasonV1::LifecycleRefused,
+        index: Some(index),
+        path: Some(format!("/operations/{index}{suffix}")),
+    })
+}
+
+fn validate_nested_or_lifecycle_refusal(
+    connection: &Connection,
+    body: &str,
+    props: Option<&crate::PropertyMap>,
+    index: usize,
+) -> Result<(), RefusalOrInfrastructure> {
+    match validate_nested_projection_sources_for_body(connection, body, props) {
+        Ok(()) => Ok(()),
+        Err(EngineError::WriteValidation { .. } | EngineError::SchemaValidation) => {
+            Err(lifecycle_refusal(index, "/stagedLogicalId"))
+        }
+        Err(error) => Err(RefusalOrInfrastructure::Infrastructure(error)),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_activate_staged_source(
+    connection: &Connection,
+    scope: &str,
+    op: &ActivateStagedSourceV1,
+    index: usize,
+    next_cursor: &mut u64,
+    closure_mode: dependency_closure::SoftClosureMode,
+    source_cache: Option<&mut crate::dependency::SourceBodyCache>,
+) -> Result<ActivateStagedSourceOutcome, RefusalOrInfrastructure> {
+    // Step 1.1: Verify staged parent exists, is current Pending canonical_source,
+    // matches expected_staged_revision_id, has no active barrier, and passes nested validation.
+    #[allow(clippy::type_complexity)]
+    let staged_row: Option<(
+        i64,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        Option<crate::PropertyMap>,
+        Option<i64>,
+        Option<i64>,
+    )> = connection
+        .prepare_cached(
+            "SELECT n.write_cursor, ar.revision_id, n.state, ar.artifact_role, ar.completeness, \
+                    n.kind, n.row_kind, n.body, n.properties, n.valid_from, n.valid_until \
+             FROM canonical_nodes n \
+             JOIN _fathomdb_artifact_revisions ar \
+               ON ar.scope=n.scope AND ar.artifact_class='node' AND ar.write_cursor=n.write_cursor \
+             WHERE n.scope=?1 AND n.logical_id=?2 AND n.superseded_at IS NULL",
+        )
+        .map_err(|_| RefusalOrInfrastructure::Infrastructure(EngineError::Storage))?
+        .query_row(params![scope, &op.staged_logical_id], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get(5)?,
+                row.get(6)?,
+                row.get(7)?,
+                crate::properties::decode_properties_row_col(row, 8)?,
+                row.get(9)?,
+                row.get(10)?,
+            ))
+        })
+        .optional()
+        .map_err(|_| RefusalOrInfrastructure::Infrastructure(EngineError::Storage))?;
+    let Some((
+        staged_cursor,
+        staged_revision,
+        staged_state,
+        staged_role,
+        staged_completeness,
+        staged_kind,
+        staged_row_kind,
+        staged_body,
+        staged_props,
+        staged_valid_from,
+        staged_valid_until,
+    )) = staged_row
+    else {
+        return Err(lifecycle_refusal(index, "/stagedLogicalId"));
+    };
+    if staged_revision != op.expected_staged_revision_id {
+        return Err(lifecycle_refusal(index, "/expectedStagedRevisionId"));
+    }
+    if staged_state != "pending"
+        || staged_role != "canonical_source"
+        || staged_completeness != "complete"
+    {
+        return Err(lifecycle_refusal(index, "/stagedLogicalId"));
+    }
+    if dependency_closure::active_barrier_for_source(connection, scope, &staged_revision)
+        .map_err(RefusalOrInfrastructure::Infrastructure)?
+    {
+        return Err(lifecycle_refusal(index, "/stagedLogicalId"));
+    }
+    validate_nested_or_lifecycle_refusal(connection, &staged_body, staged_props.as_ref(), index)?;
+
+    // Step 1.2: Load direct dependents and enforce parent validity window when non-empty.
+    let staged_dependents =
+        dependency_closure::direct_dependents(connection, scope, &staged_revision)
+            .map_err(RefusalOrInfrastructure::Infrastructure)?;
+    if !staged_dependents.is_empty() {
+        let now = current_epoch_seconds();
+        let in_window = staged_valid_from.is_none_or(|vf| vf <= now)
+            && staged_valid_until.is_none_or(|vu| vu > now);
+        if !in_window {
+            return Err(lifecycle_refusal(index, "/stagedLogicalId"));
+        }
+    }
+
+    // Step 1.3: Verify every staged dependent is a current Pending node, validate
+    // dependency chains via hoisted VerifiedPersistedSource, and validate nested projections.
+    let mut staged_child_cursors = Vec::with_capacity(staged_dependents.len());
+    for dep in &staged_dependents {
+        if dep.artifact_class != "node" {
+            return Err(lifecycle_refusal(index, "/stagedLogicalId"));
+        }
+        staged_child_cursors.push(dep.write_cursor);
+    }
+    staged_child_cursors.sort_unstable();
+    staged_child_cursors.dedup();
+
+    let mut staged_children: Vec<StagedNodeRow> = Vec::with_capacity(staged_child_cursors.len());
+    for chunk in staged_child_cursors.chunks(ACTIVATE_STAGED_BATCH_CHUNK) {
+        let encoded = serde_json::to_string(chunk)
+            .map_err(|_| RefusalOrInfrastructure::Infrastructure(EngineError::Storage))?;
+        let mut stmt = connection
+            .prepare_cached(
+                "SELECT write_cursor, state, superseded_at, kind, row_kind, body, properties \
+                 FROM canonical_nodes \
+                 WHERE scope=?1 AND write_cursor IN (SELECT value FROM json_each(?2))",
+            )
+            .map_err(|_| RefusalOrInfrastructure::Infrastructure(EngineError::Storage))?;
+        let rows = stmt
+            .query_map(params![scope, &encoded], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<i64>>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                    crate::properties::decode_properties_row_col(row, 6)?,
+                ))
+            })
+            .map_err(|_| RefusalOrInfrastructure::Infrastructure(EngineError::Storage))?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|_| RefusalOrInfrastructure::Infrastructure(EngineError::Storage))?;
+        for (cursor, state, superseded_at, kind, row_kind, body, props) in rows {
+            if superseded_at.is_some() || state != "pending" {
+                return Err(lifecycle_refusal(index, "/stagedLogicalId"));
+            }
+            staged_children.push(StagedNodeRow { cursor, kind, row_kind, body, props });
+        }
+    }
+    if staged_children.len() != staged_child_cursors.len() {
+        return Err(lifecycle_refusal(index, "/stagedLogicalId"));
+    }
+
+    if !staged_dependents.is_empty() {
+        let cached_source = crate::dependency::try_load_verified_persisted_source(
+            connection,
+            scope,
+            &staged_revision,
+        );
+        for dep in &staged_dependents {
+            crate::dependency::validate_dependency_chain_with_cached_source(
+                connection,
+                scope,
+                &staged_revision,
+                &dep.revision_id,
+                DependencyValidationMode::Persisted,
+                cached_source.as_ref(),
+            )
+            .map_err(RefusalOrInfrastructure::Infrastructure)?;
+        }
+    }
+    for child in &staged_children {
+        validate_nested_or_lifecycle_refusal(connection, &child.body, child.props.as_ref(), index)?;
+    }
+
+    // Step 1.4: Determine vector-enrolled promoted rows and enforce `require_embedded` guard.
+    let projection_registry = load_projection_registry(connection)
+        .map_err(|_| RefusalOrInfrastructure::Infrastructure(EngineError::Storage))?;
+    let vec_declared = super::vector_projection_declared(connection)
+        .map_err(|_| RefusalOrInfrastructure::Infrastructure(EngineError::Storage))?;
+    let declared_custom_kinds =
+        crate::projection_registry::declared_custom_vector_kinds_from(&projection_registry);
+    let mut enrolled_vk_set: std::collections::HashSet<String> = connection
+        .prepare_cached("SELECT kind FROM _fathomdb_vector_kinds")
+        .map_err(|_| RefusalOrInfrastructure::Infrastructure(EngineError::Storage))?
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(|_| RefusalOrInfrastructure::Infrastructure(EngineError::Storage))?
+        .collect::<rusqlite::Result<std::collections::HashSet<_>>>()
+        .map_err(|_| RefusalOrInfrastructure::Infrastructure(EngineError::Storage))?;
+
+    let is_vector_enrolled = |kind: &str, row_kind: &str| -> bool {
+        matches!(row_kind, "leaf" | "coverage")
+            && (enrolled_vk_set.contains(kind)
+                || (vec_declared
+                    && (crate::vector_storage::kind_is_builtin_vector_committable(kind)
+                        || declared_custom_kinds.contains(kind))))
+    };
+
+    let parent_is_vector_enrolled = is_vector_enrolled(&staged_kind, &staged_row_kind);
+    let mut vector_enrolled_cursors: Vec<i64> = Vec::new();
+    if parent_is_vector_enrolled {
+        vector_enrolled_cursors.push(staged_cursor);
+    }
+    let mut promoted_kinds = BTreeSet::new();
+    promoted_kinds.insert(staged_kind.clone());
+    for child in &staged_children {
+        promoted_kinds.insert(child.kind.clone());
+        if is_vector_enrolled(&child.kind, &child.row_kind) {
+            vector_enrolled_cursors.push(child.cursor);
+        }
+    }
+    vector_enrolled_cursors.sort_unstable();
+    vector_enrolled_cursors.dedup();
+
+    if op.require_embedded && !vector_enrolled_cursors.is_empty() {
+        for chunk in vector_enrolled_cursors.chunks(ACTIVATE_STAGED_BATCH_CHUNK) {
+            let encoded = serde_json::to_string(chunk)
+                .map_err(|_| RefusalOrInfrastructure::Infrastructure(EngineError::Storage))?;
+            let any_unembedded: bool = connection
+                .prepare_cached(
+                    "SELECT EXISTS(\
+                       SELECT 1 FROM json_each(?1) c \
+                       WHERE NOT EXISTS(\
+                         SELECT 1 FROM _fathomdb_projection_terminal pt \
+                         WHERE pt.write_cursor = c.value AND pt.state = 'up_to_date'\
+                       ) OR NOT EXISTS(\
+                         SELECT 1 FROM _fathomdb_vector_rows vr \
+                         WHERE vr.write_cursor = c.value\
+                       )\
+                     )",
+                )
+                .map_err(|_| RefusalOrInfrastructure::Infrastructure(EngineError::Storage))?
+                .query_row([&encoded], |row| row.get(0))
+                .map_err(|_| RefusalOrInfrastructure::Infrastructure(EngineError::Storage))?;
+            if any_unembedded {
+                return Err(lifecycle_refusal(index, "/requireEmbedded"));
+            }
+        }
+    }
+
+    // Step 1.5: Validate optional supersede target before mutating any row.
+    let superseded_target: Option<(i64, String, String)> = match (
+        op.supersede_logical_id.as_deref(),
+        op.expected_superseded_revision_id.as_deref(),
+    ) {
+        (Some(sup_lid), Some(exp_sup_rev)) => {
+            let sup_row: Option<(i64, String, String, String, String)> = connection
+                .prepare_cached(
+                    "SELECT n.write_cursor, ar.revision_id, n.state, ar.artifact_role, n.kind \
+                     FROM canonical_nodes n \
+                     JOIN _fathomdb_artifact_revisions ar \
+                       ON ar.scope=n.scope AND ar.artifact_class='node' AND ar.write_cursor=n.write_cursor \
+                     WHERE n.scope=?1 AND n.logical_id=?2 AND n.superseded_at IS NULL",
+                )
+                .map_err(|_| RefusalOrInfrastructure::Infrastructure(EngineError::Storage))?
+                .query_row(params![scope, sup_lid], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
+                })
+                .optional()
+                .map_err(|_| RefusalOrInfrastructure::Infrastructure(EngineError::Storage))?;
+            let Some((sup_cursor, sup_rev, sup_state, sup_role, sup_kind)) = sup_row else {
+                return Err(lifecycle_refusal(index, "/supersedeLogicalId"));
+            };
+            if sup_rev != exp_sup_rev {
+                return Err(lifecycle_refusal(index, "/expectedSupersededRevisionId"));
+            }
+            if sup_state != "active" || sup_role != "canonical_source" {
+                return Err(lifecycle_refusal(index, "/supersedeLogicalId"));
+            }
+            if dependency_closure::active_barrier_for_source(connection, scope, &sup_rev)
+                .map_err(RefusalOrInfrastructure::Infrastructure)?
+            {
+                return Err(lifecycle_refusal(index, "/supersedeLogicalId"));
+            }
+            Some((sup_cursor, sup_rev, sup_kind))
+        }
+        (None, None) => None,
+        _ => return Err(RefusalOrInfrastructure::Infrastructure(EngineError::Storage)),
+    };
+
+    // Step 2.1: Activate parent_v2 FIRST so derived children never observe a non-active parent.
+    let parent_changed = connection
+        .prepare_cached(
+            "UPDATE canonical_nodes SET state = 'active', reason = NULL \
+             WHERE scope = ?1 AND write_cursor = ?2 AND superseded_at IS NULL AND state = 'pending'",
+        )
+        .map_err(|_| RefusalOrInfrastructure::Infrastructure(EngineError::Storage))?
+        .execute(params![scope, staged_cursor])
+        .map_err(|_| RefusalOrInfrastructure::Infrastructure(EngineError::Storage))?;
+    if parent_changed != 1 {
+        return Err(RefusalOrInfrastructure::Infrastructure(EngineError::Storage));
+    }
+
+    // Step 2.2: Batch-promote staged children (`4,096`-chunked `json_each`).
+    let mut children_changed = 0usize;
+    for chunk in staged_child_cursors.chunks(ACTIVATE_STAGED_BATCH_CHUNK) {
+        let encoded = serde_json::to_string(chunk)
+            .map_err(|_| RefusalOrInfrastructure::Infrastructure(EngineError::Storage))?;
+        let updated = connection
+            .prepare_cached(
+                "UPDATE canonical_nodes SET state = 'active', reason = NULL \
+                 WHERE scope = ?1 \
+                   AND write_cursor IN (SELECT value FROM json_each(?2)) \
+                   AND superseded_at IS NULL \
+                   AND state = 'pending'",
+            )
+            .map_err(|_| RefusalOrInfrastructure::Infrastructure(EngineError::Storage))?
+            .execute(params![scope, &encoded])
+            .map_err(|_| RefusalOrInfrastructure::Infrastructure(EngineError::Storage))?;
+        children_changed += updated;
+    }
+    if children_changed != staged_child_cursors.len() {
+        return Err(RefusalOrInfrastructure::Infrastructure(EngineError::Storage));
+    }
+
+    // Step 2.3: Batch-update projections for parent_v2 + promoted children.
+    let mut all_promoted_cursors = Vec::with_capacity(staged_child_cursors.len() + 1);
+    all_promoted_cursors.push(staged_cursor);
+    all_promoted_cursors.extend_from_slice(&staged_child_cursors);
+
+    vector_storage::refresh_vector_eligibility_batch_on_conn(connection, &all_promoted_cursors)
+        .map_err(|_| RefusalOrInfrastructure::Infrastructure(EngineError::Storage))?;
+
+    crate::projection_registry::purge_row_projections_for_cursors_in(
+        connection,
+        &all_promoted_cursors,
+        &[ProjectionClass::Attribute, ProjectionClass::PropertyValue, ProjectionClass::PropertyFts],
+    )
+    .map_err(|_| RefusalOrInfrastructure::Infrastructure(EngineError::Storage))?;
+
+    let mut pending_attrs = crate::projection_registry::PendingNodeAttributeInserts::default();
+    let mut fts_dirty = false;
+    crate::projection_registry::project_node_attributes_with_batch_sink(
+        connection,
+        staged_cursor,
+        &staged_body,
+        staged_props.as_ref(),
+        Some(&projection_registry),
+        Some(&mut fts_dirty),
+        Some(&mut pending_attrs),
+    )
+    .map_err(|_| RefusalOrInfrastructure::Infrastructure(EngineError::Storage))?;
+    for child in &staged_children {
+        crate::projection_registry::project_node_attributes_with_batch_sink(
+            connection,
+            child.cursor,
+            &child.body,
+            child.props.as_ref(),
+            Some(&projection_registry),
+            Some(&mut fts_dirty),
+            Some(&mut pending_attrs),
+        )
+        .map_err(|_| RefusalOrInfrastructure::Infrastructure(EngineError::Storage))?;
+    }
+    pending_attrs
+        .flush(connection)
+        .map_err(|_| RefusalOrInfrastructure::Infrastructure(EngineError::Storage))?;
+
+    let mut promoted_attr_rows: Vec<(i64, &str, Option<&crate::PropertyMap>)> =
+        Vec::with_capacity(staged_children.len() + 1);
+    promoted_attr_rows.push((staged_cursor, staged_body.as_str(), staged_props.as_ref()));
+    for child in &staged_children {
+        promoted_attr_rows.push((child.cursor, child.body.as_str(), child.props.as_ref()));
+    }
+    vector_storage::refresh_vector_attr_values_batch_on_conn(
+        connection,
+        &projection_registry,
+        &promoted_attr_rows,
+    )
+    .map_err(|_| RefusalOrInfrastructure::Infrastructure(EngineError::Storage))?;
+
+    let mut enrolled_vk = false;
+    let mut staged_parent_pending_projection = false;
+    let mut any_promoted_pending_projection = false;
+    if !op.require_embedded && !vector_enrolled_cursors.is_empty() {
+        if vec_declared {
+            for kind in &promoted_kinds {
+                if !enrolled_vk_set.contains(kind)
+                    && (crate::vector_storage::kind_is_builtin_vector_committable(kind)
+                        || declared_custom_kinds.contains(kind))
+                {
+                    crate::projection_registry::register_vector_kind(connection, kind).map_err(
+                        |_| RefusalOrInfrastructure::Infrastructure(EngineError::Storage),
+                    )?;
+                    enrolled_vk_set.insert(kind.clone());
+                    enrolled_vk = true;
+                }
+            }
+        }
+        for chunk in vector_enrolled_cursors.chunks(ACTIVATE_STAGED_BATCH_CHUNK) {
+            let encoded = serde_json::to_string(chunk)
+                .map_err(|_| RefusalOrInfrastructure::Infrastructure(EngineError::Storage))?;
+            let has_missing_terminal: bool = connection
+                .prepare_cached(
+                    "SELECT EXISTS(\
+                       SELECT 1 FROM json_each(?1) c \
+                       WHERE NOT EXISTS(\
+                         SELECT 1 FROM _fathomdb_projection_terminal pt \
+                         WHERE pt.write_cursor = c.value\
+                       )\
+                     )",
+                )
+                .map_err(|_| RefusalOrInfrastructure::Infrastructure(EngineError::Storage))?
+                .query_row([&encoded], |row| row.get(0))
+                .map_err(|_| RefusalOrInfrastructure::Infrastructure(EngineError::Storage))?;
+            if has_missing_terminal {
+                any_promoted_pending_projection = true;
+                break;
+            }
+        }
+        if parent_is_vector_enrolled {
+            let parent_has_terminal: bool = connection
+                .prepare_cached(
+                    "SELECT EXISTS(SELECT 1 FROM _fathomdb_projection_terminal WHERE write_cursor=?1)",
+                )
+                .map_err(|_| RefusalOrInfrastructure::Infrastructure(EngineError::Storage))?
+                .query_row([staged_cursor], |row| row.get(0))
+                .map_err(|_| RefusalOrInfrastructure::Infrastructure(EngineError::Storage))?;
+            if !parent_has_terminal {
+                staged_parent_pending_projection = true;
+            }
+        }
+    }
+
+    // Step 2.4: Atomically retire parent_v1 (when supersede_logical_id is Some).
+    let (
+        superseded_revision,
+        superseded_cursor,
+        superseded_kind,
+        closure_id,
+        vector_retired,
+        superseded_boundary,
+    ) = if let Some((sup_cursor, sup_rev, sup_kind)) = superseded_target {
+        let boundary = next_cursor
+            .checked_add(1)
+            .filter(|v| *v <= i64::MAX as u64)
+            .ok_or(RefusalOrInfrastructure::Infrastructure(EngineError::Storage))?;
+        *next_cursor = boundary;
+        let boundary_i64 = i64::try_from(boundary)
+            .map_err(|_| RefusalOrInfrastructure::Infrastructure(EngineError::Storage))?;
+        let existing_reserved = connection
+            .query_row(
+                "SELECT value FROM _fathomdb_open_state WHERE key=?1",
+                [fathomdb_schema::RESERVED_WRITE_CURSOR_KEY],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|_| RefusalOrInfrastructure::Infrastructure(EngineError::Storage))?
+            .map(|raw| {
+                raw.parse::<u64>().ok().filter(|value| value.to_string() == raw).ok_or_else(|| {
+                    RefusalOrInfrastructure::Infrastructure(
+                        crate::projection_generation::corruption_error(),
+                    )
+                })
+            })
+            .transpose()?
+            .unwrap_or(0);
+        let new_reserved = existing_reserved.max(boundary);
+        connection
+            .execute(
+                "INSERT INTO _fathomdb_open_state(key, value) VALUES(?1, ?2) \
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![fathomdb_schema::RESERVED_WRITE_CURSOR_KEY, new_reserved.to_string()],
+            )
+            .map_err(|_| RefusalOrInfrastructure::Infrastructure(EngineError::Storage))?;
+        let sup_changed = connection
+                .prepare_cached(
+                    "UPDATE canonical_nodes \
+                     SET superseded_at = ?1, reason = COALESCE(?2, reason) \
+                     WHERE scope = ?3 AND write_cursor = ?4 AND superseded_at IS NULL AND state = 'active'",
+                )
+                .map_err(|_| RefusalOrInfrastructure::Infrastructure(EngineError::Storage))?
+                .execute(params![boundary_i64, op.reason.as_deref(), scope, sup_cursor])
+                .map_err(|_| RefusalOrInfrastructure::Infrastructure(EngineError::Storage))?;
+        if sup_changed != 1 {
+            return Err(RefusalOrInfrastructure::Infrastructure(EngineError::Storage));
+        }
+        purge_row_projections_for_cursor_in(
+            connection,
+            sup_cursor,
+            &[
+                ProjectionClass::Attribute,
+                ProjectionClass::PropertyValue,
+                ProjectionClass::PropertyFts,
+            ],
+        )
+        .map_err(|_| RefusalOrInfrastructure::Infrastructure(EngineError::Storage))?;
+        let vector_retired =
+            vector_storage::refresh_vector_eligibility_for_cursor(connection, sup_cursor)
+                .map_err(|_| RefusalOrInfrastructure::Infrastructure(EngineError::Storage))?;
+        let closure_id = dependency_closure::admit_soft_closure(
+            connection,
+            scope,
+            &sup_rev,
+            ClosureCauseV1::Superseded,
+            boundary,
+            closure_mode,
+        )
+        .map_err(RefusalOrInfrastructure::Infrastructure)?;
+        (
+            Some(sup_rev),
+            Some(u64::try_from(sup_cursor).unwrap_or(0)),
+            Some(sup_kind),
+            closure_id,
+            vector_retired,
+            Some(boundary),
+        )
+    } else {
+        (None, None, None, None, None, None)
+    };
+
+    // Invalidate per-batch source body cache for both parents.
+    if let Some(cache) = source_cache {
+        crate::dependency::invalidate_source_body_cache(
+            cache,
+            scope,
+            Some(&staged_revision),
+            Some(&op.staged_logical_id),
+        );
+        if let Some(sup_rev) = superseded_revision.as_deref() {
+            crate::dependency::invalidate_source_body_cache(
+                cache,
+                scope,
+                Some(sup_rev),
+                op.supersede_logical_id.as_deref(),
+            );
+        }
+    }
+
+    Ok(ActivateStagedSourceOutcome {
+        staged_revision,
+        staged_cursor: u64::try_from(staged_cursor).unwrap_or(0),
+        staged_kind,
+        promoted_kinds,
+        superseded_revision,
+        superseded_cursor,
+        superseded_kind,
+        closure_id,
+        staged_parent_pending_projection,
+        any_promoted_pending_projection,
+        enrolled_vk,
+        vector_retired,
+        superseded_boundary,
+    })
+}
+
 enum RefusalOrInfrastructure {
     Refusal(Refusal),
     Infrastructure(EngineError),
@@ -2323,11 +3211,13 @@ impl Engine {
         digest: &str,
         admitted_started: &mut Option<Instant>,
     ) -> Result<ActuationAttempt, EngineError> {
-        if request
-            .operations
-            .iter()
-            .any(|operation| matches!(operation, ActuationOperationV1::TransitionLifecycle(_)))
-        {
+        if request.operations.iter().any(|operation| {
+            matches!(
+                operation,
+                ActuationOperationV1::TransitionLifecycle(_)
+                    | ActuationOperationV1::ActivateStagedSource(_)
+            )
+        }) {
             self.drain_for_non_embedding_mutation()?;
         }
         let mut refs = collect_source_refs(request);
@@ -2405,6 +3295,10 @@ impl Engine {
                         | ActuationOperationV1::PutDerivedNode(_)
                         | ActuationOperationV1::PutDerivedEdge(_)
                         | ActuationOperationV1::PutLatestState(_)
+                ) || matches!(
+                    operation,
+                    ActuationOperationV1::ActivateStagedSource(activate)
+                        if activate.supersede_logical_id.is_some()
                 )
             })
             .count() as u64;
@@ -2417,6 +3311,7 @@ impl Engine {
             request,
             validation_base,
             self.provenance_row_cap.load(Ordering::Relaxed),
+            coalesce_visibility,
         )? {
             let receipt = receipt_for_refusal(request, digest.to_string(), refusal);
             store_receipt(&tx, scope, &receipt, request.operations.len())?;
@@ -2447,11 +3342,16 @@ impl Engine {
                             | ActuationOperationV1::PutDerivedNode(_)
                             | ActuationOperationV1::PutDerivedEdge(_)
                             | ActuationOperationV1::PutLatestState(_)
+                    ) || matches!(
+                        operation,
+                        ActuationOperationV1::ActivateStagedSource(activate)
+                            if activate.supersede_logical_id.is_some()
                     )
                 })
                 .unwrap_or(0);
             let field_suffix = match request.operations.get(index) {
                 Some(ActuationOperationV1::PutLatestState(_)) => "/collection",
+                Some(ActuationOperationV1::ActivateStagedSource(_)) => "/supersedeLogicalId",
                 _ => "/record",
             };
             let receipt = receipt_for_refusal(
@@ -2518,6 +3418,8 @@ impl Engine {
         let mut refusal = None;
         let mut vector_enrolment_applied = false;
         let mut unstranded = false;
+        let mut exec_source_cache =
+            coalesce_visibility.then(crate::dependency::SourceBodyCache::new);
 
         for (index, operation) in request.operations.iter().enumerate() {
             let outcome: Result<(), RefusalOrInfrastructure> = (|| match operation {
@@ -2567,8 +3469,27 @@ impl Engine {
                             coalesce_visibility.then_some(&mut visibility_delta),
                             None,
                             None,
+                            exec_source_cache.as_mut(),
                         ) {
                             Ok((_, repaired, closure_ids)) => {
+                                if let Some(cache) = exec_source_cache.as_mut() {
+                                    if expected_role {
+                                        crate::dependency::invalidate_source_body_cache(
+                                            cache,
+                                            scope,
+                                            Some(node.provenance.artifact_revision_id.as_str()),
+                                            node.logical_id.as_deref(),
+                                        );
+                                        if let Some(prev) = previous.as_deref() {
+                                            crate::dependency::invalidate_source_body_cache(
+                                                cache,
+                                                scope,
+                                                Some(prev),
+                                                None,
+                                            );
+                                        }
+                                    }
+                                }
                                 unstranded |= repaired;
                                 closure_operation_ids.extend(closure_ids);
                                 next_cursor += 1;
@@ -2640,6 +3561,7 @@ impl Engine {
                         coalesce_visibility.then_some(&mut visibility_delta),
                         None,
                         None,
+                        exec_source_cache.as_mut(),
                     ) {
                         Ok((_, repaired, closure_ids)) => {
                             unstranded |= repaired;
@@ -2691,18 +3613,20 @@ impl Engine {
                 }
                 ActuationOperationV1::RegisterSourceDependency(dependency) => {
                     let prospective = DependencyProspectiveState::default();
-                    let validated = validate_source_dependency_registration(
-                        &tx,
-                        scope,
-                        dependency.clone(),
-                        &prospective,
-                    )
-                    .map_err(|error| {
-                        let field = missing_dependency_field(&tx, scope, dependency).ok();
-                        map_domain_error(error, index, operation, field)
-                            .map(RefusalOrInfrastructure::Refusal)
-                            .unwrap_or_else(RefusalOrInfrastructure::Infrastructure)
-                    })?;
+                    let validated =
+                        crate::dependency::validate_source_dependency_registration_with_cache(
+                            &tx,
+                            scope,
+                            dependency.clone(),
+                            &prospective,
+                            exec_source_cache.as_mut(),
+                        )
+                        .map_err(|error| {
+                            let field = missing_dependency_field(&tx, scope, dependency).ok();
+                            map_domain_error(error, index, operation, field)
+                                .map(RefusalOrInfrastructure::Refusal)
+                                .unwrap_or_else(RefusalOrInfrastructure::Infrastructure)
+                        })?;
                     match validated {
                         ValidatedSourceDependencyRegistration::Replay(_)
                         | ValidatedSourceDependencyRegistration::ProspectiveReplay => Ok(()),
@@ -2752,6 +3676,14 @@ impl Engine {
                         dependency_closure::SoftClosureMode::Proving,
                     ) {
                         Ok(outcome) => {
+                            if let Some(cache) = exec_source_cache.as_mut() {
+                                crate::dependency::invalidate_source_body_cache(
+                                    cache,
+                                    scope,
+                                    Some(&outcome.revision),
+                                    Some(&lifecycle.logical_id),
+                                );
+                            }
                             unstranded |= outcome.reopened;
                             if coalesce_visibility {
                                 visibility_delta.record_destructive(scope);
@@ -2841,6 +3773,7 @@ impl Engine {
                         coalesce_visibility.then_some(&mut visibility_delta),
                         None,
                         None,
+                        None,
                     ) {
                         Ok((_, repaired, closure_ids)) => {
                             unstranded |= repaired;
@@ -2867,6 +3800,94 @@ impl Engine {
                         Err(CommitBatchError::WriterPoisoned) => {
                             Err(RefusalOrInfrastructure::Infrastructure(EngineError::Storage))
                         }
+                    }
+                }
+                ActuationOperationV1::ActivateStagedSource(activate) => {
+                    match apply_activate_staged_source(
+                        &tx,
+                        scope,
+                        activate,
+                        index,
+                        &mut next_cursor,
+                        dependency_closure::SoftClosureMode::Proving,
+                        exec_source_cache.as_mut(),
+                    ) {
+                        Ok(outcome) => {
+                            unstranded |= outcome.any_promoted_pending_projection;
+                            if coalesce_visibility {
+                                visibility_delta.record_destructive(scope);
+                                visibility_delta.record_global_struct();
+                                let cursor_mark =
+                                    outcome.superseded_boundary.unwrap_or(outcome.staged_cursor);
+                                for kind in &outcome.promoted_kinds {
+                                    visibility_delta.record_add(
+                                        scope,
+                                        format!("node:{kind}"),
+                                        cursor_mark,
+                                    );
+                                    visibility_delta.record_add(
+                                        scope,
+                                        format!("vector_ready:{kind}"),
+                                        cursor_mark,
+                                    );
+                                }
+                                visibility_delta.record_add(
+                                    scope,
+                                    format!("node:{}", outcome.staged_kind),
+                                    cursor_mark,
+                                );
+                                visibility_delta.record_add(scope, "node_all", cursor_mark);
+                                visibility_delta.record_add(scope, "vector_ready_all", cursor_mark);
+                                visibility_delta.record_add(scope, "scope_dependency", 0);
+                                visibility_delta.record_add(scope, "edge_any", 0);
+                                if let (Some(sup_kind), Some(sup_cursor)) =
+                                    (outcome.superseded_kind.as_deref(), outcome.superseded_cursor)
+                                {
+                                    visibility_delta.record_add(
+                                        scope,
+                                        format!("node:{sup_kind}"),
+                                        sup_cursor.max(cursor_mark),
+                                    );
+                                    visibility_delta.record_add(
+                                        scope,
+                                        format!("vector_ready:{sup_kind}"),
+                                        sup_cursor.max(cursor_mark),
+                                    );
+                                }
+                                if outcome.enrolled_vk {
+                                    visibility_delta.record_global_struct();
+                                }
+                                if let Some((ret_scope, ret_kind)) = outcome.vector_retired {
+                                    visibility_delta.record_global_struct();
+                                    visibility_delta.record_add(
+                                        &ret_scope,
+                                        format!("vector_ready:{ret_kind}"),
+                                        cursor_mark,
+                                    );
+                                    visibility_delta.record_add(
+                                        &ret_scope,
+                                        "vector_ready_all",
+                                        cursor_mark,
+                                    );
+                                }
+                            }
+                            if affected_set.insert(outcome.staged_revision.clone()) {
+                                affected.push(outcome.staged_revision);
+                            }
+                            if let Some(sup_rev) = outcome.superseded_revision {
+                                if affected_set.insert(sup_rev.clone()) {
+                                    affected.push(sup_rev);
+                                }
+                            }
+                            if outcome.staged_parent_pending_projection {
+                                pending.push(outcome.staged_cursor);
+                            }
+                            if let Some(closure_id) = outcome.closure_id {
+                                closure_operation_ids.push(closure_id);
+                            }
+                            Ok(())
+                        }
+                        Err(error) => Err(error),
                     }
                 }
             })();
@@ -2921,6 +3942,8 @@ impl Engine {
             return Err(EngineError::Storage);
         }
         enrich_affected_refs(&tx, scope, &affected, &mut refs)?;
+        pending.sort_unstable();
+        pending.dedup();
         let projection_generation_id = if pending.is_empty() {
             None
         } else {
@@ -3184,6 +4207,7 @@ mod tests {
             (ActuationRefusalReasonV1::WriteRefused, "/operations/0/payloadJson"),
             (ActuationRefusalReasonV1::WriteCursorExhausted, "/operations/0/record"),
             (ActuationRefusalReasonV1::WriteCursorExhausted, "/operations/0/collection"),
+            (ActuationRefusalReasonV1::WriteCursorExhausted, "/operations/0/supersedeLogicalId"),
             (
                 ActuationRefusalReasonV1::ProvenanceRoleMismatch,
                 "/operations/0/record/provenance/role",
@@ -3204,6 +4228,14 @@ mod tests {
             (ActuationRefusalReasonV1::DependencyGenerationExhausted, "/operations/0/dependency"),
             (ActuationRefusalReasonV1::LifecycleRefused, "/operations/0/expectedCurrentRevisionId"),
             (ActuationRefusalReasonV1::LifecycleRefused, "/operations/0/toState"),
+            (ActuationRefusalReasonV1::LifecycleRefused, "/operations/0/requireEmbedded"),
+            (ActuationRefusalReasonV1::LifecycleRefused, "/operations/0/stagedLogicalId"),
+            (ActuationRefusalReasonV1::LifecycleRefused, "/operations/0/expectedStagedRevisionId"),
+            (ActuationRefusalReasonV1::LifecycleRefused, "/operations/0/supersedeLogicalId"),
+            (
+                ActuationRefusalReasonV1::LifecycleRefused,
+                "/operations/0/expectedSupersededRevisionId",
+            ),
             (ActuationRefusalReasonV1::DependencyClosureRequired, "/operations/0"),
         ];
         for (reason, path) in admitted {

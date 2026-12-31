@@ -498,6 +498,75 @@ pub(crate) fn refresh_vector_attr_values_for_row(
     Ok(())
 }
 
+/// Chunk-batched refresh of Path A `_fathomdb_vector_chunk_attrs` across multiple
+/// promoted canonical nodes, loading `_fathomdb_vector_row_loc` via `json_each` and
+/// writing each touched chunk's attr blobs at most once via
+/// `PackedVectorStore::update_attrs_for_chunk_batch_on_conn`.
+pub(crate) fn refresh_vector_attr_values_batch_on_conn(
+    conn: &Connection,
+    registry: &std::collections::BTreeMap<
+        (crate::PropertyEntityClass, String),
+        crate::projection_registry::StoredProjection,
+    >,
+    rows: &[(i64, &str, Option<&PropertyMap>)],
+) -> rusqlite::Result<usize> {
+    if rows.is_empty() {
+        return Ok(0);
+    }
+    let row_by_cursor: std::collections::HashMap<i64, (&str, Option<&PropertyMap>)> =
+        rows.iter().map(|&(cursor, body, props)| (cursor, (body, props))).collect();
+    let mut cursors: Vec<i64> = rows.iter().map(|&(cursor, _, _)| cursor).collect();
+    cursors.sort_unstable();
+    cursors.dedup();
+
+    type ChunkAttrBatch = Vec<(usize, Vec<(String, String)>)>;
+    let mut by_chunk: std::collections::BTreeMap<i64, ChunkAttrBatch> =
+        std::collections::BTreeMap::new();
+    for chunk in cursors.chunks(4096) {
+        let encoded = serde_json::to_string(chunk).map_err(|_| rusqlite::Error::InvalidQuery)?;
+        let mut stmt = conn.prepare_cached(
+            "SELECT vr.write_cursor, vrl.chunk_id, vrl.slot \
+             FROM _fathomdb_vector_rows vr \
+             JOIN _fathomdb_vector_row_loc vrl ON vrl.rowid = vr.rowid \
+             WHERE vr.write_cursor IN (SELECT value FROM json_each(?1))",
+        )?;
+        let located = stmt
+            .query_map([&encoded], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (cursor, chunk_id, slot_i64) in located {
+            let Some(&(body, props)) = row_by_cursor.get(&cursor) else {
+                continue;
+            };
+            let owned = crate::projection_registry::extract_vector_attrs_for_node_with_registry(
+                registry, body, props,
+            );
+            let slot = usize::try_from(slot_i64).map_err(|_| rusqlite::Error::InvalidQuery)?;
+            by_chunk.entry(chunk_id).or_default().push((slot, owned));
+        }
+    }
+    let mut updated = 0usize;
+    for (chunk_id, entries) in by_chunk {
+        let ref_vecs: Vec<(usize, Vec<(&str, &str)>)> = entries
+            .iter()
+            .map(|(slot, owned)| {
+                (*slot, owned.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect())
+            })
+            .collect();
+        let slice_refs: Vec<(usize, &[(&str, &str)])> =
+            ref_vecs.iter().map(|(slot, refs)| (*slot, refs.as_slice())).collect();
+        crate::packed_vector::PackedVectorStore::update_attrs_for_chunk_batch_on_conn(
+            conn,
+            chunk_id,
+            &slice_refs,
+        )
+        .map_err(map_packed_err_to_sqlite)?;
+        updated += entries.len();
+    }
+    Ok(updated)
+}
+
 #[cfg(feature = "legacy-vec0-migrate")]
 fn reshape_vector_partition_nondestructive(
     conn: &Connection,
@@ -1083,6 +1152,57 @@ pub(crate) fn refresh_vector_eligibility_for_cursor(
         }
     }
     Ok(None)
+}
+
+/// Chunk-batched Path A vector eligibility update across promoted canonical node
+/// cursors (`lifecycle_blob` + `valid_from_blob` + `valid_until_blob` +
+/// `active_head_count`), reading canonical node state via `json_each` and writing
+/// each affected `_fathomdb_vector_chunks` row at most once.
+pub(crate) fn refresh_vector_eligibility_batch_on_conn(
+    conn: &Connection,
+    cursors: &[i64],
+) -> rusqlite::Result<usize> {
+    if cursors.is_empty() {
+        return Ok(0);
+    }
+    let mut unique = cursors.to_vec();
+    unique.sort_unstable();
+    unique.dedup();
+    let mut entries: Vec<(i64, u8, i64, i64)> = Vec::new();
+    for chunk in unique.chunks(4096) {
+        let encoded = serde_json::to_string(chunk).map_err(|_| rusqlite::Error::InvalidQuery)?;
+        let mut stmt = conn.prepare_cached(
+            "SELECT vr.rowid, \
+                    (CASE WHEN cn.superseded_at IS NULL THEN 0 ELSE 2 END) \
+                      + (CASE WHEN cn.state = 'active' THEN 0 ELSE 1 END), \
+                    cn.valid_from, cn.valid_until \
+             FROM _fathomdb_vector_rows vr \
+             JOIN canonical_nodes cn ON cn.write_cursor = vr.write_cursor \
+             WHERE vr.write_cursor IN (SELECT value FROM json_each(?1))",
+        )?;
+        let mapped = stmt
+            .query_map([&encoded], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, Option<i64>>(2)?,
+                    r.get::<_, Option<i64>>(3)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (rowid, lifecycle, vf, vu) in mapped {
+            let lc = u8::try_from(lifecycle).map_err(|_| rusqlite::Error::InvalidQuery)?;
+            let (from, until) = vector_validity_bounds(vf, vu);
+            entries.push((rowid, lc, from, until));
+        }
+    }
+    if entries.is_empty() {
+        return Ok(0);
+    }
+    crate::packed_vector::PackedVectorStore::update_eligibility_for_rowids_batch_on_conn(
+        conn, &entries,
+    )
+    .map_err(map_packed_err_to_sqlite)
 }
 
 #[cfg(test)]

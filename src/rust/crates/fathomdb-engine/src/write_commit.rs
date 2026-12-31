@@ -1516,22 +1516,15 @@ pub(crate) fn apply_batch_in_transaction(
                             attrs.flush(tx)?;
                         }
                         for (sc, _) in &prior_entries {
-                            if let Some((ret_scope, ret_kind)) =
-                                vector_storage::refresh_vector_eligibility_for_cursor(tx, *sc)?
-                            {
-                                if track_delta {
-                                    let sc_u64 = u64::try_from(*sc).unwrap_or(cursor);
-                                    delta_global_struct = true;
-                                    delta_vector_ready_kinds
-                                        .entry((ret_scope.clone(), ret_kind))
-                                        .and_modify(|c| *c = (*c).max(sc_u64))
-                                        .or_insert(sc_u64);
-                                    delta_vector_ready_all
-                                        .entry(ret_scope)
-                                        .and_modify(|c| *c = (*c).max(sc_u64))
-                                        .or_insert(sc_u64);
-                                }
-                            }
+                            refresh_vector_eligibility_with_delta(
+                                tx,
+                                *sc,
+                                cursor,
+                                track_delta,
+                                &mut delta_global_struct,
+                                &mut delta_vector_ready_kinds,
+                                &mut delta_vector_ready_all,
+                            )?;
                             purge_row_projections_for_cursor_in(
                                 tx,
                                 *sc,
@@ -1681,22 +1674,15 @@ pub(crate) fn apply_batch_in_transaction(
                         )?
                         .execute(params![cursor, scope, logical_id])?;
                         for (sc, _) in &prior_entries {
-                            if let Some((ret_scope, ret_kind)) =
-                                vector_storage::refresh_vector_eligibility_for_cursor(tx, *sc)?
-                            {
-                                if track_delta {
-                                    let sc_u64 = u64::try_from(*sc).unwrap_or(cursor);
-                                    delta_global_struct = true;
-                                    delta_vector_ready_kinds
-                                        .entry((ret_scope.clone(), ret_kind))
-                                        .and_modify(|c| *c = (*c).max(sc_u64))
-                                        .or_insert(sc_u64);
-                                    delta_vector_ready_all
-                                        .entry(ret_scope)
-                                        .and_modify(|c| *c = (*c).max(sc_u64))
-                                        .or_insert(sc_u64);
-                                }
-                            }
+                            refresh_vector_eligibility_with_delta(
+                                tx,
+                                *sc,
+                                cursor,
+                                track_delta,
+                                &mut delta_global_struct,
+                                &mut delta_vector_ready_kinds,
+                                &mut delta_vector_ready_all,
+                            )?;
                             purge_row_projections_for_cursor_in(
                                 tx,
                                 *sc,
@@ -1722,22 +1708,15 @@ pub(crate) fn apply_batch_in_transaction(
                         )?
                         .execute(params![cursor, scope, from, to, kind])?;
                         for sc in &prior_g11 {
-                            if let Some((ret_scope, ret_kind)) =
-                                vector_storage::refresh_vector_eligibility_for_cursor(tx, *sc)?
-                            {
-                                if track_delta {
-                                    let sc_u64 = u64::try_from(*sc).unwrap_or(cursor);
-                                    delta_global_struct = true;
-                                    delta_vector_ready_kinds
-                                        .entry((ret_scope.clone(), ret_kind))
-                                        .and_modify(|c| *c = (*c).max(sc_u64))
-                                        .or_insert(sc_u64);
-                                    delta_vector_ready_all
-                                        .entry(ret_scope)
-                                        .and_modify(|c| *c = (*c).max(sc_u64))
-                                        .or_insert(sc_u64);
-                                }
-                            }
+                            refresh_vector_eligibility_with_delta(
+                                tx,
+                                *sc,
+                                cursor,
+                                track_delta,
+                                &mut delta_global_struct,
+                                &mut delta_vector_ready_kinds,
+                                &mut delta_vector_ready_all,
+                            )?;
                             purge_row_projections_for_cursor_in(
                                 tx,
                                 *sc,
@@ -2028,6 +2007,35 @@ pub(crate) fn apply_batch_in_transaction(
     Ok((dangling_edge_endpoints, unstranded, closure_ids))
 }
 
+#[allow(clippy::too_many_arguments)]
+fn refresh_vector_eligibility_with_delta(
+    tx: &Connection,
+    superseded_cursor: i64,
+    fallback_cursor: u64,
+    track_delta: bool,
+    delta_global_struct: &mut bool,
+    delta_vector_ready_kinds: &mut std::collections::HashMap<(String, String), u64>,
+    delta_vector_ready_all: &mut std::collections::HashMap<String, u64>,
+) -> rusqlite::Result<()> {
+    if let Some((ret_scope, ret_kind)) =
+        vector_storage::refresh_vector_eligibility_for_cursor(tx, superseded_cursor)?
+    {
+        if track_delta {
+            let sc_u64 = u64::try_from(superseded_cursor).unwrap_or(fallback_cursor);
+            *delta_global_struct = true;
+            delta_vector_ready_kinds
+                .entry((ret_scope.clone(), ret_kind))
+                .and_modify(|c| *c = (*c).max(sc_u64))
+                .or_insert(sc_u64);
+            delta_vector_ready_all
+                .entry(ret_scope)
+                .and_modify(|c| *c = (*c).max(sc_u64))
+                .or_insert(sc_u64);
+        }
+    }
+    Ok(())
+}
+
 struct ReusedNodeVector {
     embedding: Vec<f32>,
     byte_end: Option<i64>,
@@ -2094,7 +2102,7 @@ fn try_extract_reusable_node_vector(
     let prior_node: Option<(String, String, String)> = tx
         .prepare_cached(
             "SELECT kind, body, row_kind FROM canonical_nodes \
-             WHERE scope = ?1 AND write_cursor = ?2",
+             WHERE scope = ?1 AND write_cursor = ?2 AND superseded_at IS NULL",
         )?
         .query_row(params![scope, prior_cursor], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
         .optional()?;

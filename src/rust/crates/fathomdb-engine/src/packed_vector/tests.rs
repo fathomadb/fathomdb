@@ -3194,3 +3194,69 @@ fn s20_update_attrs_for_chunk_batch_parity_and_pruning() {
     #[cfg(feature = "operator")]
     PackedVectorStore::verify_single_chunk_on_conn(&db, chunk_id).unwrap();
 }
+
+#[test]
+fn s20_schema42_missing_active_head_count_fails_closed() {
+    crate::configure_runtime_for_open().unwrap();
+    let mut db = Connection::open_in_memory().unwrap();
+    PackedVectorStore::init_test_schema(&db, 8, 4, QuantMode::Bin1F32).unwrap();
+    let v = vec![0.25_f32; 8];
+    let mut tx = db.transaction().unwrap();
+    PackedVectorStore::upsert_batch(
+        &mut tx,
+        "s",
+        "doc",
+        &[PackedVecItem {
+            rowid: 1,
+            vector: &v,
+            lifecycle: 0,
+            valid_from: i64::MIN,
+            valid_until: i64::MAX,
+            created_at: 100,
+            status: "",
+            attrs: &[],
+        }],
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    let chunk_id: i64 = db
+        .query_row("SELECT chunk_id FROM _fathomdb_vector_chunks LIMIT 1", [], |r| r.get(0))
+        .unwrap();
+
+    // Recreate `_fathomdb_vector_chunks` WITHOUT `active_head_count` (exact Schema 41 table)
+    // while claiming Schema 42 (`PRAGMA user_version = 42`): MUST fail closed with CorruptMeta!
+    db.execute_batch(
+        "CREATE TABLE _tmp_chunks AS
+         SELECT chunk_id, scope, kind, source_type, row_count, live_count,
+                min_valid_from, max_valid_until, min_created_at, max_created_at,
+                rowids_blob, bin_blob, active_mask, lifecycle_blob,
+                valid_from_blob, valid_until_blob, created_at_blob, statuses_blob,
+                quant_factors_blob
+         FROM _fathomdb_vector_chunks;
+         DROP TABLE _fathomdb_vector_chunks;
+         ALTER TABLE _tmp_chunks RENAME TO _fathomdb_vector_chunks;
+         PRAGMA user_version = 42;",
+    )
+    .unwrap();
+
+    assert!(
+        matches!(PackedVectorStore::verify_integrity(&db), Err(PackedVecError::CorruptMeta(_))),
+        "verify_integrity must fail closed on Schema 42 missing active_head_count"
+    );
+    assert!(
+        matches!(
+            PackedVectorStore::verify_integrity_chunked(&db, None, 100),
+            Err(PackedVecError::CorruptMeta(_))
+        ),
+        "verify_integrity_chunked must fail closed on Schema 42 missing active_head_count"
+    );
+    #[cfg(feature = "operator")]
+    assert!(
+        matches!(
+            PackedVectorStore::verify_single_chunk_on_conn(&db, chunk_id),
+            Err(PackedVecError::CorruptMeta(_))
+        ),
+        "verify_single_chunk_on_conn must fail closed on Schema 42 missing active_head_count"
+    );
+    let _ = chunk_id;
+}

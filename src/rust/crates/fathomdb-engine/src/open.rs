@@ -579,7 +579,7 @@ pub(crate) fn read_sqlite_header_user_version(path: &Path) -> Result<u32, Engine
     Ok(u32::from_be_bytes([header[60], header[61], header[62], header[63]]))
 }
 
-fn read_schema_version_without_shm_restore(path: &Path) -> Result<u32, EngineOpenError> {
+pub(crate) fn read_schema_version_without_shm_restore(path: &Path) -> Result<u32, EngineOpenError> {
     validate_sqlite_sidecars(path)?;
     probe_wal_sidecar(path)?;
     if has_no_shm_and_empty_wal(path) {

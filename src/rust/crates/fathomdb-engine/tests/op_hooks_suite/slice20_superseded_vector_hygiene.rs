@@ -8,14 +8,16 @@ use std::sync::{Arc, Barrier};
 
 use fathomdb_embedder_api::{Embedder, EmbedderError, EmbedderIdentity, Vector};
 use fathomdb_engine::{
-    compact_offline, export_logical_archive_v2, import_logical_archive_v2,
-    inspect_data_plane_integrity, ArtifactRevisionId, CeSearchOptions, CheckIntegrityOpts,
-    CollapseOptions, DataPlaneIntegrityCheckV1, DataPlaneIntegrityFindingCodeV1,
-    DataPlaneIntegrityRequestV1, EmbedderChoice, Engine, EngineConfig, EngineConfigurationError,
-    EngineOpenError, GraphArmOptions, InitialState, LogicalExportV2Options, LogicalImportV2Options,
-    PreparedWrite, ProjectionRole, ProjectionSpec, ProjectionVector, PropertyEntityClass,
-    PropertyValue, ProvenancedNodeV1, ReadView, SearchFilter, Section, SoftFallbackBranch,
-    SourceId, SourceVersionId, TestEmbedderChoice, VectorRetentionMode, WriteProvenanceV1,
+    compact_offline, export_logical_archive_v1, export_logical_archive_v2,
+    import_logical_archive_v2, inspect_data_plane_integrity, restore_logical_archive_v1,
+    ArtifactRevisionId, CeSearchOptions, CheckIntegrityOpts, CollapseOptions,
+    DataPlaneIntegrityCheckV1, DataPlaneIntegrityFindingCodeV1, DataPlaneIntegrityRequestV1,
+    EmbedderChoice, Engine, EngineConfig, EngineConfigurationError, EngineError, EngineOpenError,
+    GraphArmOptions, InitialState, LogicalExportErrorCode, LogicalExportOptionsV1,
+    LogicalExportV2ErrorCode, LogicalExportV2Options, LogicalImportV2Options, PreparedWrite,
+    ProjectionRole, ProjectionSpec, ProjectionVector, PropertyEntityClass, PropertyValue,
+    ProvenancedNodeV1, ReadView, ScopePolicy, SearchFilter, Section, SoftFallbackBranch, SourceId,
+    SourceVersionId, TestEmbedderChoice, VectorRetentionMode, WriteProvenanceV1,
 };
 use fathomdb_schema::SQLITE_SUFFIX;
 use tempfile::TempDir;
@@ -365,6 +367,46 @@ fn s20_p2_churn_lifted_cap_compaction_gdpr_canary_and_dpi() {
         opened.engine.write(&writes).unwrap();
         opened.engine.drain(30_000).unwrap();
 
+        // Pre-supersession positive control (B-P2-2): prove BOTH the raw GDPR canary vector bytes
+        // AND raw `values_blob` attr canary bytes ARE present on disk BEFORE supersession!
+        let canary_vec_bytes_pre: Vec<u8> = [
+            0.1337_1337_f32,
+            -0.424_242_4_f32,
+            0.9876_543_f32,
+            -0.1122_3344_f32,
+            0.556_677_9_f32,
+            -0.3141_5927_f32,
+            0.2718_2818_f32,
+            -0.8675_309_f32,
+        ]
+        .into_iter()
+        .flat_map(f32::to_le_bytes)
+        .collect();
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            let mut stmt =
+                conn.prepare("SELECT values_blob FROM _fathomdb_vector_chunk_attrs").unwrap();
+            let blobs: Vec<Vec<u8>> =
+                stmt.query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect();
+            assert!(
+                blobs.iter().any(|b| b
+                    .windows(canary_attr_tag.len())
+                    .any(|w| w == canary_attr_tag.as_bytes())),
+                "pre-supersession positive control: canary attr tag must exist in raw values_blob"
+            );
+            let mut raw_bytes = std::fs::read(&path).unwrap();
+            let wal_path = PathBuf::from(format!("{}-wal", path.display()));
+            if let Ok(wal_bytes) = std::fs::read(&wal_path) {
+                raw_bytes.extend_from_slice(&wal_bytes);
+            }
+            assert!(
+                raw_bytes
+                    .windows(canary_vec_bytes_pre.len())
+                    .any(|w| w == canary_vec_bytes_pre.as_slice()),
+                "pre-supersession positive control: canary f32 vector bytes must exist in .sqlite/.sqlite-wal"
+            );
+        }
+
         // Supersede slots 1..4 in every chunk (75% dead -> 70 sparse chunks > 64!).
         let mut updates = Vec::with_capacity(210);
         for c in 0..70_usize {
@@ -418,13 +460,17 @@ fn s20_p2_churn_lifted_cap_compaction_gdpr_canary_and_dpi() {
             )
             .unwrap();
         assert_eq!(sup_vecs, 0, "0 superseded rows may retain vectors under ActiveOnly");
-        let attr_canary_hits: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM _fathomdb_vector_chunk_attrs WHERE instr(CAST(values_blob AS TEXT), ?1) > 0",
-                [canary_attr_tag],
-                |r| r.get(0),
-            )
-            .unwrap();
+        let attr_blobs: Vec<Vec<u8>> = conn
+            .prepare("SELECT values_blob FROM _fathomdb_vector_chunk_attrs")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        let attr_canary_hits = attr_blobs
+            .iter()
+            .filter(|b| b.windows(canary_attr_tag.len()).any(|w| w == canary_attr_tag.as_bytes()))
+            .count();
         assert_eq!(attr_canary_hits, 0, "retired vector attrs must not retain GDPR canary");
         conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").unwrap();
     }
@@ -726,7 +772,10 @@ fn s20_p2_include_superseded_o1_soft_fallback() {
             Some(&collapse),
         )
         .unwrap_err();
-    let _ = err;
+    assert!(
+        matches!(err, EngineError::InvalidArgument { .. }),
+        "CollapseOptions with include_superseded must refuse with InvalidArgument bound error, got {err:?}"
+    );
 
     opened.engine.close().unwrap();
 }
@@ -979,8 +1028,10 @@ fn s20_p1_disabled_optimization_differential_oracle() {
         opened.engine.drain(15_000).unwrap();
     }
 
-    // Collect P1 (active_head_count > 0) results across hybrid, f3_selective, collapse_grouped.
+    // Collect P1 (active_head_count > 0) results across vector_only, hybrid, f3_selective, collapse_grouped.
     let q = "oracle corpus topic_2";
+    // Zero-FTS-token query guarantees pure vector_only execution (0 lexical hits, 100% vector arm).
+    let q_vec_only = "zzz_pure_vector_oracle_no_fts_match";
     let mut f3_filter = SearchFilter::default();
     f3_filter.kind = Some("doc".into());
     f3_filter.property_predicates.push(fathomdb_engine::PropertyPredicate::Compare {
@@ -990,6 +1041,8 @@ fn s20_p1_disabled_optimization_differential_oracle() {
     });
     let collapse = CollapseOptions::new("parent").unwrap();
 
+    let p1_vec_only = opened.engine.search(q_vec_only).unwrap();
+    assert!(!p1_vec_only.results.is_empty(), "vector_only oracle query must return vector hits");
     let p1_hybrid = opened.engine.search(q).unwrap();
     let p1_f3 = opened.engine.search_filtered(q, Some(f3_filter.clone())).unwrap();
     let p1_grouped = opened
@@ -1023,6 +1076,7 @@ fn s20_p1_disabled_optimization_differential_oracle() {
             .unwrap();
     }
     let oracle = Engine::open_with_embedder_for_test(&oracle_path, emb).unwrap();
+    let b0_vec_only = oracle.engine.search(q_vec_only).unwrap();
     let b0_hybrid = oracle.engine.search(q).unwrap();
     let b0_f3 = oracle.engine.search_filtered(q, Some(f3_filter)).unwrap();
     let b0_grouped = oracle
@@ -1047,6 +1101,7 @@ fn s20_p1_disabled_optimization_differential_oracle() {
     oracle.engine.close().unwrap();
 
     for (label, p1, b0) in [
+        ("vector_only", &p1_vec_only.results, &b0_vec_only.results),
         ("hybrid", &p1_hybrid.results, &b0_hybrid.results),
         ("f3_selective", &p1_f3.results, &b0_f3.results),
         ("collapse_grouped", &p1_grouped.results, &b0_grouped.results),
@@ -1569,4 +1624,245 @@ fn s20_p3_edge_guards_and_p2_active_only_interaction() {
         opened.engine.close().unwrap();
         assert_dpi_clean(&path);
     }
+
+    // Guard 4 (A-P2-4a): absent `'default'` profile row skips P3 reuse cleanly without panicking.
+    {
+        let path = db_path(&dir, "p3_guard_absent_profile");
+        let opened = Engine::open_with_choice(&path, EmbedderChoice::None).unwrap();
+        opened.engine.configure_vector_kind_for_test("doc").unwrap();
+        opened.engine.write(&[node_write("doc", "ap-1", "absent profile body", None)]).unwrap();
+        opened.engine.close().unwrap();
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute("DELETE FROM _fathomdb_embedder_profiles WHERE profile = 'default'", [])
+                .unwrap();
+        }
+        let reopened = Engine::open_with_choice(&path, EmbedderChoice::None).unwrap();
+        let mut props = BTreeMap::new();
+        props.insert("k".to_string(), PropertyValue::String("v2".to_string()));
+        reopened
+            .engine
+            .write(&[node_write("doc", "ap-1", "absent profile body", Some(props))])
+            .unwrap();
+        let st = reopened.engine.read_projection_generation_status().unwrap();
+        assert_eq!(st.pending_count, 2, "absent default profile must not trigger P3 reuse");
+        reopened.engine.close().unwrap();
+    }
+
+    // Guard 5 (A-P2-4b): non-zero `byte_start` / multi-window `_fathomdb_vector_spans` skips P3 reuse.
+    {
+        let path = db_path(&dir, "p3_guard_nonzero_span");
+        let det = Arc::new(DeterministicEmbedder::new(8));
+        let opened = Engine::open_with_embedder_for_test(&path, det.clone()).unwrap();
+        opened.engine.configure_vector_kind_for_test("doc").unwrap();
+        let c1 = opened
+            .engine
+            .write(&[node_write("doc", "sp-1", "span guard body", None)])
+            .unwrap()
+            .cursor;
+        opened.engine.drain(10_000).unwrap();
+        // Mutate the span row to a non-zero `byte_start` on the live open engine
+        // (startup tamper-detection rejects mismatched spans on reopen) to exercise
+        // `try_extract_reusable_node_vector`'s single-window `byte_start == 0` guard.
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute(
+                "UPDATE _fathomdb_vector_spans SET byte_start = 1 WHERE write_cursor = ?1",
+                [c1 as i64],
+            )
+            .unwrap();
+        }
+        det.reset_calls();
+        let mut props = BTreeMap::new();
+        props.insert("k".to_string(), PropertyValue::String("v2".to_string()));
+        opened.engine.write(&[node_write("doc", "sp-1", "span guard body", Some(props))]).unwrap();
+        opened.engine.drain(10_000).unwrap();
+        assert_eq!(
+            det.call_count(),
+            1,
+            "non-zero byte_start span must fail Guard 2 and fall back to .embed()"
+        );
+        opened.engine.close().unwrap();
+    }
+
+    // Guard 6 (A-P2-4c): cross-scope non-reuse — identical logical_id + body in a different scope
+    // MUST NOT reuse across scope boundaries!
+    {
+        let path = db_path(&dir, "p3_guard_cross_scope");
+        let det = Arc::new(DeterministicEmbedder::new(8));
+        {
+            let cfg_a = EngineConfig::default().with_scope_policy(ScopePolicy::single("scope-a"));
+            let opened_a = open_with_emb_and_cfg(&path, det.clone(), cfg_a).unwrap();
+            opened_a.engine.configure_vector_kind_for_test("doc").unwrap();
+            opened_a
+                .engine
+                .write(&[node_write("doc", "shared-lid", "identical cross-scope body", None)])
+                .unwrap();
+            opened_a.engine.drain(10_000).unwrap();
+            opened_a.engine.close().unwrap();
+        }
+        {
+            let cfg_b = EngineConfig::default().with_scope_policy(ScopePolicy::single("scope-b"));
+            let opened_b = open_with_emb_and_cfg(&path, det.clone(), cfg_b).unwrap();
+            det.reset_calls();
+            opened_b
+                .engine
+                .write(&[node_write("doc", "shared-lid", "identical cross-scope body", None)])
+                .unwrap();
+            opened_b.engine.drain(10_000).unwrap();
+            assert_eq!(
+                det.call_count(),
+                1,
+                "same logical_id + body in a different scope must NOT reuse across scopes"
+            );
+            opened_b.engine.close().unwrap();
+        }
+        assert_dpi_clean(&path);
+    }
+}
+
+#[test]
+fn s20_p2_pre_schema42_open_upgrade_and_active_only_rejection() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../../dev/fixtures/golden-0.8.39-schema41.sqlite");
+    assert!(fixture.exists(), "missing golden Schema-41 fixture at {}", fixture.display());
+
+    let dir = TempDir::new().unwrap();
+
+    // 1. Opening a Schema-41 DB with `Some(ActiveOnly)` + `migrate = true` MUST fail closed
+    //    with `VectorRetentionMismatch` (NOT `EmbedderIdentityDrift`) BEFORE migrating!
+    let reject_path = db_path(&dir, "schema41_reject_active_only");
+    std::fs::copy(&fixture, &reject_path).unwrap();
+    let backup_reject = dir.path().join("backup_reject");
+    std::fs::create_dir_all(&backup_reject).unwrap();
+    let err = Engine::open_with_choice_config_create_and_migrate(
+        &reject_path,
+        EmbedderChoice::None,
+        EngineConfig::default().with_vector_retention(VectorRetentionMode::ActiveOnly),
+        false,
+        true,
+        Some(backup_reject),
+    )
+    .expect_err("Schema-41 DB with Some(ActiveOnly) must fail closed");
+    assert!(
+        matches!(
+            err,
+            EngineOpenError::EngineConfiguration(EngineConfigurationError::VectorRetentionMismatch)
+        ),
+        "expected VectorRetentionMismatch on Schema-41 ActiveOnly open, got {err:?}"
+    );
+    {
+        let conn = rusqlite::Connection::open(&reject_path).unwrap();
+        let ver: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(ver, 41, "rejected ActiveOnly open must leave Schema-41 DB unmutated");
+    }
+
+    // 2. Opening a Schema-41 DB with `Some(AllRevisions)` + `migrate = true` MUST upgrade
+    //    cleanly to Schema 42 and adopt `AllRevisions`!
+    let upgrade_path = db_path(&dir, "schema41_upgrade_all_revisions");
+    std::fs::copy(&fixture, &upgrade_path).unwrap();
+    let backup_upgrade = dir.path().join("backup_upgrade");
+    std::fs::create_dir_all(&backup_upgrade).unwrap();
+    let opened = Engine::open_with_choice_config_create_and_migrate(
+        &upgrade_path,
+        EmbedderChoice::None,
+        EngineConfig::default().with_vector_retention(VectorRetentionMode::AllRevisions),
+        false,
+        true,
+        Some(backup_upgrade),
+    )
+    .expect("Schema-41 DB with Some(AllRevisions) + migrate=true must upgrade cleanly");
+    assert_eq!(opened.engine.vector_retention(), VectorRetentionMode::AllRevisions);
+    assert_eq!(opened.report.schema_version_before, 41);
+    assert_eq!(opened.report.schema_version_after, 42);
+    opened.engine.close().unwrap();
+}
+
+#[test]
+fn s20_p2_logical_export_v1_refuses_restore_into_active_only_target() {
+    let dir = TempDir::new().unwrap();
+    let src_path = db_path(&dir, "v1_src");
+    let emb: Arc<dyn Embedder> = Arc::new(DeterministicEmbedder::new(8));
+    {
+        let opened = Engine::open_with_embedder_for_test(&src_path, Arc::clone(&emb)).unwrap();
+        opened.engine.configure_vector_kind_for_test("doc").unwrap();
+        opened.engine.write(&[node_write("doc", "n1", "v1 body one", None)]).unwrap();
+        opened.engine.drain(10_000).unwrap();
+        opened.engine.write(&[node_write("doc", "n1", "v1 body two", None)]).unwrap();
+        opened.engine.drain(10_000).unwrap();
+        opened.engine.close().unwrap();
+    }
+    fathomdb_engine::recover_complete_erasures(&src_path).unwrap();
+    let archive = {
+        let mut conn = rusqlite::Connection::open(&src_path).unwrap();
+        export_logical_archive_v1(
+            &mut conn,
+            LogicalExportOptionsV1 { include_vectors: true, include_audit: false },
+        )
+        .unwrap()
+    };
+
+    // Prepare an empty ActiveOnly Schema-42 target DB.
+    let target_path = db_path(&dir, "v1_target_active_only");
+    {
+        let cfg = EngineConfig::default().with_vector_retention(VectorRetentionMode::ActiveOnly);
+        let opened =
+            Engine::open_with_choice_and_config(&target_path, EmbedderChoice::None, cfg).unwrap();
+        opened.engine.close().unwrap();
+    }
+    let mut target_conn = rusqlite::Connection::open(&target_path).unwrap();
+    let err = restore_logical_archive_v1(&mut target_conn, &archive)
+        .expect_err("restoring v1 archive into an active_only target DB must fail closed");
+    assert_eq!(err.code, LogicalExportErrorCode::MalformedArchive);
+    assert!(
+        err.message.contains("active_only"),
+        "expected active_only error message, got: {}",
+        err.message
+    );
+}
+
+#[test]
+fn s20_p2_logical_export_v2_rejects_tampered_active_only_archive_with_superseded_vector() {
+    let dir = TempDir::new().unwrap();
+    let src_path = db_path(&dir, "v2_tamper_src");
+    let emb: Arc<dyn Embedder> = Arc::new(DeterministicEmbedder::new(8));
+    {
+        // Export from an AllRevisions store so the archive legitimately contains a superseded vector.
+        let opened = Engine::open_with_embedder_for_test(&src_path, Arc::clone(&emb)).unwrap();
+        opened.engine.configure_vector_kind_for_test("doc").unwrap();
+        opened.engine.write(&[node_write("doc", "n1", "superseded body v1", None)]).unwrap();
+        opened.engine.drain(10_000).unwrap();
+        opened.engine.write(&[node_write("doc", "n1", "active body v2", None)]).unwrap();
+        opened.engine.drain(10_000).unwrap();
+        opened.engine.close().unwrap();
+    }
+    let arch_dir = dir.path().join("arch_tampered_active_only");
+    export_logical_archive_v2(
+        &src_path,
+        &arch_dir,
+        LogicalExportV2Options { include_vectors: true, ..LogicalExportV2Options::default() },
+    )
+    .unwrap();
+
+    // Tamper manifest.json to claim `vector_retention = "active_only"` while keeping the superseded vector!
+    let mf_path = arch_dir.join("manifest.json");
+    let mut mf: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&mf_path).unwrap()).unwrap();
+    mf["embedder_identity"]["vector_retention"] = serde_json::json!("active_only");
+    std::fs::write(&mf_path, serde_json::to_vec_pretty(&mf).unwrap()).unwrap();
+
+    let target_path = db_path(&dir, "v2_tamper_imported");
+    let err = import_logical_archive_v2(
+        &arch_dir,
+        &target_path,
+        LogicalImportV2Options { reuse_vectors: true, ..LogicalImportV2Options::default() },
+    )
+    .expect_err("importing tampered active_only archive with superseded vector must fail closed");
+    assert_eq!(err.code, LogicalExportV2ErrorCode::MalformedArchive);
+    assert!(
+        err.message.contains("superseded"),
+        "expected superseded-vector error message, got: {}",
+        err.message
+    );
+    assert!(!target_path.exists(), "failed import must not promote target database");
 }

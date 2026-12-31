@@ -2174,11 +2174,12 @@ fn grouped_exact_100000_observation_cap_has_no_lookahead_on_lexical_and_vector_s
             i64::MAX
         ])
         .unwrap();
-        // Also add a tombstoned-only chunk with active_head_count = 0 to prove dead slots don't charge budget.
+        // Also add a tombstoned-only chunk with live_count = 0 and active_head_count = 0
+        // (consistent with empty_mask) to prove dead slots don't charge budget.
         stmt.execute(rusqlite::params![
             402_i64,
             chunk_rows as i64,
-            1_i64,
+            0_i64,
             0_i64,
             &zero_rowids_blob,
             &bin_blob,
@@ -2370,6 +2371,322 @@ fn grouped_exact_100000_observation_cap_has_no_lookahead_on_lexical_and_vector_s
     assert_eq!(node_src.stop_reason, "domain_end");
     assert!(under_grp.source_domains_complete);
     engine.close().unwrap();
+}
+
+#[test]
+fn grouped_preselection_branch_skips_superseded_and_enforces_exact_100000_cap() {
+    use crate::{Engine, TestEmbedderChoice};
+    use fathomdb_embedder_api::{Embedder, EmbedderError, EmbedderIdentity, Vector};
+    use std::collections::BTreeSet;
+    use std::sync::Arc;
+
+    struct EightDim;
+    impl Embedder for EightDim {
+        fn identity(&self) -> EmbedderIdentity {
+            EmbedderIdentity::new("preselect-cap-8d", "1", 8)
+        }
+        fn embed(&self, _input: &str) -> Result<Vector, EmbedderError> {
+            Ok(vec![1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("grouped-preselect-cap.sqlite");
+    let opened = Engine::open_with_test_choice_for_test(
+        &path,
+        TestEmbedderChoice::Caller(Arc::new(EightDim)),
+    )
+    .unwrap();
+    let engine = opened.engine;
+    engine
+        .configure_projections(
+            &[
+                crate::ProjectionSpec {
+                    name: "parent".into(),
+                    roles: BTreeSet::from([crate::ProjectionRole::Filterable]),
+                    source: None,
+                    fts: None,
+                    vector: None,
+                    entity_class: crate::PropertyEntityClass::Node,
+                },
+                crate::ProjectionSpec {
+                    name: "flag".into(),
+                    roles: BTreeSet::from([crate::ProjectionRole::Filterable]),
+                    source: None,
+                    fts: None,
+                    vector: None,
+                    entity_class: crate::PropertyEntityClass::Node,
+                },
+                crate::ProjectionSpec {
+                    name: "body".into(),
+                    roles: BTreeSet::from([crate::ProjectionRole::Searchable]),
+                    source: None,
+                    fts: None,
+                    vector: Some(crate::ProjectionVector {
+                        embedder: None,
+                        dense_readiness: None,
+                        kinds: Some(vec!["chunk".into()]),
+                    }),
+                    entity_class: crate::PropertyEntityClass::Node,
+                },
+            ],
+            &[],
+        )
+        .unwrap();
+    let active_c = engine
+        .write(&[crate::PreparedWrite::Node {
+            kind: "chunk".into(),
+            body: "preselect_active_seed".into(),
+            source_id: crate::SourceId::new("test:preselect").unwrap(),
+            logical_id: Some("pre-active".into()),
+            state: crate::InitialState::Active,
+            reason: None,
+            valid_from: None,
+            valid_until: None,
+            properties: Some(std::collections::BTreeMap::from([
+                ("parent".to_string(), crate::PropertyValue::String("p1".to_string())),
+                ("flag".to_string(), crate::PropertyValue::String("true".to_string())),
+            ])),
+        }])
+        .unwrap()
+        .cursor as i64;
+    engine.drain(30_000).unwrap();
+    let sup_c = engine
+        .write(&[crate::PreparedWrite::Node {
+            kind: "chunk".into(),
+            body: "preselect_sup_v1".into(),
+            source_id: crate::SourceId::new("test:preselect").unwrap(),
+            logical_id: Some("pre-sup".into()),
+            state: crate::InitialState::Active,
+            reason: None,
+            valid_from: None,
+            valid_until: None,
+            properties: Some(std::collections::BTreeMap::from([
+                ("parent".to_string(), crate::PropertyValue::String("p2".to_string())),
+                ("flag".to_string(), crate::PropertyValue::String("true".to_string())),
+            ])),
+        }])
+        .unwrap()
+        .cursor as i64;
+    engine.drain(30_000).unwrap();
+    engine
+        .write(&[crate::PreparedWrite::Node {
+            kind: "chunk".into(),
+            body: "preselect_sup_v2".into(),
+            source_id: crate::SourceId::new("test:preselect").unwrap(),
+            logical_id: Some("pre-sup".into()),
+            state: crate::InitialState::Active,
+            reason: None,
+            valid_from: None,
+            valid_until: None,
+            properties: Some(std::collections::BTreeMap::from([
+                ("parent".to_string(), crate::PropertyValue::String("p2".to_string())),
+                ("flag".to_string(), crate::PropertyValue::String("false".to_string())),
+            ])),
+        }])
+        .unwrap();
+    engine.drain(30_000).unwrap();
+    engine.close().unwrap();
+
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let pre_filter = crate::SearchFilter {
+        kind: Some("chunk".into()),
+        attributes: vec![("flag".into(), "true".into())],
+        ..Default::default()
+    };
+    assert!(
+        crate::filter::filter_needs_preselection(
+            Some(&conn),
+            Some(&pre_filter),
+            &crate::ReadView::default(),
+        )
+        .unwrap(),
+        "flag='true' must exercise the grouped.rs preselection branch"
+    );
+    let chunk_id: i64 = conn
+        .query_row("SELECT chunk_id FROM _fathomdb_vector_row_loc WHERE rowid = ?1", [sup_c], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let scope = crate::scope::ScopePredicate::unscoped();
+    let query_vec = EightDim.embed("preselect").unwrap();
+    let opts = crate::CollapseOptions::new("parent").unwrap();
+    let decls = crate::collapse::keys::Declarations::load(&conn, &opts, true, true).unwrap();
+    let input = crate::collapse::sources::LexicalInput {
+        expression: "preselect",
+        filter: Some(&pre_filter),
+        view: crate::ReadView::default().freeze(),
+        scope: &scope,
+        options: &opts,
+    };
+
+    // Populate 200 ineligible rows ahead of exact 100,000 active eligible rows (lc=0):
+    // - 100 rows pointing at slot 1 (active_mask=1, lc=2 superseded)
+    // - 100 rows pointing at slot 2 (active_mask=0 dead, lc=0)
+    // All 200 are yielded by `build_vector_preselection_sql` and must be skipped by `grouped.rs`
+    // WITHOUT consuming `observed` budget.
+    let tx = conn.unchecked_transaction().unwrap();
+    tx.execute("DELETE FROM _fathomdb_vector_row_loc", []).unwrap();
+    tx.execute("DELETE FROM _fathomdb_vector_rows", []).unwrap();
+    tx.execute("DELETE FROM canonical_attributes", []).unwrap();
+    tx.execute("DELETE FROM canonical_nodes WHERE write_cursor != ?1", [active_c]).unwrap();
+    tx.execute("DELETE FROM _fathomdb_vector_chunks", []).unwrap();
+    let three_rowids: Vec<u8> =
+        [active_c, sup_c, 9_999_999_i64].into_iter().flat_map(i64::to_le_bytes).collect();
+    let three_ts: Vec<u8> = [0_i64, 0_i64, 0_i64].into_iter().flat_map(i64::to_le_bytes).collect();
+    tx.execute(
+        "INSERT INTO _fathomdb_vector_chunks(\
+         chunk_id,scope,kind,source_type,row_count,live_count,active_head_count,\
+         min_valid_from,max_valid_until,min_created_at,max_created_at,\
+         rowids_blob,bin_blob,active_mask,lifecycle_blob,\
+         valid_from_blob,valid_until_blob,created_at_blob,statuses_blob)\
+         VALUES(?1,'','chunk','doc',3,2,1,0,?2,0,?2,?3,X'000000',X'03',X'000200',?4,?4,?4,X'000000000000')",
+        rusqlite::params![chunk_id, i64::MAX, three_rowids, three_ts],
+    )
+    .unwrap();
+    {
+        let mut ins_cn = tx
+            .prepare(
+                "INSERT OR REPLACE INTO canonical_nodes(\
+                 write_cursor,kind,body,source_id,logical_id,superseded_at,row_kind,state,scope)\
+                 VALUES(?1,'chunk','b','test:preselect',NULL,NULL,'leaf','active','')",
+            )
+            .unwrap();
+        let mut ins_vr = tx
+            .prepare(
+                "INSERT INTO _fathomdb_vector_rows(rowid,kind,write_cursor) VALUES(?1,'chunk',?1)",
+            )
+            .unwrap();
+        let mut ins_ca = tx
+            .prepare(
+                "INSERT INTO canonical_attributes(write_cursor,attr_name,attr_value) VALUES(?1,?2,?3)",
+            )
+            .unwrap();
+        let mut ins_loc = tx
+            .prepare(
+                "INSERT INTO _fathomdb_vector_row_loc(rowid,chunk_id,slot,created_at,status) \
+                 VALUES(?1,?2,?3,0,'')",
+            )
+            .unwrap();
+        for c in 10..210_i64 {
+            ins_cn.execute(rusqlite::params![c]).unwrap();
+            ins_vr.execute(rusqlite::params![c]).unwrap();
+            ins_ca.execute(rusqlite::params![c, "flag", "true"]).unwrap();
+            let slot = if c < 110 { 1_i64 } else { 2_i64 };
+            ins_loc.execute(rusqlite::params![c, chunk_id, slot]).unwrap();
+        }
+        for c in 1_000..101_000_i64 {
+            ins_cn.execute(rusqlite::params![c]).unwrap();
+            ins_vr.execute(rusqlite::params![c]).unwrap();
+            ins_ca.execute(rusqlite::params![c, "flag", "true"]).unwrap();
+            ins_ca.execute(rusqlite::params![c, "parent", "p1"]).unwrap();
+            ins_loc.execute(rusqlite::params![c, chunk_id, 0_i64]).unwrap();
+        }
+    }
+    let sample_f32: Vec<u8> = tx
+        .query_row("SELECT embedding FROM _fathomdb_vector_f32 WHERE rowid = ?1", [active_c], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let sample_sq8: Option<Vec<u8>> = tx
+        .query_row(
+            "SELECT sq8_blob FROM _fathomdb_vector_chunk_sq8 WHERE chunk_id = ?1",
+            [chunk_id],
+            |r| r.get(0),
+        )
+        .ok();
+    tx.execute("DELETE FROM _fathomdb_vector_f32", []).unwrap();
+    {
+        let mut ins_f32 = tx
+            .prepare("INSERT INTO _fathomdb_vector_f32(rowid, embedding) VALUES(?1, ?2)")
+            .unwrap();
+        for c in 1_000..1_260_i64 {
+            ins_f32.execute(rusqlite::params![c, &sample_f32]).unwrap();
+        }
+    }
+    if let Some(sq8) = sample_sq8 {
+        let stride = 8 + 8;
+        let mut three_sq8 = Vec::with_capacity(3 * stride);
+        for _ in 0..3 {
+            three_sq8.extend_from_slice(&sq8[..stride]);
+        }
+        tx.execute(
+            "INSERT OR REPLACE INTO _fathomdb_vector_chunk_sq8(chunk_id, sq8_blob, quant_factors_blob) VALUES(?1, ?2, NULL)",
+            rusqlite::params![chunk_id, three_sq8],
+        )
+        .unwrap();
+    }
+    tx.commit().unwrap();
+
+    // Exact 100,000 active eligible preselected rows (behind 200 ineligible rows) => domain_end!
+    let mut arena_exact = Arena::new(1).unwrap();
+    let mut src_exact = Vec::new();
+    let mut stg_exact = Vec::new();
+    crate::packed_vector::grouped::collect(
+        &conn,
+        &input,
+        &decls,
+        &mut arena_exact,
+        &query_vec,
+        &mut src_exact,
+        &mut stg_exact,
+        false,
+    )
+    .unwrap();
+    assert_eq!(src_exact[0].source, "vector");
+    assert!(
+        src_exact[0].domain_complete,
+        "preselection exact 100,000 active (behind 200 ineligible) must complete with domain_end"
+    );
+    assert_eq!(src_exact[0].stop_reason, "domain_end");
+
+    // Add the 100,001st active eligible row => observation_budget!
+    conn.execute(
+        "INSERT INTO canonical_nodes(write_cursor,kind,body,source_id,logical_id,superseded_at,row_kind,state,scope) \
+         VALUES(101000,'chunk','b','test:preselect',NULL,NULL,'leaf','active','')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO _fathomdb_vector_rows(rowid,kind,write_cursor) VALUES(101000,'chunk',101000)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO canonical_attributes(write_cursor,attr_name,attr_value) VALUES(101000,'flag','true')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO canonical_attributes(write_cursor,attr_name,attr_value) VALUES(101000,'parent','p1')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO _fathomdb_vector_row_loc(rowid,chunk_id,slot,created_at,status) \
+         VALUES(101000,?1,0,0,'')",
+        [chunk_id],
+    )
+    .unwrap();
+    let mut arena_over = Arena::new(1).unwrap();
+    let mut src_over = Vec::new();
+    let mut stg_over = Vec::new();
+    crate::packed_vector::grouped::collect(
+        &conn,
+        &input,
+        &decls,
+        &mut arena_over,
+        &query_vec,
+        &mut src_over,
+        &mut stg_over,
+        false,
+    )
+    .unwrap();
+    assert!(
+        !src_over[0].domain_complete,
+        "preselection 100,001 active eligible rows must hit observation_budget"
+    );
+    assert_eq!(src_over[0].stop_reason, "observation_budget");
 }
 
 #[test]

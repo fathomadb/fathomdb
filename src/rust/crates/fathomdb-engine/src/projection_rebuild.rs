@@ -62,6 +62,11 @@ impl Engine {
         include_fts: bool,
         kind: RebuildKind,
     ) -> Result<RebuildReport, EngineError> {
+        // Two-phase drain-then-freeze matching `erasure.rs::freeze_projection_runtime`:
+        // drain durable pending work while unfrozen so calling `rebuild_*` immediately
+        // after a write cannot deadlock against a freshly frozen dispatcher, then freeze
+        // new scans and confirm zero in-flight workers before truncating shadow rows.
+        self.drain_projections_only(REBUILD_DRAIN_TIMEOUT_MS)?;
         self.projection_runtime.set_frozen(true);
         // Drain MUST succeed: rebuild_shadow_state truncates shadow rows,
         // and SQLite-WAL allows a worker that already dequeued a job to

@@ -1108,6 +1108,21 @@ impl Engine {
                 EngineConfigurationError::ExternalLitestreamRequiresExplicitMaintenance,
             ));
         }
+        if existing_nonempty && config.vector_retention == Some(VectorRetentionMode::ActiveOnly) {
+            if let Err(error) = crate::configure_runtime_for_open() {
+                pending_lock.cleanup_if_created();
+                return Err(EngineOpenError::RuntimeConfiguration(error));
+            }
+            if matches!(
+                crate::open::read_schema_version_without_shm_restore(&canonical_path),
+                Ok(version) if version < SCHEMA_VERSION
+            ) {
+                pending_lock.cleanup_if_created();
+                return Err(EngineOpenError::EngineConfiguration(
+                    EngineConfigurationError::VectorRetentionMismatch,
+                ));
+            }
+        }
         if existing_nonempty
             && resolved_config.wal_replication_mode == WalReplicationMode::ExternalLitestream
         {

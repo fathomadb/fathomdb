@@ -371,6 +371,13 @@ fn write_search_text_view<W: Write>(
             write!(w, " ev=")?;
             serde_json::to_writer(&mut *w, ev).map_err(io::Error::other)?;
         }
+        if let Some(props) = &hit.properties {
+            write!(w, " props=")?;
+            serde_json::to_writer(&mut *w, props).map_err(io::Error::other)?;
+        }
+        if hit.properties_cut == Some(true) {
+            write!(w, " props_cut")?;
+        }
         write!(w, " | ")?;
         // Stream snippet replacing CR/LF with ASCII space (zero intermediate allocation).
         let bytes = hit.snippet.as_bytes();
@@ -442,6 +449,10 @@ fn estimate_dom_nodes(
         12 + grouping.sources.len().saturating_mul(8) + grouping.stages.len().saturating_mul(7);
     for (hit, _, explain) in kept_slice {
         nodes += 16 + hit.highlights.as_ref().map_or(0, |h| h.len().saturating_mul(3));
+        if let Some(props) = &hit.properties {
+            nodes += 1 + props.len().saturating_mul(2);
+        }
+        nodes += usize::from(hit.properties_cut == Some(true));
         if explain.is_some() {
             nodes += 12;
         }
@@ -901,6 +912,9 @@ pub(crate) fn retained_grouped_page_bytes(
                 hit.highlights
                     .as_ref()
                     .map_or(0, |v| v.capacity().saturating_mul(size_of::<(u32, u32)>())),
+            )
+            .saturating_add(
+                hit.properties.as_ref().map_or(0, crate::ledger::json_properties_owned_bytes),
             );
         if let Some(ph) = ex {
             bytes = bytes.saturating_add(ph.reference.capacity()).saturating_add(ph.arm.capacity());
@@ -958,6 +972,8 @@ mod tests {
                 ce_score: None,
                 evidence_ref: None,
                 artifact_revision_id: None,
+                properties: None,
+                properties_cut: None,
             },
             i as u64 + 1,
             None,
@@ -1009,6 +1025,7 @@ mod tests {
             collapse: Some(CanonicalCollapse { collapse_by: "doc_id".into(), max_per_group: 1 }),
             query_vector: None,
             property_predicates: Vec::new(),
+            include_properties: false,
         };
         let canonical_json = serde_json::to_string(&canonical).unwrap();
         let page = vec![sample_hit(0, "river crossing")];
@@ -1079,6 +1096,7 @@ mod tests {
             collapse: Some(CanonicalCollapse { collapse_by: "doc_id".into(), max_per_group: 1 }),
             query_vector: None,
             property_predicates: Vec::new(),
+            include_properties: false,
         };
         let canonical_json = serde_json::to_string(&canonical).unwrap();
         let page = vec![sample_hit(0, "river")];

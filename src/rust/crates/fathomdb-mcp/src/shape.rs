@@ -2,9 +2,10 @@
 //! output — snippets, the budget estimator, completeness, deterministic
 //! handles and text rendering. No I/O, no clock, no rmcp.
 
-use fathomdb_sdk::{QueryVectorInput, QueryVectorRepresentation};
+use std::collections::BTreeMap;
+
+use fathomdb_sdk::{PropertyMap, PropertyValue, QueryVectorInput, QueryVectorRepresentation};
 use serde::Serialize;
-#[cfg(test)]
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -356,6 +357,10 @@ pub struct CanonicalSearch {
     /// historical `hints_off_baseline.jsonl` handle hashes.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub property_predicates: Vec<CanonicalPropertyPredicate>,
+    /// Whether bounded inline typed properties are included on hits; omitted when false
+    /// to preserve historical `hints_off_baseline.jsonl` handle hashes.
+    #[serde(skip_serializing_if = "is_false")]
+    pub include_properties: bool,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -424,6 +429,102 @@ pub fn cut_bodies(
         *body = shorter;
         *cut = true;
     }
+}
+
+/// Maximum UTF-8 byte length of one inline string property value returned by MCP tools.
+pub const MAX_MCP_PROPERTY_STRING_BYTES: usize = 512;
+/// Maximum compact serialized JSON byte length of an inline `properties` object per MCP record.
+pub const MAX_MCP_PROPERTIES_BYTES: usize = 4_096;
+/// Maximum number of keys in an inline `properties` object per MCP record.
+pub const MAX_MCP_PROPERTIES_KEYS: usize = 32;
+
+fn truncate_utf8_bytes(text: &str, max_bytes: usize) -> (String, bool) {
+    if text.len() <= max_bytes {
+        return (text.to_string(), false);
+    }
+    let mut end = max_bytes;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    (text[..end].to_string(), true)
+}
+
+/// Bound an optional engine [`PropertyMap`] into deterministic MCP wire `(properties, properties_cut)`.
+///
+/// Returns `(None, None)` when `include_properties` is `false`, `props` is `None`, or `props` is
+/// empty. Otherwise iterates keys in deterministic sorted order, truncates string values at a
+/// UTF-8 character boundary to at most [`MAX_MCP_PROPERTY_STRING_BYTES`] bytes, and enforces
+/// [`MAX_MCP_PROPERTIES_KEYS`] keys and [`MAX_MCP_PROPERTIES_BYTES`] compact serialized JSON bytes
+/// (including JSON escaping of control bytes). Emits `Some(true)` for `properties_cut` whenever
+/// any key or string value is dropped or truncated (never `Some(false)`). If the very first key
+/// alone exceeds [`MAX_MCP_PROPERTIES_BYTES`], returns `(None, Some(true))`.
+#[must_use]
+pub fn bound_properties(
+    props: Option<&PropertyMap>,
+    include_properties: bool,
+) -> (Option<BTreeMap<String, Value>>, Option<bool>) {
+    if !include_properties {
+        return (None, None);
+    }
+    let Some(props) = props else {
+        return (None, None);
+    };
+    if props.is_empty() {
+        return (None, None);
+    }
+
+    let mut out = BTreeMap::new();
+    let mut cut = false;
+    let mut used_bytes: usize = 2; // `{}`
+
+    for (key, prop_val) in props {
+        if out.len() >= MAX_MCP_PROPERTIES_KEYS {
+            cut = true;
+            break;
+        }
+        let (json_val, val_truncated) = match prop_val {
+            PropertyValue::Bool(b) => (Value::Bool(*b), false),
+            PropertyValue::Int(i) => (Value::Number((*i).into()), false),
+            PropertyValue::Float(f) => match serde_json::Number::from_f64(*f) {
+                Some(n) => (Value::Number(n), false),
+                None => {
+                    cut = true;
+                    continue;
+                }
+            },
+            PropertyValue::String(s) => {
+                let (truncated, was_cut) = truncate_utf8_bytes(s, MAX_MCP_PROPERTY_STRING_BYTES);
+                (Value::String(truncated), was_cut)
+            }
+        };
+        let key_json_len = serde_json::to_string(key).expect("string serializes").len();
+        let val_json_len = serde_json::to_string(&json_val).expect("scalar value serializes").len();
+        let comma = usize::from(!out.is_empty());
+        let next_bytes = used_bytes
+            .saturating_add(comma)
+            .saturating_add(key_json_len)
+            .saturating_add(1) // ':'
+            .saturating_add(val_json_len);
+        if next_bytes > MAX_MCP_PROPERTIES_BYTES {
+            cut = true;
+            break;
+        }
+        used_bytes = next_bytes;
+        if val_truncated {
+            cut = true;
+        }
+        out.insert(key.clone(), json_val);
+    }
+
+    if !out.is_empty() {
+        debug_assert_eq!(
+            serde_json::to_string(&out).expect("bounded properties serialize").len(),
+            used_bytes
+        );
+        debug_assert!(used_bytes <= MAX_MCP_PROPERTIES_BYTES);
+        debug_assert!(out.len() <= MAX_MCP_PROPERTIES_KEYS);
+    }
+    ((!out.is_empty()).then_some(out), cut.then_some(true))
 }
 
 #[cfg(test)]
@@ -722,6 +823,82 @@ mod tests {
             assert!(!err.message.contains("unlisted-profile-alpha"), "{}", err.message);
             assert!(!err.message.contains("1e300"), "{}", err.message);
             assert!(!err.message.contains("1.0002"), "{}", err.message);
+        }
+    }
+
+    #[test]
+    fn bound_properties_enforces_key_string_and_escaped_json_byte_caps() {
+        // Disabled or empty -> (None, None)
+        let mut small = PropertyMap::new();
+        small.insert("b".into(), PropertyValue::Int(2));
+        small.insert("a".into(), PropertyValue::Bool(true));
+        assert_eq!(bound_properties(Some(&small), false), (None, None));
+        assert_eq!(bound_properties(None, true), (None, None));
+        assert_eq!(bound_properties(Some(&PropertyMap::new()), true), (None, None));
+
+        // Deterministic sorted keys & scalar conversions
+        let (out, cut) = bound_properties(Some(&small), true);
+        let out = out.unwrap();
+        assert_eq!(cut, None);
+        assert_eq!(out.keys().cloned().collect::<Vec<_>>(), vec!["a", "b"]);
+        assert_eq!(out["a"], Value::Bool(true));
+        assert_eq!(out["b"], serde_json::json!(2));
+
+        // First key alone exceeds 4,096 B after JSON control-byte escaping -> (None, Some(true))
+        let mut huge_first = PropertyMap::new();
+        huge_first.insert("\x01".repeat(450), PropertyValue::String("\x01".repeat(300)));
+        huge_first.insert("z_small".into(), PropertyValue::Int(1));
+        assert_eq!(bound_properties(Some(&huge_first), true), (None, Some(true)));
+
+        // Multibyte UTF-8 truncation at <= 512 B char boundary
+        let mut utf8 = PropertyMap::new();
+        utf8.insert("emoji".into(), PropertyValue::String(format!("a{}", "😀".repeat(140))));
+        let (out, cut) = bound_properties(Some(&utf8), true);
+        let val = out.unwrap()["emoji"].as_str().unwrap().to_string();
+        assert_eq!(val.len(), 509);
+        assert_eq!(cut, Some(true));
+
+        // 40 keys -> truncated to 32 sorted keys
+        let mut many = PropertyMap::new();
+        for i in 0..40 {
+            many.insert(format!("k{i:02}"), PropertyValue::Int(i));
+        }
+        let (out, cut) = bound_properties(Some(&many), true);
+        let out = out.unwrap();
+        assert_eq!(out.len(), MAX_MCP_PROPERTIES_KEYS);
+        assert!(out.contains_key("k00"));
+        assert!(out.contains_key("k31"));
+        assert!(!out.contains_key("k32"));
+        assert_eq!(cut, Some(true));
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        #[test]
+        fn bound_properties_never_exceeds_byte_key_or_string_ceilings(
+            entries in proptest::collection::vec(
+                ("\\PC{1,40}", "\\PC{0,700}"),
+                0..48
+            )
+        ) {
+            let mut props = PropertyMap::new();
+            for (k, v) in entries {
+                props.insert(k, PropertyValue::String(v));
+            }
+            let (out, cut) = bound_properties(Some(&props), true);
+            if let Some(ref map) = out {
+                prop_assert!(!map.is_empty());
+                prop_assert!(map.len() <= MAX_MCP_PROPERTIES_KEYS);
+                let json = serde_json::to_string(map).unwrap();
+                prop_assert!(json.len() <= MAX_MCP_PROPERTIES_BYTES);
+                for v in map.values() {
+                    if let Value::String(s) = v {
+                        prop_assert!(s.len() <= MAX_MCP_PROPERTY_STRING_BYTES);
+                    }
+                }
+            }
+            prop_assert!(matches!(cut, None | Some(true)));
         }
     }
 }

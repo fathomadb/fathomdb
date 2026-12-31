@@ -133,7 +133,8 @@ fn expected(tool: &str) -> BTreeSet<String> {
                 &mut out,
                 "results[].",
                 "ref kind snippet snippet_cut snippet_anchor scored_bytes highlights[][] \
-                 source_id score arm ce_score evidence_ref artifact_revision_id",
+                 source_id score arm ce_score evidence_ref artifact_revision_id \
+                 properties properties_cut",
             );
             add(
                 &mut out,
@@ -172,7 +173,8 @@ fn expected(tool: &str) -> BTreeSet<String> {
                 "ref record.kind record.body record.body_cut \
                  record.artifact_revision_id record.source_id record.source_version_id \
                  record.source_revision_id record.evidence_text record.canonical_source_hash \
-                 record.artifact_class record.source_lifecycle_state",
+                 record.artifact_class record.source_lifecycle_state \
+                 record.properties record.properties_cut",
             );
             error(&mut out, "items[].error.");
             hints(&mut out);
@@ -183,7 +185,8 @@ fn expected(tool: &str) -> BTreeSet<String> {
                 "targets[].",
                 "ref kind hop_count terminal_edge_kind body body_cut \
                  artifact_revision_id graph_evidence_ref \
-                 terminal_edge_artifact_revision_id terminal_edge_evidence_ref",
+                 terminal_edge_artifact_revision_id terminal_edge_evidence_ref \
+                 properties properties_cut",
             );
             add(&mut out, "", "complete bound truncation_reason next_cursor frozen_context");
             hints(&mut out);

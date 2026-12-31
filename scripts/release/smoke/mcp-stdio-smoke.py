@@ -403,6 +403,90 @@ def _run_fixture_stdio_session(
                     raise AssertionError(
                         f"expand target missing {required_key!r}: {target!r}"
                     )
+            if "properties" in target or "properties_cut" in target:
+                raise AssertionError(
+                    f"expand without include_properties must omit properties: {target!r}"
+                )
+
+        # 5. Opt-in bounded `include_properties: true` on search, fetch, and expand (`ADR #118` §3.3)
+        for hit in timings_body.get("results", []):
+            if "properties" in hit or "properties_cut" in hit:
+                raise AssertionError(
+                    f"search without include_properties must omit properties: {hit!r}"
+                )
+
+        _, props_search = call_tool(
+            "search",
+            {
+                "store": store_name,
+                "query": query,
+                "mode": "text",
+                "limit": 5,
+                "include_properties": True,
+            },
+        )
+        if props_search.get("isError") is True:
+            raise AssertionError(f"search(include_properties=true) failed: {props_search!r}")
+        props_search_body = props_search.get("structuredContent")
+        if not isinstance(props_search_body, dict) or not isinstance(
+            props_search_body.get("results"), list
+        ):
+            raise AssertionError(
+                f"search(include_properties=true) returned malformed payload: {props_search!r}"
+            )
+        for hit in props_search_body["results"]:
+            if "properties" in hit and not isinstance(hit["properties"], dict):
+                raise AssertionError(f"search hit properties must be object: {hit!r}")
+            if "properties_cut" in hit and hit["properties_cut"] is not True:
+                raise AssertionError(f"search hit properties_cut must be true when set: {hit!r}")
+
+        _, props_fetch = call_tool(
+            "fetch",
+            {
+                "store": store_name,
+                "refs": [chosen_seed],
+                "include_properties": True,
+            },
+        )
+        if props_fetch.get("isError") is True:
+            raise AssertionError(f"fetch(include_properties=true) failed: {props_fetch!r}")
+        props_fetch_items = props_fetch["structuredContent"].get("items", [])
+        if len(props_fetch_items) != 1 or "record" not in props_fetch_items[0]:
+            raise AssertionError(f"fetch(include_properties=true) malformed: {props_fetch!r}")
+        fetch_rec = props_fetch_items[0]["record"]
+        if "properties" in fetch_rec and not isinstance(fetch_rec["properties"], dict):
+            raise AssertionError(f"fetch record properties must be object: {fetch_rec!r}")
+        if "properties_cut" in fetch_rec and fetch_rec["properties_cut"] is not True:
+            raise AssertionError(
+                f"fetch record properties_cut must be true when set: {fetch_rec!r}"
+            )
+
+        _, props_expand = call_tool(
+            "expand",
+            {
+                "store": store_name,
+                "refs": [chosen_seed],
+                "max_depth": 1,
+                "limit": 10,
+                "include_properties": True,
+            },
+        )
+        if props_expand.get("isError") is True:
+            raise AssertionError(f"expand(include_properties=true) failed: {props_expand!r}")
+        props_expand_body = props_expand.get("structuredContent")
+        if not isinstance(props_expand_body, dict) or not isinstance(
+            props_expand_body.get("targets"), list
+        ):
+            raise AssertionError(
+                f"expand(include_properties=true) malformed: {props_expand!r}"
+            )
+        for target in props_expand_body["targets"]:
+            if "properties" in target and not isinstance(target["properties"], dict):
+                raise AssertionError(f"expand target properties must be object: {target!r}")
+            if "properties_cut" in target and target["properties_cut"] is not True:
+                raise AssertionError(
+                    f"expand target properties_cut must be true when set: {target!r}"
+                )
 
         proc.stdin.close()
         stderr = proc.stderr.read()

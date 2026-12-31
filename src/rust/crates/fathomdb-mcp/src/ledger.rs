@@ -5,6 +5,7 @@
 //! Pure accounting and hashing: no I/O, no clock, and no `rmcp` dependency
 //! (enforced by `tests/manifest.rs`).
 
+use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::mem::size_of;
 
@@ -332,6 +333,20 @@ fn property_map_owned_bytes(props: &PropertyMap) -> usize {
     bytes
 }
 
+/// Conservative owned-byte count for a bounded MCP JSON `properties` map (mirrors
+/// [`property_map_owned_bytes`]).
+#[must_use]
+pub(crate) fn json_properties_owned_bytes(props: &BTreeMap<String, serde_json::Value>) -> usize {
+    let mut bytes = props.len().saturating_mul(size_of::<(String, serde_json::Value)>() + 64);
+    for (k, v) in props {
+        bytes = bytes.saturating_add(k.capacity());
+        if let serde_json::Value::String(s) = v {
+            bytes = bytes.saturating_add(s.capacity());
+        }
+    }
+    bytes
+}
+
 fn search_hit_owned_bytes(hit: &SearchHit) -> usize {
     let mut bytes = hit
         .id
@@ -458,6 +473,7 @@ pub(crate) fn planned_original_evidence_refs_bytes(
 /// (when `explanation.is_some()`), and cloned/copied `evidence_ref` strings.
 /// Moved fields (`kind`, `source_id`, `snippet.text`, `snippet.highlights`,
 /// `artifact_revision_id`) are already charged in `retained_run_bytes`.
+#[allow(clippy::too_many_arguments)]
 #[must_use]
 pub(crate) fn planned_grouped_page_bytes(
     hits: &[SearchHit],
@@ -467,9 +483,13 @@ pub(crate) fn planned_grouped_page_bytes(
     replay_original_refs: Option<&[String]>,
     offset: usize,
     page_end: usize,
+    include_properties: bool,
 ) -> Option<usize> {
     let count = page_end.saturating_sub(offset);
     let mut bytes = count.checked_mul(size_of::<PageHit>())?;
+    let max_props_per_hit = crate::shape::MAX_MCP_PROPERTIES_KEYS
+        .saturating_mul(size_of::<(String, serde_json::Value)>() + 64)
+        .saturating_add(crate::shape::MAX_MCP_PROPERTIES_BYTES);
     for idx in offset..page_end {
         let hit = hits.get(idx)?;
         let snippet = snippets.get(idx)?;
@@ -479,6 +499,9 @@ pub(crate) fn planned_grouped_page_bytes(
             .checked_add(ref_len)?
             .checked_add(snippet.anchor.as_str().len())?
             .checked_add(branch_wire_len(hit.branch))?;
+        if include_properties && hit.properties.as_ref().is_some_and(|p| !p.is_empty()) {
+            bytes = bytes.checked_add(max_props_per_hit)?;
+        }
         if let Some(ex) = explanation.and_then(|e| e.per_hit.get(idx)) {
             bytes = bytes.checked_add(ref_len)?.checked_add(branch_wire_len(ex.arm))?;
         }
@@ -1288,6 +1311,7 @@ mod tests {
             None,
             0,
             1,
+            false,
         )
         .unwrap();
         // Must accurately charge Hit.reference (>8 KiB) + PerHitOut.reference (>8 KiB)
@@ -1329,6 +1353,7 @@ mod tests {
             collapse: None,
             query_vector: None,
             property_predicates: Vec::new(),
+            include_properties: false,
         };
         let without_qv = canonical_search_owned_bytes(&base);
 
@@ -1376,6 +1401,7 @@ mod tests {
             collapse: None,
             query_vector: None,
             property_predicates: Vec::new(),
+            include_properties: false,
         };
         // Exact pre-Slice-64 serialized JSON string pinned by `tests/hints_baseline.rs:114`.
         assert_eq!(

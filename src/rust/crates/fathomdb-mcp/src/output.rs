@@ -3,8 +3,11 @@
 //! structured mode (MR-071). Compact mode renders the same governed facts
 //! according to the explicit presentation census in the MCP interface.
 
+use std::collections::BTreeMap;
+
 use schemars::JsonSchema;
 use serde::Serialize;
+use serde_json::Value;
 
 use crate::error::ToolError;
 
@@ -464,6 +467,13 @@ pub struct Hit {
     /// Immutable artifact revision id (present when frozen search is requested).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub artifact_revision_id: Option<String>,
+    /// Bounded inline typed properties; present only when `include_properties: true`
+    /// and the record carries properties.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub properties: Option<BTreeMap<String, Value>>,
+    /// True when `properties` was truncated by per-record MCP bounds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub properties_cut: Option<bool>,
 }
 
 /// Opt-in per-stage retrieval timings in milliseconds (`ADR-0.8.39 #110`),
@@ -920,6 +930,13 @@ pub struct RecordOut {
     pub artifact_class: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_lifecycle_state: Option<String>,
+    /// Bounded inline typed properties; present only when `include_properties: true`
+    /// and the record carries properties.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub properties: Option<BTreeMap<String, Value>>,
+    /// True when `properties` was truncated by per-record MCP bounds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub properties_cut: Option<bool>,
 }
 
 /// One `fetch` item: a record or a per-item error (MR-052).
@@ -966,6 +983,13 @@ pub struct Target {
     pub terminal_edge_artifact_revision_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub terminal_edge_evidence_ref: Option<String>,
+    /// Bounded inline typed properties; present only when `include_properties: true`
+    /// and the record carries properties.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub properties: Option<BTreeMap<String, Value>>,
+    /// True when `properties` was truncated by per-record MCP bounds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub properties_cut: Option<bool>,
 }
 
 /// Engine-level reason a graph expansion result is incomplete (`ADR-0.8.39 #113`).

@@ -318,7 +318,7 @@ impl FathomServer {
 
     #[tool(
         name = "search",
-        description = "Search a store. Returns references (l:<logical id>), kinds, snippets of at most the configured snippet_bytes (each with snippet_anchor), provenance and scores in engine rank order, with completeness and degradation labels. mode \"text\" is lexical only; \"hybrid\" adds the vector arm. Optional query_vector supplies a compatible precomputed query vector (defaults mode to \"hybrid\" when mode is omitted, even without a runtime embedder; incompatible with mode \"text\"). Optional collapse ({collapse_by, max_per_group?}) bounds per-group rows over a fixed-100 list. Optional freeze: true or frozen_context binds exact evidence_refs. Both modes accept kind, source_type, status, created_after, attributes, and closed bounded F3 property_predicates ({key, op, value}, {key, op: \"in\", values}, or {op: \"and\"|\"or\", predicates}). Pass explain: true with include_timings: true in hybrid mode for per-stage timings_ms. The response fits max_tokens (bytes / 4; default 4000); when cut it carries a continuation: call search again with only that continuation (and optionally store, max_tokens, hints, highlights).",
+        description = "Search a store. Returns references (l:<logical id>), kinds, snippets of at most the configured snippet_bytes (each with snippet_anchor), provenance and scores in engine rank order, with completeness and degradation labels. mode \"text\" is lexical only; \"hybrid\" adds the vector arm. Optional query_vector supplies a compatible precomputed query vector (defaults mode to \"hybrid\" when mode is omitted, even without a runtime embedder; incompatible with mode \"text\"). Optional collapse ({collapse_by, max_per_group?}) bounds per-group rows over a fixed-100 list. Optional freeze: true or frozen_context binds exact evidence_refs. Optional include_properties: true returns bounded inline typed properties per hit. Both modes accept kind, source_type, status, created_after, attributes, and closed bounded F3 property_predicates ({key, op, value}, {key, op: \"in\", values}, or {op: \"and\"|\"or\", predicates}). Pass explain: true with include_timings: true in hybrid mode for per-stage timings_ms. The response fits max_tokens (bytes / 4; default 4000); when cut it carries a continuation: call search again with only that continuation (and optionally store, max_tokens, hints, highlights).",
         input_schema = input::<SearchArgs>(),
         output_schema = output::<SearchOutput>(),
         annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
@@ -333,7 +333,7 @@ impl FathomServer {
 
     #[tool(
         name = "fetch",
-        description = "Fetch full records for 1 to 50 l: references, or resolve 1 to 50 frozen evidence_refs / graph_evidence_refs under frozen_context, in request order, with per-item errors. Bodies are shortened (body_cut) to fit max_tokens (bytes / 4; default 4000).",
+        description = "Fetch full records for 1 to 50 l: references, or resolve 1 to 50 frozen evidence_refs / graph_evidence_refs under frozen_context, in request order, with per-item errors. Optional include_properties: true returns bounded inline typed properties for refs and evidence_refs. Bodies are shortened (body_cut) to fit max_tokens (bytes / 4; default 4000).",
         input_schema = input::<FetchArgs>(),
         output_schema = output::<FetchOutput>(),
         annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
@@ -348,7 +348,7 @@ impl FathomServer {
 
     #[tool(
         name = "expand",
-        description = "Follow graph edges from 1 to 10 l: references: direction out (default), in or both; max_depth 0 to 3 (default 1); limit 1 to 50 targets (default 20); optional edge_kinds, target_kinds, closed bounded F3 edge_predicates and target_predicates, frozen_context, cursor, and include_evidence_refs. Returns targets with hop counts, terminal edge kind, optional graph_evidence_ref, next_cursor, and bound.",
+        description = "Follow graph edges from 1 to 10 l: references: direction out (default), in or both; max_depth 0 to 3 (default 1); limit 1 to 50 targets (default 20); optional edge_kinds, target_kinds, closed bounded F3 edge_predicates and target_predicates, frozen_context, cursor, include_evidence_refs, and include_properties. Returns targets with hop counts, terminal edge kind, optional bounded properties, graph_evidence_ref, next_cursor, and bound.",
         input_schema = input::<ExpandArgs>(),
         output_schema = output::<ExpandOutput>(),
         annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
@@ -378,7 +378,7 @@ impl FathomServer {
 
     #[tool(
         name = "actuate",
-        description = "Commit an atomic strict-only ActuationBatchV1 (1..=128 operations: put_canonical_node, put_derived_node, put_derived_edge, register_source_dependency, transition_lifecycle, put_latest_state) under the store's bound caller scope, with caller operation_id idempotency and optional expected_write_boundary CAS check.",
+        description = "Commit an atomic strict-only ActuationBatchV1 (1..=128 operations: put_canonical_node, put_derived_node, put_derived_edge, register_source_dependency, transition_lifecycle, put_latest_state, activate_staged_source) under the store's bound caller scope, with caller operation_id idempotency and optional expected_write_boundary CAS check.",
         input_schema = input::<ActuateArgs>(),
         output_schema = output::<ActuateOutput>(),
         annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = true, open_world_hint = false)

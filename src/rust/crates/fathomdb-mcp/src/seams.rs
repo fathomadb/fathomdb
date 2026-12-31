@@ -549,6 +549,8 @@ pub fn prepare_search_page(input: &SearchPageInput) -> PreparedSearchPage {
                     ce_score: None,
                     evidence_ref: None,
                     artifact_revision_id: None,
+                    properties: None,
+                    properties_cut: None,
                 },
                 index as u64,
                 None,
@@ -571,6 +573,7 @@ pub fn prepare_search_page(input: &SearchPageInput) -> PreparedSearchPage {
         collapse: None,
         query_vector: None,
         property_predicates: Vec::new(),
+        include_properties: false,
     };
     let canonical_json = serde_json::to_string(&canonical).expect("serializes");
     PreparedSearchPage {

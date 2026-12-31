@@ -2124,31 +2124,40 @@ fn try_extract_reusable_node_vector(
     }
 
     let body_len_i64 = i64::try_from(new_body.len()).unwrap_or(-1);
-    let (span_count, span_vr, span_win, span_start, span_end, span_body_len): (
-        i64,
-        Option<i64>,
-        Option<i64>,
-        Option<i64>,
-        Option<i64>,
-        Option<i64>,
-    ) = tx
+    struct PriorSpanRow {
+        count: i64,
+        vector_rowid: Option<i64>,
+        window_number: Option<i64>,
+        byte_start: Option<i64>,
+        byte_end: Option<i64>,
+        body_length: Option<i64>,
+    }
+    let span = tx
         .prepare_cached(
             "SELECT COUNT(*), MIN(vector_rowid), MIN(window_number), MIN(byte_start), \
                     MIN(byte_end), MIN(body_length) \
              FROM _fathomdb_vector_spans WHERE write_cursor = ?1",
         )?
         .query_row([prior_cursor], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?))
+            Ok(PriorSpanRow {
+                count: row.get(0)?,
+                vector_rowid: row.get(1)?,
+                window_number: row.get(2)?,
+                byte_start: row.get(3)?,
+                byte_end: row.get(4)?,
+                body_length: row.get(5)?,
+            })
         })?;
-    if span_count != 1
-        || span_vr != Some(prior_cursor)
-        || span_win != Some(0)
-        || span_start != Some(0)
-        || span_body_len != Some(body_len_i64)
-        || span_end.is_some_and(|be| be < 0 || be > body_len_i64)
+    if span.count != 1
+        || span.vector_rowid != Some(prior_cursor)
+        || span.window_number != Some(0)
+        || span.byte_start != Some(0)
+        || span.body_length != Some(body_len_i64)
+        || span.byte_end.is_some_and(|be| be < 0 || be > body_len_i64)
     {
         return Ok(None);
     }
+    let span_end = span.byte_end;
 
     let loc_meta: Option<(String, String, String)> = tx
         .prepare_cached(

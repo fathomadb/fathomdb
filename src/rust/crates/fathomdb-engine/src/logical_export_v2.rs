@@ -4012,6 +4012,15 @@ fn rebuild_derived_projections_streaming(
     })?;
     let now_epoch = current_epoch_seconds();
 
+    struct NodeRebuildRow {
+        cursor: u64,
+        kind: String,
+        body: String,
+        row_kind: RowKind,
+        attr_projected: bool,
+        superseded: bool,
+        properties: Option<PropertyMap>,
+    }
     let mut last_node_cursor: i64 = 0;
     loop {
         let mut batch_rows = 0usize;
@@ -4022,15 +4031,7 @@ fn rebuild_derived_projections_streaming(
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(|err| LogicalExportV2Error::storage("begin node projection batch", err))?;
             while batch_rows < MAX_BATCH_ROWS && batch_bytes < MAX_BATCH_BYTES {
-                let next_node: Option<(
-                    u64,
-                    String,
-                    String,
-                    RowKind,
-                    bool,
-                    bool,
-                    Option<PropertyMap>,
-                )> = {
+                let next_node: Option<NodeRebuildRow> = {
                     let mut stmt = tx
                         .prepare_cached(
                             "SELECT write_cursor, kind, body, row_kind, superseded_at, state, properties \
@@ -4085,21 +4086,28 @@ fn rebuild_derived_projections_streaming(
                         })?;
                         let attr_projected = superseded_at.is_none() && state == "active";
                         last_node_cursor = cursor;
-                        Some((
-                            cursor as u64,
+                        Some(NodeRebuildRow {
+                            cursor: cursor as u64,
                             kind,
                             body,
                             row_kind,
                             attr_projected,
-                            superseded_at.is_some(),
+                            superseded: superseded_at.is_some(),
                             properties,
-                        ))
+                        })
                     } else {
                         None
                     }
                 };
-                let Some((cursor, kind, body, row_kind, attr_projected, superseded, properties)) =
-                    next_node
+                let Some(NodeRebuildRow {
+                    cursor,
+                    kind,
+                    body,
+                    row_kind,
+                    attr_projected,
+                    superseded,
+                    properties,
+                }) = next_node
                 else {
                     done = true;
                     break;

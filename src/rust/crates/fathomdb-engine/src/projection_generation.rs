@@ -1485,7 +1485,16 @@ pub(crate) fn dense_member_kind_at(
     cursor: u64,
     effective_at: i64,
 ) -> Result<Option<String>, EngineError> {
-    let node: Option<(String, String, String, Option<i64>, bool, bool, bool)> = connection
+    struct NodeDenseRow {
+        kind: String,
+        row_kind: String,
+        state: String,
+        superseded_at: Option<i64>,
+        registered: bool,
+        enrolled: bool,
+        edge_exists: bool,
+    }
+    let node: Option<NodeDenseRow> = connection
         .prepare_cached(
             "SELECT n.kind,n.row_kind,n.state,n.superseded_at,\
                     EXISTS(SELECT 1 FROM _fathomdb_artifact_revisions r \
@@ -1498,19 +1507,28 @@ pub(crate) fn dense_member_kind_at(
         )
         .map_err(|_| EngineError::Storage)?
         .query_row([cursor], |row| {
-            Ok((
-                row.get(0)?,
-                row.get(1)?,
-                row.get(2)?,
-                row.get(3)?,
-                row.get(4)?,
-                row.get(5)?,
-                row.get(6)?,
-            ))
+            Ok(NodeDenseRow {
+                kind: row.get(0)?,
+                row_kind: row.get(1)?,
+                state: row.get(2)?,
+                superseded_at: row.get(3)?,
+                registered: row.get(4)?,
+                enrolled: row.get(5)?,
+                edge_exists: row.get(6)?,
+            })
         })
         .optional()
         .map_err(|_| EngineError::Storage)?;
-    if let Some((kind, row_kind, state, superseded_at, registered, enrolled, edge_exists)) = node {
+    if let Some(NodeDenseRow {
+        kind,
+        row_kind,
+        state,
+        superseded_at,
+        registered,
+        enrolled,
+        edge_exists,
+    }) = node
+    {
         if edge_exists {
             return Err(corruption());
         }

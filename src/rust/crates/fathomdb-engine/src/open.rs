@@ -5126,7 +5126,7 @@ fn check_embedder_profile(
             },
         })
     })?;
-    let stored_retention = VectorRetentionMode::parse(&retention_raw).ok_or_else(|| {
+    let stored_retention = VectorRetentionMode::parse(&retention_raw).ok_or(
         EngineOpenError::Corruption(CorruptionDetail {
             kind: CorruptionKind::EmbedderIdentityDrift,
             stage: OpenStage::EmbedderIdentity,
@@ -5135,8 +5135,8 @@ fn check_embedder_profile(
                 code: "E_CORRUPT_EMBEDDER_IDENTITY",
                 doc_anchor: "design/recovery.md#embedder-identity-drift",
             },
-        })
-    })?;
+        }),
+    )?;
     if requested_vector_retention.is_some_and(|req| req != stored_retention) {
         return Err(EngineOpenError::EngineConfiguration(
             EngineConfigurationError::VectorRetentionMismatch,

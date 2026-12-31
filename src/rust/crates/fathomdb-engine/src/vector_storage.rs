@@ -436,7 +436,8 @@ fn backfill_node_vector_attrs(conn: &Connection, always_write: bool) -> rusqlite
         if batch.is_empty() {
             break;
         }
-        let mut by_chunk: std::collections::BTreeMap<i64, Vec<(usize, Vec<(String, String)>)>> =
+        type ChunkAttrBatch = Vec<(usize, Vec<(String, String)>)>;
+        let mut by_chunk: std::collections::BTreeMap<i64, ChunkAttrBatch> =
             std::collections::BTreeMap::new();
         for (rowid, chunk_id, slot_i64, body, props) in batch {
             after_rowid = rowid;

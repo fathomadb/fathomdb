@@ -479,7 +479,7 @@ fn read_search_in_tx<C: SearchOriginCapture>(
             true
         } else if view.view.include_superseded
             && crate::vector_storage::vector_retention_mode_on_conn(&tx)?
-                == crate::VectorRetentionMode::ActiveOnly
+                == crate::runtime_configuration::VectorRetentionMode::ActiveOnly
         {
             // O(1) short-circuit under ActiveOnly: superseded vectors are retired inline,
             // so historical dense recall always degrades cleanly to lexical + SoftFallback.

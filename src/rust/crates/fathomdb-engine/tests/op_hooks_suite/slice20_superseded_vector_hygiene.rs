@@ -43,10 +43,10 @@ impl DeterministicEmbedder {
         if text.contains("GDPR_CANARY_VEC") && self.dim == 8 {
             return vec![
                 0.1337_1337_f32,
-                -0.4242_4242_f32,
+                -0.424_242_4_f32,
                 0.9876_543_f32,
                 -0.1122_3344_f32,
-                0.5566_7788_f32,
+                0.556_677_9_f32,
                 -0.3141_5927_f32,
                 0.2718_2818_f32,
                 -0.8675_309_f32,
@@ -432,10 +432,10 @@ fn s20_p2_churn_lifted_cap_compaction_gdpr_canary_and_dpi() {
     // superseded canary f32 embedding may survive anywhere in the database file!
     let canary_vec_bytes: Vec<u8> = [
         0.1337_1337_f32,
-        -0.4242_4242_f32,
+        -0.424_242_4_f32,
         0.9876_543_f32,
         -0.1122_3344_f32,
-        0.5566_7788_f32,
+        0.556_677_9_f32,
         -0.3141_5927_f32,
         0.2718_2818_f32,
         -0.8675_309_f32,

@@ -271,8 +271,7 @@ pub(crate) use dependency::{
     apply_validated_source_dependency, canonical_dependency_generation, load_dependency_generation,
     reserve_dependency_generation, store_dependency_generation,
     stored_artifact_revision_id_is_valid, stored_source_id_is_valid, validate_dependency_chain,
-    validate_source_dependency_registration, DependencyProspectiveState, DependencyValidationMode,
-    ValidatedSourceDependencyRegistration,
+    DependencyProspectiveState, DependencyValidationMode, ValidatedSourceDependencyRegistration,
 };
 pub use dependency::{
     DependencyDerivedLookupV1, DependencyError, DependencyErrorReason, DependencyListV1,

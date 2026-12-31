@@ -1692,6 +1692,7 @@ fn simulate_request(
     request: &ActuationBatchV1,
     base_cursor: u64,
     provenance_row_cap: u64,
+    enable_source_cache: bool,
 ) -> Result<Option<Refusal>, EngineError> {
     connection
         .execute_batch("SAVEPOINT fathomdb_actuation_validation")
@@ -1699,6 +1700,8 @@ fn simulate_request(
     let outcome = (|| {
         let mut next_cursor = base_cursor;
         let mut affected = BTreeSet::new();
+        let mut sim_source_cache =
+            enable_source_cache.then(crate::dependency::SourceBodyCache::new);
         for (index, operation) in request.operations.iter().enumerate() {
             match operation {
                 ActuationOperationV1::PutCanonicalNode(node)
@@ -1739,8 +1742,27 @@ fn simulate_request(
                         None,
                         None,
                         None,
+                        sim_source_cache.as_mut(),
                     ) {
                         Ok(_) => {
+                            if let Some(cache) = sim_source_cache.as_mut() {
+                                if expected_role {
+                                    crate::dependency::invalidate_source_body_cache(
+                                        cache,
+                                        scope,
+                                        Some(node.provenance.artifact_revision_id.as_str()),
+                                        node.logical_id.as_deref(),
+                                    );
+                                    if let Some(prev) = previous.as_deref() {
+                                        crate::dependency::invalidate_source_body_cache(
+                                            cache,
+                                            scope,
+                                            Some(prev),
+                                            None,
+                                        );
+                                    }
+                                }
+                            }
                             next_cursor = next_cursor.saturating_add(1);
                             affected
                                 .insert(node.provenance.artifact_revision_id.as_str().to_string());
@@ -1792,6 +1814,7 @@ fn simulate_request(
                         None,
                         None,
                         None,
+                        sim_source_cache.as_mut(),
                     ) {
                         Ok(_) => {
                             next_cursor = next_cursor.saturating_add(1);
@@ -1822,19 +1845,21 @@ fn simulate_request(
                 }
                 ActuationOperationV1::RegisterSourceDependency(dependency) => {
                     let prospective = DependencyProspectiveState::default();
-                    let validated = match validate_source_dependency_registration(
-                        connection,
-                        scope,
-                        dependency.clone(),
-                        &prospective,
-                    ) {
-                        Ok(validated) => validated,
-                        Err(error) => {
-                            let field =
-                                missing_dependency_field(connection, scope, dependency).ok();
-                            return map_domain_error(error, index, operation, field).map(Some);
-                        }
-                    };
+                    let validated =
+                        match crate::dependency::validate_source_dependency_registration_with_cache(
+                            connection,
+                            scope,
+                            dependency.clone(),
+                            &prospective,
+                            sim_source_cache.as_mut(),
+                        ) {
+                            Ok(validated) => validated,
+                            Err(error) => {
+                                let field =
+                                    missing_dependency_field(connection, scope, dependency).ok();
+                                return map_domain_error(error, index, operation, field).map(Some);
+                            }
+                        };
                     apply_validated_source_dependency(connection, scope, &validated, 1)?;
                 }
                 ActuationOperationV1::TransitionLifecycle(lifecycle) => {
@@ -1846,6 +1871,14 @@ fn simulate_request(
                         dependency_closure::SoftClosureMode::Proving,
                     ) {
                         Ok(outcome) => {
+                            if let Some(cache) = sim_source_cache.as_mut() {
+                                crate::dependency::invalidate_source_body_cache(
+                                    cache,
+                                    scope,
+                                    Some(&outcome.revision),
+                                    Some(&lifecycle.logical_id),
+                                );
+                            }
                             affected.insert(outcome.revision);
                             if affected.len() > MAX_AFFECTED_REVISIONS {
                                 return Ok(Some(Refusal {
@@ -1891,6 +1924,7 @@ fn simulate_request(
                         &[],
                         dependency_closure::SoftClosureMode::Proving,
                         CommitEndpointValidationMode::DeferredToActuationSimulation,
+                        None,
                         None,
                         None,
                         None,
@@ -2417,6 +2451,7 @@ impl Engine {
             request,
             validation_base,
             self.provenance_row_cap.load(Ordering::Relaxed),
+            coalesce_visibility,
         )? {
             let receipt = receipt_for_refusal(request, digest.to_string(), refusal);
             store_receipt(&tx, scope, &receipt, request.operations.len())?;
@@ -2518,6 +2553,8 @@ impl Engine {
         let mut refusal = None;
         let mut vector_enrolment_applied = false;
         let mut unstranded = false;
+        let mut exec_source_cache =
+            coalesce_visibility.then(crate::dependency::SourceBodyCache::new);
 
         for (index, operation) in request.operations.iter().enumerate() {
             let outcome: Result<(), RefusalOrInfrastructure> = (|| match operation {
@@ -2567,8 +2604,27 @@ impl Engine {
                             coalesce_visibility.then_some(&mut visibility_delta),
                             None,
                             None,
+                            exec_source_cache.as_mut(),
                         ) {
                             Ok((_, repaired, closure_ids)) => {
+                                if let Some(cache) = exec_source_cache.as_mut() {
+                                    if expected_role {
+                                        crate::dependency::invalidate_source_body_cache(
+                                            cache,
+                                            scope,
+                                            Some(node.provenance.artifact_revision_id.as_str()),
+                                            node.logical_id.as_deref(),
+                                        );
+                                        if let Some(prev) = previous.as_deref() {
+                                            crate::dependency::invalidate_source_body_cache(
+                                                cache,
+                                                scope,
+                                                Some(prev),
+                                                None,
+                                            );
+                                        }
+                                    }
+                                }
                                 unstranded |= repaired;
                                 closure_operation_ids.extend(closure_ids);
                                 next_cursor += 1;
@@ -2640,6 +2696,7 @@ impl Engine {
                         coalesce_visibility.then_some(&mut visibility_delta),
                         None,
                         None,
+                        exec_source_cache.as_mut(),
                     ) {
                         Ok((_, repaired, closure_ids)) => {
                             unstranded |= repaired;
@@ -2691,18 +2748,20 @@ impl Engine {
                 }
                 ActuationOperationV1::RegisterSourceDependency(dependency) => {
                     let prospective = DependencyProspectiveState::default();
-                    let validated = validate_source_dependency_registration(
-                        &tx,
-                        scope,
-                        dependency.clone(),
-                        &prospective,
-                    )
-                    .map_err(|error| {
-                        let field = missing_dependency_field(&tx, scope, dependency).ok();
-                        map_domain_error(error, index, operation, field)
-                            .map(RefusalOrInfrastructure::Refusal)
-                            .unwrap_or_else(RefusalOrInfrastructure::Infrastructure)
-                    })?;
+                    let validated =
+                        crate::dependency::validate_source_dependency_registration_with_cache(
+                            &tx,
+                            scope,
+                            dependency.clone(),
+                            &prospective,
+                            exec_source_cache.as_mut(),
+                        )
+                        .map_err(|error| {
+                            let field = missing_dependency_field(&tx, scope, dependency).ok();
+                            map_domain_error(error, index, operation, field)
+                                .map(RefusalOrInfrastructure::Refusal)
+                                .unwrap_or_else(RefusalOrInfrastructure::Infrastructure)
+                        })?;
                     match validated {
                         ValidatedSourceDependencyRegistration::Replay(_)
                         | ValidatedSourceDependencyRegistration::ProspectiveReplay => Ok(()),
@@ -2752,6 +2811,14 @@ impl Engine {
                         dependency_closure::SoftClosureMode::Proving,
                     ) {
                         Ok(outcome) => {
+                            if let Some(cache) = exec_source_cache.as_mut() {
+                                crate::dependency::invalidate_source_body_cache(
+                                    cache,
+                                    scope,
+                                    Some(&outcome.revision),
+                                    Some(&lifecycle.logical_id),
+                                );
+                            }
                             unstranded |= outcome.reopened;
                             if coalesce_visibility {
                                 visibility_delta.record_destructive(scope);
@@ -2839,6 +2906,7 @@ impl Engine {
                         dependency_closure::SoftClosureMode::Proving,
                         CommitEndpointValidationMode::DeferredToActuationSimulation,
                         coalesce_visibility.then_some(&mut visibility_delta),
+                        None,
                         None,
                         None,
                     ) {

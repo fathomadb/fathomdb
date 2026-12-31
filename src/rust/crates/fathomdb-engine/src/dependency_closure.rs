@@ -385,26 +385,25 @@ pub(crate) fn physical_dependents_for_sources(
     for source_revision in source_revisions {
         let dependents = direct_dependents(connection, scope, source_revision)?;
         if !dependents.is_empty() {
-            // Hash the canonical source body ONCE when a source has multiple
-            // derived dependents instead of re-hashing it for every chunk.
-            let verified_owned = if dependents.len() > 1 {
-                crate::dependency::load_cached_source_body_hash(connection, scope, source_revision)
+            // Verify and hash the canonical source ONCE when a source has multiple
+            // derived dependents instead of re-reading/re-hashing it for every chunk.
+            let cached_source = if dependents.len() > 1 {
+                crate::dependency::try_load_verified_persisted_source(
+                    connection,
+                    scope,
+                    source_revision,
+                )
             } else {
                 None
             };
-            let verified_ref =
-                verified_owned.as_ref().map(|(body, sha)| crate::dependency::VerifiedSourceBody {
-                    body: body.as_str(),
-                    sha256_hex: sha.as_str(),
-                });
             for dependent in &dependents {
-                crate::dependency::validate_dependency_chain_with_verified_hash(
+                crate::dependency::validate_dependency_chain_with_cached_source(
                     connection,
                     scope,
                     source_revision,
                     &dependent.revision_id,
                     DependencyValidationMode::Persisted,
-                    verified_ref,
+                    cached_source.as_ref(),
                 )?;
             }
             result.push((
@@ -1883,6 +1882,8 @@ fn direct_dependents(
     Ok(rows)
 }
 
+const SOFT_CLOSURE_BATCH_CHUNK: usize = 4096;
+
 fn apply_soft_effects(
     connection: &Connection,
     scope: &str,
@@ -1890,32 +1891,60 @@ fn apply_soft_effects(
     boundary: u64,
 ) -> Result<(), EngineError> {
     let boundary = i64::try_from(boundary).map_err(|_| EngineError::Storage)?;
+    let mut node_cursors = Vec::new();
+    let mut edge_cursors = Vec::new();
+    let mut all_cursors = Vec::with_capacity(dependents.len());
+    // Pre-validate every artifact_class before mutating any row.
     for dependent in dependents {
         match dependent.artifact_class.as_str() {
-            "node" => {
-                connection
-                    .execute(
-                        "UPDATE canonical_nodes SET state='deleted',reason='source_lifecycle' \
-                         WHERE scope=?1 AND write_cursor=?2 AND superseded_at IS NULL AND state='active'",
-                        params![scope, dependent.write_cursor],
-                    )
-                    .map_err(|_| EngineError::Storage)?;
-                erase_row_projections(connection, dependent.write_cursor)
-                    .map_err(|_| EngineError::Storage)?;
-            }
-            "edge" => {
-                connection
-                    .execute(
-                        "UPDATE canonical_edges SET superseded_at=?1 \
-                         WHERE scope=?2 AND write_cursor=?3 AND superseded_at IS NULL",
-                        params![boundary, scope, dependent.write_cursor],
-                    )
-                    .map_err(|_| EngineError::Storage)?;
-                erase_row_projections(connection, dependent.write_cursor)
-                    .map_err(|_| EngineError::Storage)?;
-            }
+            "node" => node_cursors.push(dependent.write_cursor),
+            "edge" => edge_cursors.push(dependent.write_cursor),
             _ => return Err(EngineError::Storage),
         }
+        all_cursors.push(dependent.write_cursor);
+    }
+    node_cursors.sort_unstable();
+    node_cursors.dedup();
+    edge_cursors.sort_unstable();
+    edge_cursors.dedup();
+    all_cursors.sort_unstable();
+    all_cursors.dedup();
+
+    for chunk in node_cursors.chunks(SOFT_CLOSURE_BATCH_CHUNK) {
+        let encoded = serde_json::to_string(chunk).map_err(|_| EngineError::Storage)?;
+        connection
+            .prepare_cached(
+                "UPDATE canonical_nodes \
+                 SET state='deleted', reason='source_lifecycle' \
+                 WHERE scope=?1 \
+                   AND write_cursor IN (SELECT value FROM json_each(?2)) \
+                   AND superseded_at IS NULL \
+                   AND state IN ('active', 'pending')",
+            )
+            .map_err(|_| EngineError::Storage)?
+            .execute(params![scope, &encoded])
+            .map_err(|_| EngineError::Storage)?;
+    }
+    for chunk in edge_cursors.chunks(SOFT_CLOSURE_BATCH_CHUNK) {
+        let encoded = serde_json::to_string(chunk).map_err(|_| EngineError::Storage)?;
+        connection
+            .prepare_cached(
+                "UPDATE canonical_edges \
+                 SET superseded_at=?1 \
+                 WHERE scope=?2 \
+                   AND write_cursor IN (SELECT value FROM json_each(?3)) \
+                   AND superseded_at IS NULL",
+            )
+            .map_err(|_| EngineError::Storage)?
+            .execute(params![boundary, scope, &encoded])
+            .map_err(|_| EngineError::Storage)?;
+    }
+    for chunk in all_cursors.chunks(SOFT_CLOSURE_BATCH_CHUNK) {
+        erase_row_projections(
+            connection,
+            crate::projection_registry::EraseTargets::Many(chunk.to_vec()),
+        )
+        .map_err(|_| EngineError::Storage)?;
     }
     Ok(())
 }
@@ -1934,7 +1963,7 @@ fn soft_proof(
              JOIN _fathomdb_source_links l ON l.scope=d.scope AND l.artifact_revision_id=d.derived_revision_id \
              JOIN _fathomdb_artifact_revisions r ON r.scope=d.scope AND r.revision_id=d.derived_revision_id \
              JOIN canonical_nodes n ON n.scope=r.scope AND n.write_cursor=r.write_cursor \
-             WHERE d.scope=?1 AND l.source_revision_id=?2 AND n.superseded_at IS NULL AND n.state='active'",
+             WHERE d.scope=?1 AND l.source_revision_id=?2 AND n.superseded_at IS NULL AND n.state IN ('active', 'pending')",
             params![scope, source_revision_id],
             |row| row.get(0),
         )
@@ -1963,15 +1992,27 @@ fn soft_proof(
             |row| row.get(0),
         )
         .map_err(|_| EngineError::Storage)?;
+    let mut cursors: Vec<i64> = dependents.iter().map(|d| d.write_cursor).collect();
+    cursors.sort_unstable();
+    cursors.dedup();
     let mut projection_rows = 0_i64;
-    for dependent in &dependents {
+    for chunk in cursors.chunks(SOFT_CLOSURE_BATCH_CHUNK) {
+        let encoded = serde_json::to_string(chunk).map_err(|_| EngineError::Storage)?;
         for projection in ROW_OWNED_PROJECTIONS.iter() {
-            let sql = format!(
-                "SELECT COUNT(*) FROM {} WHERE {}=?1",
-                projection.table, projection.cursor_column
-            );
+            let sql = if projection.table == "canonical_property_values" {
+                "SELECT COUNT(*) FROM canonical_property_values \
+                 WHERE entity_class IN ('node', 'edge') \
+                   AND write_cursor IN (SELECT value FROM json_each(?1))"
+                    .to_string()
+            } else {
+                format!(
+                    "SELECT COUNT(*) FROM {} WHERE {} IN (SELECT value FROM json_each(?1))",
+                    projection.table, projection.cursor_column
+                )
+            };
             let count: i64 = connection
-                .query_row(&sql, [dependent.write_cursor], |row| row.get(0))
+                .prepare_cached(&sql)
+                .and_then(|mut s| s.query_row([&encoded], |row| row.get(0)))
                 .map_err(|_| EngineError::Storage)?;
             projection_rows = projection_rows.saturating_add(count);
         }
@@ -2026,13 +2067,19 @@ pub(crate) fn admit_soft_closure(
     if dependents.is_empty() {
         return Ok(None);
     }
+    let cached_source = crate::dependency::try_load_verified_persisted_source(
+        connection,
+        scope,
+        source_revision_id,
+    );
     for dependent in &dependents {
-        validate_dependency_chain(
+        crate::dependency::validate_dependency_chain_with_cached_source(
             connection,
             scope,
             source_revision_id,
             &dependent.revision_id,
             DependencyValidationMode::Persisted,
+            cached_source.as_ref(),
         )?;
     }
     let admitted_generation = load_dependency_generation(connection)?;

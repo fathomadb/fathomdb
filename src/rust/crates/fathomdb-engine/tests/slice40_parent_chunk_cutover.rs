@@ -7,28 +7,32 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, RwLock};
 
 use fathomdb_embedder_api::{Embedder, EmbedderError, EmbedderIdentity, Vector};
 use fathomdb_engine::{
     set_slice41_sql_trace_enabled_for_test, take_slice41_sql_trace_for_test, ActuationBatchV1,
-    ActuationOperationV1, ActuationOutcomeV1, ArtifactRevisionId, CanonicalHash, CeSearchOptions,
-    CollapseOptions, Engine, GraphArmOptions, InitialState, LifecycleState, ProjectionFts,
-    ProjectionRole, ProjectionSpec, ProjectionVector, PropertyEntityClass, PropertyMap,
-    PropertyValue, ProvenancedNodeV1, ReadView, SearchResult, SoftFallbackBranch,
-    SourceDependencyRegistrationV1, SourceId, SourceLocator, SourceRevisionId, SourceVersionId,
-    WriteProvenanceV1,
+    ActuationOperationV1, ActuationOutcomeV1, ActuationRefusalReasonV1, ArtifactRevisionId,
+    CanonicalHash, CeSearchOptions, ClosureLookupV1, ClosurePhaseV1, CollapseOptions,
+    EmbedderChoice, Engine, EngineError, GraphArmOptions, InitialState, LifecycleActuationV1,
+    LifecycleState, ProjectionFts, ProjectionRole, ProjectionSpec, ProjectionVector,
+    PropertyEntityClass, PropertyMap, PropertyValue, ProvenancedNodeV1, ReadView, SearchResult,
+    SoftFallbackBranch, SourceDependencyRegistrationV1, SourceId, SourceLocator, SourceRevisionId,
+    SourceVersionId, WriteProvenanceV1,
 };
 use fathomdb_schema::SQLITE_SUFFIX;
 use rusqlite::Connection;
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
-static TRACE_LOCK: Mutex<()> = Mutex::new(());
+static TRACE_LOCK: RwLock<()> = RwLock::new(());
 
-#[allow(dead_code)]
-fn lock_trace() -> std::sync::MutexGuard<'static, ()> {
-    TRACE_LOCK.lock().unwrap_or_else(|p| p.into_inner())
+fn lock_non_trace() -> std::sync::RwLockReadGuard<'static, ()> {
+    TRACE_LOCK.read().unwrap_or_else(|p| p.into_inner())
+}
+
+fn lock_trace() -> std::sync::RwLockWriteGuard<'static, ()> {
+    TRACE_LOCK.write().unwrap_or_else(|p| p.into_inner())
 }
 
 #[allow(dead_code)]
@@ -236,6 +240,7 @@ fn dep_reg(dep_id: &str, src_rev: &str, derived_rev: &str) -> SourceDependencyRe
 
 #[test]
 fn w40_1_p0_superseded_parent_keeps_scope_dense_search_active_with_zero_v1_leakage() {
+    let _no_trace = lock_non_trace();
     let dir = TempDir::new().unwrap();
     let path = db_path(&dir, "w40_1_p0");
     let engine = open_semantic(&path);
@@ -411,6 +416,7 @@ fn w40_1_p0_superseded_parent_keeps_scope_dense_search_active_with_zero_v1_leaka
 
 #[test]
 fn w40_1_fail_closed_invariants_and_eqp_index_seeks() {
+    let _no_trace = lock_non_trace();
     let dir = TempDir::new().unwrap();
     let path = db_path(&dir, "w40_1_fail_closed");
     let engine = open_semantic(&path);
@@ -641,4 +647,382 @@ fn w40_1_fail_closed_invariants_and_eqp_index_seeks() {
             "{phase} EQP did not use index seek on own:\n{joined}"
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// W40-2: Hoisted VerifiedPersistedSource, per-batch cache, batched soft_effects
+//        & 9-query soft_proof
+// ---------------------------------------------------------------------------
+
+#[test]
+fn w40_2_soft_proof_query_count_bound_and_batched_soft_closure_parity() {
+    let _guard = lock_trace();
+    let dir = TempDir::new().unwrap();
+    let path = db_path(&dir, "w40_2_soft_proof");
+    let engine = open_semantic(&path);
+    configure_parent_id_projection(&engine);
+
+    let parent_body = "A".repeat(100 * 1024);
+    let r0 = engine
+        .actuate(
+            ActuationBatchV1::new(
+                "w40-2-parent",
+                vec![ActuationOperationV1::PutCanonicalNode(canonical_node(
+                    "big-parent",
+                    "big-parent-v1",
+                    "big-ver-v1",
+                    "src-big",
+                    &parent_body,
+                    InitialState::Active,
+                    None,
+                ))],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(r0.outcome, ActuationOutcomeV1::Committed);
+
+    // Stage 200 derived chunks + 200 dependencies across 4 batches (100 ops each).
+    for batch_idx in 0..4usize {
+        let mut ops = Vec::with_capacity(100);
+        for j in 0..50usize {
+            let idx = batch_idx * 50 + j;
+            let c_lid = format!("big-chunk-{idx}");
+            let c_rev = format!("big-chunk-rev-{idx}");
+            ops.push(ActuationOperationV1::PutDerivedNode(derived_chunk(
+                &c_lid,
+                &c_rev,
+                "big-parent-v1",
+                "big-ver-v1",
+                "src-big",
+                "big-parent",
+                &format!("chunk {idx} body topic0"),
+                &parent_body,
+                InitialState::Active,
+            )));
+            ops.push(ActuationOperationV1::RegisterSourceDependency(dep_reg(
+                &format!("big-dep-{idx}"),
+                "big-parent-v1",
+                &c_rev,
+            )));
+        }
+        let rec = engine
+            .actuate(ActuationBatchV1::new(format!("w40-2-chunks-{batch_idx}"), ops).unwrap())
+            .unwrap();
+        assert_eq!(rec.outcome, ActuationOutcomeV1::Committed);
+    }
+    engine.drain(30_000).unwrap();
+
+    // Supersede parent_v1 and trace SQL statements executed during soft closure & soft_proof.
+    let trace = SqlTraceGuard::start();
+    let sup = engine
+        .actuate(
+            ActuationBatchV1::new(
+                "w40-2-supersede",
+                vec![ActuationOperationV1::PutCanonicalNode(canonical_node(
+                    "big-parent",
+                    "big-parent-v2",
+                    "big-ver-v2",
+                    "src-big",
+                    "replacement parent body",
+                    InitialState::Active,
+                    None,
+                ))],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    let sqls = trace.take();
+    assert_eq!(sup.outcome, ActuationOutcomeV1::CommittedClosurePending);
+    assert_eq!(sup.closure_operation_ids.len(), 1);
+
+    // Count SELECT COUNT(*) queries emitted by soft_proof (excluding write_commit's
+    // provenance_row_cap checks on _fathomdb_artifact_revisions / _fathomdb_source_links
+    // that run once in simulate and once in execute for the replacement PutCanonicalNode).
+    let soft_proof_count_queries = sqls
+        .iter()
+        .filter(|s| {
+            s.contains("SELECT COUNT(*)")
+                && (s.contains("FROM _fathomdb_source_dependencies") || s.contains("json_each"))
+        })
+        .count();
+    assert!(
+        soft_proof_count_queries <= 15,
+        "soft_proof should execute <= 15 batched SELECT COUNT(*) queries (3 canonical/dep + ROW_OWNED_PROJECTIONS), got {soft_proof_count_queries}"
+    );
+    // And verify total SELECT COUNT(*) across the entire 200-chunk supersede + finalize_soft_closure
+    // stays O(1) (16 = 4 provenance_row_cap + 12 soft_proof; down from 1,807 on baseline!).
+    let total_count_star_queries = sqls.iter().filter(|s| s.contains("SELECT COUNT(*)")).count();
+    assert!(
+        total_count_star_queries <= 20,
+        "total SELECT COUNT(*) during 200-chunk supersede should be O(1) <= 20, got {total_count_star_queries}"
+    );
+
+    // Verify ClosureProofV1 is complete and exact.
+    let status = engine
+        .read_dependency_closure(ClosureLookupV1::new(&sup.closure_operation_ids[0]).unwrap())
+        .unwrap()
+        .expect("closure status present");
+    assert_eq!(status.phase, ClosurePhaseV1::Complete);
+    assert_eq!(status.affected_count, 200);
+    let proof = status.proof.expect("proof present");
+    assert_eq!(proof.current_active_dependent_nodes, 0);
+    assert_eq!(proof.current_derived_edges, 0);
+    assert_eq!(proof.view_eligible_dependents, 0);
+    assert_eq!(proof.ownerless_projection_rows, 0);
+    assert_eq!(proof.post_admission_registrations, 0);
+    engine.close().unwrap();
+
+    // Fault-detection parity: corrupt hash, missing self-link, missing version, tampered derived link.
+    for fault in
+        ["corrupt_parent_hash", "missing_self_link", "missing_version", "tampered_derived_link"]
+    {
+        let fdir = TempDir::new().unwrap();
+        let fpath = db_path(&fdir, fault);
+        let eng = Engine::open_with_choice(&fpath, EmbedderChoice::None).unwrap().engine;
+        let body = "fault parent body";
+        let ops = vec![
+            ActuationOperationV1::PutCanonicalNode(canonical_node(
+                "fp",
+                "fp-v1",
+                "fv-1",
+                "src-f",
+                body,
+                InitialState::Active,
+                None,
+            )),
+            ActuationOperationV1::PutDerivedNode(derived_chunk(
+                "fc-0",
+                "fc-rev-0",
+                "fp-v1",
+                "fv-1",
+                "src-f",
+                "fp",
+                "fc body 0",
+                body,
+                InitialState::Active,
+            )),
+            ActuationOperationV1::RegisterSourceDependency(dep_reg("fd-0", "fp-v1", "fc-rev-0")),
+            ActuationOperationV1::PutDerivedNode(derived_chunk(
+                "fc-1",
+                "fc-rev-1",
+                "fp-v1",
+                "fv-1",
+                "src-f",
+                "fp",
+                "fc body 1",
+                body,
+                InitialState::Active,
+            )),
+            ActuationOperationV1::RegisterSourceDependency(dep_reg("fd-1", "fp-v1", "fc-rev-1")),
+        ];
+        eng.actuate(ActuationBatchV1::new("seed-fault", ops).unwrap()).unwrap();
+        eng.close().unwrap();
+        {
+            let conn = Connection::open(&fpath).unwrap();
+            match fault {
+                "corrupt_parent_hash" => {
+                    conn.execute(
+                        "UPDATE _fathomdb_source_links SET hash_digest = ?1 WHERE artifact_revision_id = 'fp-v1'",
+                        ["0".repeat(64)],
+                    )
+                    .unwrap();
+                }
+                "missing_self_link" => {
+                    conn.execute(
+                        "DELETE FROM _fathomdb_source_links WHERE artifact_revision_id = 'fp-v1'",
+                        [],
+                    )
+                    .unwrap();
+                }
+                "missing_version" => {
+                    conn.execute(
+                        "DELETE FROM _fathomdb_source_versions WHERE source_revision_id = 'fp-v1'",
+                        [],
+                    )
+                    .unwrap();
+                }
+                "tampered_derived_link" => {
+                    conn.execute(
+                        "UPDATE _fathomdb_source_links SET hash_digest = ?1 WHERE artifact_revision_id = 'fc-rev-1'",
+                        ["f".repeat(64)],
+                    )
+                    .unwrap();
+                }
+                _ => unreachable!(),
+            }
+        }
+        let eng = Engine::open_with_choice(&fpath, EmbedderChoice::None).unwrap().engine;
+        let err = eng.transition("fp", LifecycleState::Deleted, Some("retire".into())).unwrap_err();
+        assert!(
+            matches!(err, EngineError::Storage),
+            "fault={fault} must fail closed with EngineError::Storage, got {err:?}"
+        );
+        eng.close().unwrap();
+    }
+}
+
+#[test]
+fn w40_2_batch_cache_invalidation_and_custom_trigger_bypass() {
+    let _guard = lock_trace();
+    let dir = TempDir::new().unwrap();
+    let path = db_path(&dir, "w40_2_batch_cache");
+    let engine = Engine::open_with_choice(&path, EmbedderChoice::None).unwrap().engine;
+
+    let body = "B".repeat(32 * 1024);
+    // 1. Same-batch mutation invalidation: write parent, write chunk1 + dep, delete parent,
+    //    then try to write chunk2 referencing the now-deleted parent -> MUST refuse cleanly.
+    let ops = vec![
+        ActuationOperationV1::PutCanonicalNode(canonical_node(
+            "p-mut",
+            "p-mut-v1",
+            "p-mut-ver-1",
+            "src-mut",
+            &body,
+            InitialState::Active,
+            None,
+        )),
+        ActuationOperationV1::PutDerivedNode(derived_chunk(
+            "c-mut-1",
+            "c-mut-rev-1",
+            "p-mut-v1",
+            "p-mut-ver-1",
+            "src-mut",
+            "p-mut",
+            "chunk 1",
+            &body,
+            InitialState::Active,
+        )),
+        ActuationOperationV1::RegisterSourceDependency(dep_reg(
+            "d-mut-1",
+            "p-mut-v1",
+            "c-mut-rev-1",
+        )),
+        ActuationOperationV1::TransitionLifecycle(
+            LifecycleActuationV1::new(
+                "p-mut",
+                ArtifactRevisionId::new("p-mut-v1").unwrap(),
+                LifecycleState::Deleted,
+                Some("retire mid-batch".into()),
+            )
+            .unwrap(),
+        ),
+        ActuationOperationV1::PutDerivedNode(derived_chunk(
+            "c-mut-2",
+            "c-mut-rev-2",
+            "p-mut-v1",
+            "p-mut-ver-1",
+            "src-mut",
+            "p-mut",
+            "chunk 2",
+            &body,
+            InitialState::Active,
+        )),
+    ];
+    let receipt = engine.actuate(ActuationBatchV1::new("mut-invalidate", ops).unwrap()).unwrap();
+    assert_eq!(receipt.outcome, ActuationOutcomeV1::Refused);
+    assert_eq!(receipt.refused_operation_index, Some(4));
+    assert_eq!(receipt.reason_codes, vec![ActuationRefusalReasonV1::WriteRefused]);
+
+    // 2. Verify batch cache deduplicates parent canonical_nodes body loads across 40 chunks.
+    let p_ok = engine
+        .actuate(
+            ActuationBatchV1::new(
+                "cache-parent",
+                vec![ActuationOperationV1::PutCanonicalNode(canonical_node(
+                    "p-cache",
+                    "p-cache-v1",
+                    "p-cache-ver-1",
+                    "src-cache",
+                    &body,
+                    InitialState::Active,
+                    None,
+                ))],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(p_ok.outcome, ActuationOutcomeV1::Committed);
+
+    let mut batch_ops = Vec::with_capacity(80);
+    for i in 0..40usize {
+        batch_ops.push(ActuationOperationV1::PutDerivedNode(derived_chunk(
+            &format!("c-cache-{i}"),
+            &format!("c-cache-rev-{i}"),
+            "p-cache-v1",
+            "p-cache-ver-1",
+            "src-cache",
+            "p-cache",
+            &format!("cached chunk {i}"),
+            &body,
+            InitialState::Active,
+        )));
+        batch_ops.push(ActuationOperationV1::RegisterSourceDependency(dep_reg(
+            &format!("d-cache-{i}"),
+            "p-cache-v1",
+            &format!("c-cache-rev-{i}"),
+        )));
+    }
+    let trace = SqlTraceGuard::start();
+    let rec = engine.actuate(ActuationBatchV1::new("cache-batch", batch_ops).unwrap()).unwrap();
+    let sqls = trace.take();
+    assert_eq!(rec.outcome, ActuationOutcomeV1::Committed);
+    let source_version_lookups = sqls
+        .iter()
+        .filter(|s| {
+            s.contains("FROM _fathomdb_source_versions") && s.contains("source_revision_id")
+        })
+        .count();
+    // Without per-batch cache: 40 (simulate) + 40 (execute) = 80 lookups just in RegisterSourceDependency!
+    // With per-batch cache: <= 6 lookups total across simulate + execute.
+    assert!(
+        source_version_lookups <= 6,
+        "expected per-batch VerifiedPersistedSource cache to bound _fathomdb_source_versions lookups to <= 6, got {source_version_lookups}"
+    );
+    engine.close().unwrap();
+
+    // 3. Custom trigger sets `!coalesce_visibility` -> batch cache MUST be disabled (None).
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER custom_audit_trigger AFTER INSERT ON canonical_nodes \
+             BEGIN SELECT 1; END;",
+        )
+        .unwrap();
+    }
+    let engine = Engine::open_with_choice(&path, EmbedderChoice::None).unwrap().engine;
+    let mut trig_ops = Vec::new();
+    for i in 0..10usize {
+        trig_ops.push(ActuationOperationV1::PutDerivedNode(derived_chunk(
+            &format!("c-trig-{i}"),
+            &format!("c-trig-rev-{i}"),
+            "p-cache-v1",
+            "p-cache-ver-1",
+            "src-cache",
+            "p-cache",
+            &format!("trig chunk {i}"),
+            &body,
+            InitialState::Active,
+        )));
+        trig_ops.push(ActuationOperationV1::RegisterSourceDependency(dep_reg(
+            &format!("d-trig-{i}"),
+            "p-cache-v1",
+            &format!("c-trig-rev-{i}"),
+        )));
+    }
+    let trace2 = SqlTraceGuard::start();
+    let trig_rec = engine.actuate(ActuationBatchV1::new("trig-batch", trig_ops).unwrap()).unwrap();
+    let trig_sqls = trace2.take();
+    assert_eq!(trig_rec.outcome, ActuationOutcomeV1::Committed);
+    let trig_sv_lookups = trig_sqls
+        .iter()
+        .filter(|s| {
+            s.contains("FROM _fathomdb_source_versions") && s.contains("source_revision_id")
+        })
+        .count();
+    assert!(
+        trig_sv_lookups >= 20,
+        "custom trigger (!coalesce_visibility) MUST disable batch cache; expected >= 20 uncached lookups, got {trig_sv_lookups}"
+    );
+    engine.close().unwrap();
 }

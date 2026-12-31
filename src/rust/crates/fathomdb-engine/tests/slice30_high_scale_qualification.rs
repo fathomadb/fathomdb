@@ -187,7 +187,7 @@ fn slice30_100k_nodes_1m_edges_100k_vectors_high_scale_qualification() {
             ("superhub-130k", "scale superhub 130k node"),
             ("hub-25000", "unique_scale_qual_hub25k_anchor_token"),
         ];
-        let mut batch = Vec::with_capacity(5_000);
+        let mut batch = Vec::with_capacity(10_000);
         for (lid, body) in special {
             batch.push(node_write(lid, "doc", body));
         }
@@ -197,14 +197,16 @@ fn slice30_100k_nodes_1m_edges_100k_vectors_high_scale_qualification() {
                 "doc",
                 &format!("scale qualification document node {i}"),
             ));
-            if batch.len() >= 5_000 {
+            if batch.len() >= 10_000 {
                 engine.write(&batch).expect("write node batch");
                 batch.clear();
+                engine.drain(120_000).expect("drain 10k node batch");
             }
         }
         if !batch.is_empty() {
             engine.write(&batch).expect("write final node batch");
             batch.clear();
+            engine.drain(120_000).expect("drain final node batch");
         }
 
         // 2. Seed provenanced fixture (canonical source + derived node + derived edge + dependency).
@@ -667,10 +669,17 @@ fn slice30_100k_nodes_1m_edges_100k_vectors_high_scale_qualification() {
     // -----------------------------------------------------------------------
     // 6. E2E tamper catch at 100k/1M scale across status(), doctor, check_integrity
     // -----------------------------------------------------------------------
-    // Re-warm watermark after rebuild, then inject external trigger-bypassing provenance tamper!
+    // Close the embedding engine (so background rebuild re-embedding does not contend on the
+    // SQLite write lock) and reopen with `EmbedderChoice::None` to warm the watermark and verify
+    // external trigger-bypassing tamper detection at full 100k/1M scale.
+    engine.close().expect("close scale db before tamper check");
+    let engine = Engine::open_with_choice(&db_path, fathomdb_engine::EmbedderChoice::None)
+        .expect("reopen scale db for tamper check")
+        .engine;
     let _ = engine.read_projection_generation_status().expect("re-warm status() after rebuild");
     {
         let ext = Connection::open(&db_path).expect("open ext for tamper");
+        ext.busy_timeout(std::time::Duration::from_secs(30)).expect("set ext busy_timeout");
         ext.execute_batch(
             "UPDATE _fathomdb_read_visibility_state SET coalescing = 1 WHERE singleton = 1;\
              DELETE FROM canonical_edges WHERE logical_id = 'prov-der-edge';\

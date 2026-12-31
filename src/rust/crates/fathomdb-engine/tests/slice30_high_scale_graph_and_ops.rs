@@ -13,12 +13,17 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use fathomdb_engine::{
-    set_slice41_sql_trace_enabled_for_test, take_slice41_sql_trace_for_test, EmbedderChoice,
-    Engine, EngineConfig, GraphTruncationReasonV1, InitialState, PreparedWrite, ReadView,
-    ScopePolicy, SourceId, TraversalDirection,
+    set_slice41_sql_trace_enabled_for_test, take_slice41_sql_trace_for_test, ArtifactRevisionId,
+    CanonicalHash, EmbedderChoice, Engine, EngineConfig, GraphEvidenceResolveRequestV1,
+    GraphExpandRequestV1, GraphReadContextV1, GraphSeedV1, GraphTruncationReasonV1, IdSpace,
+    InitialState, PreparedWrite, PropertyComparisonOp, PropertyMap, PropertyPredicate,
+    PropertyValue, ProvenancedEdgeV1, ProvenancedNodeV1, ReadContextV1, ReadView, ScopePolicy,
+    SearchFilter, SourceId, SourceLocator, SourceRevisionId, SourceVersionId, TraversalDirection,
+    WriteProvenanceV1,
 };
 use fathomdb_schema::SQLITE_SUFFIX;
 use rusqlite::Connection;
+use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
 static TRACE_LOCK: Mutex<()> = Mutex::new(());
@@ -432,4 +437,486 @@ fn w30_1_superhub_depth2_bounded_early_halt() {
     );
 
     engine.close().unwrap();
+}
+
+// ===========================================================================
+// W30-2: `graph.expand` Covering-Index Streaming Keyset Pushdown & Caching
+// ===========================================================================
+
+fn current_graph_context() -> GraphReadContextV1 {
+    GraphReadContextV1::Current {
+        schema_version: 1,
+        context: ReadContextV1::new(
+            ReadView { valid_as_of: Some(1_750_000_000), ..ReadView::default() },
+            SearchFilter::default(),
+        )
+        .unwrap(),
+    }
+}
+
+#[test]
+fn w30_2_hub_25000_depth1_streaming_pagination_no_work_unit_cliff() {
+    let dir = TempDir::new().unwrap();
+    let path = db_path(&dir, "w30-2-hub25000");
+    let engine = open_fast(&path);
+
+    let mut writes = Vec::with_capacity(1 + 25_000 * 2);
+    writes.push(node_write("hub", "entity", "hub node"));
+    for i in 0..25_000usize {
+        let tid = format!("t-{i:05}");
+        writes.push(node_write(&tid, "entity", "spoke"));
+        writes.push(edge_write_logical(&format!("e-{i:05}"), "hub", &tid, "rel"));
+    }
+    engine.write(&writes).unwrap();
+
+    // Case A: single edge_kind, Outgoing, 20 pages x 50 targets, max_work_units = 10_000.
+    let mut cursor: Option<String> = None;
+    let mut seen_ids = Vec::with_capacity(1000);
+    for page_idx in 0..20usize {
+        let mut req = GraphExpandRequestV1::new(
+            GraphSeedV1::Explicit { schema_version: 1, logical_ids: vec![IdSpace::logical("hub")] },
+            TraversalDirection::Outgoing,
+            current_graph_context(),
+            1,
+            50,
+            10_000,
+        );
+        req.edge_kinds = vec!["rel".into()];
+        req.cursor = cursor.clone();
+        let res = engine
+            .graph_expand(&req)
+            .unwrap_or_else(|e| panic!("page {page_idx} failed on hub-25000: {e:?}"));
+        assert_eq!(res.targets.len(), 50, "page {page_idx} target count");
+        assert_eq!(
+            res.work_units, 51,
+            "page {page_idx} must stream exactly 51 work units (50 + 1 probe), got {}",
+            res.work_units
+        );
+        assert!(!res.complete);
+        assert_eq!(res.truncation_reason, Some(GraphTruncationReasonV1::ResultLimit));
+        assert!(res.next_cursor.is_some());
+        for t in &res.targets {
+            seen_ids.push(t.logical_id.clone());
+        }
+        cursor = res.next_cursor;
+    }
+    let expected: Vec<String> = (0..1000).map(|i| format!("t-{i:05}")).collect();
+    assert_eq!(seen_ids, expected);
+
+    // Case C: unconstrained edge_kinds + Both direction on hub-25000 (5 pages x 50).
+    let mut cursor_c: Option<String> = None;
+    let mut seen_c = Vec::with_capacity(250);
+    for page_idx in 0..5usize {
+        let mut req = GraphExpandRequestV1::new(
+            GraphSeedV1::Explicit { schema_version: 1, logical_ids: vec![IdSpace::logical("hub")] },
+            TraversalDirection::Both,
+            current_graph_context(),
+            1,
+            50,
+            10_000,
+        );
+        req.cursor = cursor_c.clone();
+        let res = engine
+            .graph_expand(&req)
+            .unwrap_or_else(|e| panic!("unconstrained page {page_idx} failed: {e:?}"));
+        assert_eq!(res.targets.len(), 50);
+        assert!(
+            res.work_units <= 200,
+            "page {page_idx} work_units={} should stay tiny",
+            res.work_units
+        );
+        for t in &res.targets {
+            seen_c.push(t.logical_id.clone());
+        }
+        cursor_c = res.next_cursor;
+    }
+    let expected_c: Vec<String> = (0..250).map(|i| format!("t-{i:05}")).collect();
+    assert_eq!(seen_c, expected_c);
+
+    engine.close().unwrap();
+}
+
+#[test]
+fn w30_2_depth1_streaming_oracle_parity_multiseed_multikind_parallel_predicates_evidence() {
+    let dir = TempDir::new().unwrap();
+    let path = db_path(&dir, "w30-2-oracle");
+    let engine = open_fast(&path);
+
+    let source_body = "source doc";
+    let digest_hex: String =
+        Sha256::digest(source_body.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+    let derived = |rev: &str| {
+        WriteProvenanceV1::derived(
+            ArtifactRevisionId::new(rev).unwrap(),
+            SourceVersionId::new("sv:1").unwrap(),
+            SourceRevisionId::new("srev:1").unwrap(),
+            SourceLocator::whole_body(),
+            CanonicalHash::sha256(digest_hex.clone()).unwrap(),
+        )
+    };
+    let pnode = |lid: &str, rev: &str, kind: &str, body: &str| {
+        PreparedWrite::ProvenancedNode(ProvenancedNodeV1 {
+            logical_id: Some(lid.into()),
+            kind: kind.into(),
+            body: body.into(),
+            source_id: SourceId::new("src:w30").unwrap(),
+            state: InitialState::Active,
+            reason: None,
+            valid_from: None,
+            valid_until: None,
+            provenance: derived(rev),
+            properties: None,
+        })
+    };
+    let pedge = |lid: &str, rev: &str, from: &str, to: &str, kind: &str, weight: i64| {
+        let mut props = PropertyMap::new();
+        props.insert("weight".into(), PropertyValue::Int(weight));
+        PreparedWrite::ProvenancedEdge(ProvenancedEdgeV1 {
+            logical_id: Some(lid.into()),
+            kind: kind.into(),
+            from: from.into(),
+            to: to.into(),
+            source_id: SourceId::new("src:w30").unwrap(),
+            body: None,
+            t_valid: None,
+            t_invalid: None,
+            confidence: None,
+            extractor_model_id: None,
+            temporal_fallback: None,
+            provenance: derived(rev),
+            properties: Some(props),
+        })
+    };
+
+    // Register source node first so provenance is valid for include_evidence!
+    let src_node = PreparedWrite::ProvenancedNode(ProvenancedNodeV1 {
+        logical_id: Some("source_doc".into()),
+        kind: "source".into(),
+        body: source_body.into(),
+        source_id: SourceId::new("src:w30").unwrap(),
+        state: InitialState::Active,
+        reason: None,
+        valid_from: None,
+        valid_until: None,
+        provenance: WriteProvenanceV1::canonical(
+            ArtifactRevisionId::new("srev:1").unwrap(),
+            SourceVersionId::new("sv:1").unwrap(),
+        ),
+        properties: None,
+    });
+
+    engine
+        .write(&[
+            src_node,
+            pnode("s0", "rev:s0", "entity", "seed 0"),
+            pnode("s1", "rev:s1", "entity", "seed 1"),
+            pnode("t_a", "rev:ta", "entity", "target a"),
+            pnode("t_b", "rev:tb", "entity", "target b"),
+            pnode("t_c", "rev:tc", "entity", "target c"),
+            pnode("t_d", "rev:td", "other", "target d filtered out"),
+            // Self-loop & seed-to-seed (must be excluded by all_seed_ids)
+            pedge("e_self", "rev:e_self", "s0", "s0", "a", 10),
+            pedge("e_s0_s1", "rev:e_s0_s1", "s0", "s1", "a", 10),
+            // Parallel edges on (s0, a, t_a): e_p2 written first, e_p1 second -> e_p1 MUST win (logical_id min)!
+            pedge("e_p2", "rev:e_p2", "s0", "t_a", "a", 10),
+            pedge("e_p1", "rev:e_p1", "s0", "t_a", "a", 10),
+            // Earlier kind "a" to t_b fails inline predicate weight>=5; later kind "b" passes!
+            pedge("e_tb_fail", "rev:e_tb_fail", "s0", "t_b", "a", 1),
+            pedge("e_tb_pass", "rev:e_tb_pass", "s0", "t_b", "b", 10),
+            // Duplicate target t_a reachable via later kind "c" and incoming and s1 -> must NOT re-emit!
+            pedge("e_ta_c", "rev:e_ta_c", "s0", "t_a", "c", 10),
+            pedge("e_ta_in", "rev:e_ta_in", "t_a", "s0", "a", 10),
+            pedge("e_s1_ta", "rev:e_s1_ta", "s1", "t_a", "a", 10),
+            // Target t_c reachable via s0 Incoming and s1 Outgoing -> s0 Incoming must win!
+            pedge("e_tc_in", "rev:e_tc_in", "t_c", "s0", "b", 10),
+            pedge("e_s1_tc", "rev:e_s1_tc", "s1", "t_c", "a", 10),
+            // Target t_d filtered by target_kinds = ["entity"]
+            pedge("e_td", "rev:e_td", "s0", "t_d", "a", 10),
+        ])
+        .unwrap();
+
+    let ctx = ReadContextV1::new(
+        ReadView { valid_as_of: Some(1_750_000_000), ..ReadView::default() },
+        SearchFilter::default(),
+    )
+    .unwrap();
+    let frozen = engine.freeze_read_context(&ctx).unwrap();
+
+    let make_req = |limit: u32, cursor: Option<String>, kinds: Vec<String>| {
+        let mut req = GraphExpandRequestV1::new(
+            GraphSeedV1::Explicit {
+                schema_version: 1,
+                logical_ids: vec![IdSpace::logical("s0"), IdSpace::logical("s1")],
+            },
+            TraversalDirection::Both,
+            GraphReadContextV1::Frozen { schema_version: 1, context: frozen.clone() },
+            1,
+            limit,
+            10_000,
+        );
+        req.edge_kinds = kinds;
+        req.target_kinds = vec!["entity".into()];
+        req.edge_predicates = vec![PropertyPredicate::Compare {
+            key: "weight".into(),
+            op: PropertyComparisonOp::Gte,
+            value: PropertyValue::Int(5),
+        }];
+        req.include_evidence = true;
+        req.cursor = cursor;
+        req
+    };
+
+    for edge_kinds in [vec![], vec!["c".into(), "a".into(), "b".into()]] {
+        // Full single-page result as ground truth (and verified against hand-computed oracle).
+        let full = engine.graph_expand(&make_req(50, None, edge_kinds.clone())).unwrap();
+        assert!(full.complete);
+        let full_summary: Vec<(String, u32, TraversalDirection, String)> = full
+            .targets
+            .iter()
+            .map(|t| {
+                (
+                    t.logical_id.clone(),
+                    t.origin.seed_ordinal,
+                    t.origin.terminal_direction,
+                    t.origin.terminal_edge_kind.clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            full_summary,
+            vec![
+                ("t_a".into(), 0, TraversalDirection::Outgoing, "a".into()),
+                ("t_b".into(), 0, TraversalDirection::Outgoing, "b".into()),
+                ("t_c".into(), 0, TraversalDirection::Incoming, "b".into()),
+            ]
+        );
+        // Verify parallel edge winner on t_a is e_p1 (rev:e_p1), NOT e_p2!
+        let ev_full = full.evidence.as_ref().expect("evidence sidecar");
+        assert_eq!(ev_full.entries[0].terminal_edge_artifact_revision_id.as_str(), "rev:e_p1");
+
+        // Now paginate at limit = 1 and assert 100% bit-identical targets + evidence resolution!
+        let mut paged_summary = Vec::new();
+        let mut paged_edge_revs = Vec::new();
+        let mut cursor = None;
+        loop {
+            let page = engine.graph_expand(&make_req(1, cursor, edge_kinds.clone())).unwrap();
+            let ev = page.evidence.as_ref().expect("paged evidence");
+            for (t, entry) in page.targets.iter().zip(ev.entries.iter()) {
+                paged_summary.push((
+                    t.logical_id.clone(),
+                    t.origin.seed_ordinal,
+                    t.origin.terminal_direction,
+                    t.origin.terminal_edge_kind.clone(),
+                ));
+                paged_edge_revs.push(entry.terminal_edge_artifact_revision_id.as_str().to_string());
+                let resolved = engine
+                    .resolve_graph_evidence(&GraphEvidenceResolveRequestV1 {
+                        schema_version: 1,
+                        context: frozen.clone(),
+                        evidence_ref: entry.terminal_edge_evidence_ref.clone(),
+                    })
+                    .unwrap();
+                assert_eq!(
+                    resolved.artifact_revision_id.as_str(),
+                    entry.terminal_edge_artifact_revision_id.as_str()
+                );
+            }
+            if page.complete {
+                assert!(page.next_cursor.is_none());
+                break;
+            }
+            cursor = page.next_cursor;
+            assert!(cursor.is_some());
+        }
+        assert_eq!(paged_summary, full_summary);
+        assert_eq!(paged_edge_revs, vec!["rev:e_p1", "rev:e_tb_pass", "rev:e_tc_in"]);
+    }
+
+    engine.close().unwrap();
+}
+
+#[test]
+fn w30_2_multiseed_multihop_fallback_pagination_zero_duplicates() {
+    let dir = TempDir::new().unwrap();
+    let path = db_path(&dir, "w30-2-multihop");
+    let engine = open_fast(&path);
+
+    engine
+        .write(&[
+            node_write("s0", "entity", "s0"),
+            node_write("s1", "entity", "s1"),
+            node_write("m0", "entity", "m0"),
+            node_write("m1", "entity", "m1"),
+            node_write("shared", "entity", "shared"),
+            node_write("only0", "entity", "only0"),
+            node_write("only1", "entity", "only1"),
+            edge_write("s0", "m0", "rel"),
+            edge_write("s1", "m1", "rel"),
+            edge_write("m0", "shared", "rel"),
+            edge_write("m0", "only0", "rel"),
+            edge_write("m1", "shared", "rel"),
+            edge_write("m1", "only1", "rel"),
+        ])
+        .unwrap();
+
+    let mut seen = Vec::new();
+    let mut cursor = None;
+    loop {
+        let mut req = GraphExpandRequestV1::new(
+            GraphSeedV1::Explicit {
+                schema_version: 1,
+                logical_ids: vec![IdSpace::logical("s0"), IdSpace::logical("s1")],
+            },
+            TraversalDirection::Outgoing,
+            current_graph_context(),
+            2,
+            1,
+            10_000,
+        );
+        req.cursor = cursor;
+        let page = engine.graph_expand(&req).unwrap();
+        for t in &page.targets {
+            seen.push(t.logical_id.clone());
+        }
+        if page.complete {
+            break;
+        }
+        cursor = page.next_cursor;
+    }
+    let unique: std::collections::HashSet<&String> = seen.iter().collect();
+    assert_eq!(
+        seen.len(),
+        unique.len(),
+        "multi-seed multi-hop pagination emitted duplicate: {seen:?}"
+    );
+    assert_eq!(seen.len(), 5);
+    engine.close().unwrap();
+}
+
+#[test]
+fn w30_2_streaming_d1_and_as_of_eqp_true_4col_seeks_zero_temp_btree_pre_and_post_analyze() {
+    let dir = TempDir::new().unwrap();
+    let path = db_path(&dir, "w30-2-eqp");
+    {
+        let engine = open_fast(&path);
+        let mut writes = vec![node_write("fixture", "entity", "seed")];
+        for i in 0..40 {
+            let tid = format!("t-{i:03}");
+            writes.push(node_write(&tid, "entity", "target"));
+            writes.push(edge_write_logical(&format!("e-{i:03}"), "fixture", &tid, "rel"));
+        }
+        engine.write(&writes).unwrap();
+        engine.write(&[edge_write_logical("e-000", "fixture", "t-001", "rel")]).unwrap();
+        engine.close().unwrap();
+    }
+
+    for phase in ["pre-ANALYZE", "post-ANALYZE"] {
+        if phase == "post-ANALYZE" {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch("ANALYZE;").unwrap();
+        }
+        let engine = open_fast(&path);
+
+        // Case A/B: kind = ? AND target > ? (true 4-column B-tree seek, zero temp B-tree).
+        for (req_dir, arm_dir, expected_idx, expected_col) in [
+            (
+                TraversalDirection::Outgoing,
+                TraversalDirection::Outgoing,
+                "canonical_edges_scope_from_active_idx",
+                "to_id>?",
+            ),
+            (
+                TraversalDirection::Incoming,
+                TraversalDirection::Incoming,
+                "canonical_edges_scope_to_active_idx",
+                "from_id>?",
+            ),
+            (
+                TraversalDirection::Both,
+                TraversalDirection::Incoming,
+                "canonical_edges_scope_to_active_idx",
+                "from_id>?",
+            ),
+        ] {
+            let plan = engine
+                .explain_graph_expand_streaming_d1_for_test(
+                    req_dir,
+                    arm_dir,
+                    Some("rel"),
+                    Some("t-010"),
+                    None,
+                )
+                .unwrap();
+            let joined = plan.join("\n");
+            assert!(
+                plan.iter().any(|l| l.contains(expected_idx) && l.contains("kind=?") && l.contains(expected_col)),
+                "{phase} streaming 4-col seek ({req_dir:?}/{arm_dir:?}) must use {expected_idx} with kind=? AND {expected_col}:\n{joined}"
+            );
+            assert!(
+                !plan.iter().any(|l| l.contains("USE TEMP B-TREE FOR ORDER BY")),
+                "{phase} streaming 4-col seek ({req_dir:?}/{arm_dir:?}) must have zero temp B-tree:\n{joined}"
+            );
+
+            // Case C step 2: kind > ? ORDER BY kind, target (zero temp B-tree).
+            let plan_gt = engine
+                .explain_graph_expand_streaming_d1_for_test(
+                    req_dir,
+                    arm_dir,
+                    None,
+                    None,
+                    Some("rel"),
+                )
+                .unwrap();
+            let joined_gt = plan_gt.join("\n");
+            assert!(
+                plan_gt.iter().any(|l| l.contains(expected_idx) && l.contains("kind>?")),
+                "{phase} streaming kind>? ({req_dir:?}/{arm_dir:?}) must seek {expected_idx} with kind>?:\n{joined_gt}"
+            );
+            assert!(
+                !plan_gt.iter().any(|l| l.contains("USE TEMP B-TREE FOR ORDER BY")),
+                "{phase} streaming kind>? ({req_dir:?}/{arm_dir:?}) must have zero temp B-tree:\n{joined_gt}"
+            );
+
+            // Unconstrained ORDER BY kind, target (zero temp B-tree).
+            let plan_any = engine
+                .explain_graph_expand_streaming_d1_for_test(req_dir, arm_dir, None, None, None)
+                .unwrap();
+            let joined_any = plan_any.join("\n");
+            assert!(
+                plan_any.iter().any(|l| l.contains(expected_idx)),
+                "{phase} streaming Any ({req_dir:?}/{arm_dir:?}) must seek {expected_idx}:\n{joined_any}"
+            );
+            assert!(
+                !plan_any.iter().any(|l| l.contains("USE TEMP B-TREE FOR ORDER BY")),
+                "{phase} streaming Any ({req_dir:?}/{arm_dir:?}) must have zero temp B-tree:\n{joined_any}"
+            );
+        }
+
+        // AsOf active + superseded arms locked via INDEXED BY (zero SCAN canonical_edges).
+        let as_of_plan = engine
+            .explain_graph_expand_as_of_with_kinds_for_test(
+                TraversalDirection::Both,
+                &[],
+                10,
+                false,
+            )
+            .unwrap();
+        let joined_as_of = as_of_plan.join("\n");
+        assert!(
+            !as_of_plan.iter().any(|l| l.contains("SCAN canonical_edges")),
+            "{phase} AsOf must not SCAN canonical_edges:\n{joined_as_of}"
+        );
+        for idx in [
+            "canonical_edges_scope_from_active_idx",
+            "canonical_edges_scope_from_sup_kind_idx",
+            "canonical_edges_scope_to_active_idx",
+            "canonical_edges_scope_to_sup_kind_idx",
+        ] {
+            assert!(
+                as_of_plan.iter().any(|l| l.contains(idx)),
+                "{phase} AsOf must seek {idx}:\n{joined_as_of}"
+            );
+        }
+        engine.close().unwrap();
+    }
 }

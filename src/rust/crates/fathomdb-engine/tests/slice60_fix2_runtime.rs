@@ -10,9 +10,12 @@ use rusqlite::Connection;
 use tempfile::TempDir;
 
 fn request(work: u64) -> GraphExpandRequestV1 {
+    // Use `max_depth = 2, Outgoing` on the 1-hop star fixture so the test exercises the
+    // general frontier path (scanning all `work` outgoing edges from `root` and zero outgoing
+    // edges from leaves) rather than the W30-2 depth-1 streaming pushdown.
     GraphExpandRequestV1::new(
         GraphSeedV1::Explicit { schema_version: 1, logical_ids: vec![IdSpace::logical("root")] },
-        TraversalDirection::Both,
+        TraversalDirection::Outgoing,
         GraphReadContextV1::Current {
             schema_version: 1,
             context: ReadContextV1::new(
@@ -21,7 +24,7 @@ fn request(work: u64) -> GraphExpandRequestV1 {
             )
             .unwrap(),
         },
-        1,
+        2,
         1,
         work,
     )
@@ -80,11 +83,11 @@ fn both_explain_is_the_exact_production_union_all_statement_and_binds() {
     let connection = Connection::open(path).unwrap();
     let sql = "EXPLAIN QUERY PLAN \
         SELECT canonical_edges.write_cursor,canonical_edges.kind,canonical_edges.from_id,canonical_edges.to_id,canonical_edges.logical_id,canonical_edges.superseded_at,canonical_edges.t_invalid,canonical_edges.properties \
-        FROM canonical_edges \
+        FROM canonical_edges INDEXED BY canonical_edges_scope_from_active_idx \
         WHERE canonical_edges.scope=?2 AND canonical_edges.from_id=?1 AND canonical_edges.superseded_at IS NULL AND (canonical_edges.t_valid IS NULL OR canonical_edges.t_valid<=?3) AND (canonical_edges.t_invalid IS NULL OR canonical_edges.t_invalid>?3) \
         UNION ALL \
         SELECT canonical_edges.write_cursor,canonical_edges.kind,canonical_edges.from_id,canonical_edges.to_id,canonical_edges.logical_id,canonical_edges.superseded_at,canonical_edges.t_invalid,canonical_edges.properties \
-        FROM canonical_edges \
+        FROM canonical_edges INDEXED BY canonical_edges_scope_to_active_idx \
         WHERE canonical_edges.scope=?2 AND canonical_edges.to_id=?1 AND canonical_edges.from_id!=?1 AND canonical_edges.superseded_at IS NULL AND (canonical_edges.t_valid IS NULL OR canonical_edges.t_valid<=?3) AND (canonical_edges.t_invalid IS NULL OR canonical_edges.t_invalid>?3) \
         LIMIT ?4";
     let mut statement = connection.prepare(sql).unwrap();

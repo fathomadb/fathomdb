@@ -2427,7 +2427,7 @@ use crate::query_vector::{CanonicalQueryVector, QueryVectorInput};
 use crate::reader_pool::{EvidenceReaderResponse, ReaderRequest, ReaderResponse};
 use crate::record_lifecycle::LifecycleState;
 #[cfg(feature = "test-hooks")]
-use crate::search::slice71_search_statement_trace;
+use crate::search::take_slice71_search_statement_trace;
 use crate::search::{bm25f_search_inner, FrozenQueryRuntime, SearchReaderError, SearchReaderWork};
 #[cfg(any(test, feature = "test-hooks"))]
 use crate::search_types::SEARCH_RERANK_LIMIT;
@@ -2658,10 +2658,7 @@ pub fn slice35_ranked_eligibility_sql_for_test(
 #[cfg(feature = "test-hooks")]
 #[doc(hidden)]
 pub fn take_slice71_search_statement_trace_for_test() -> Vec<String> {
-    slice71_search_statement_trace()
-        .lock()
-        .map(|mut trace| std::mem::take(&mut *trace))
-        .unwrap_or_default()
+    take_slice71_search_statement_trace()
 }
 
 /// Enable or disable Slice 41 raw SQL statement tracing across managed connections.

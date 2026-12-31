@@ -15,20 +15,20 @@ use std::sync::Arc;
 use fathomdb_embedder_api::{Embedder, EmbedderError, EmbedderIdentity, Vector};
 use fathomdb_engine::{
     export_logical_archive_v2, import_logical_archive_v2, inspect_data_plane_integrity,
-    verify_export_file, ActuationBatchV1, ActuationErrorReason, ActuationOperationV1,
-    ActuationOutcomeV1, ActuationRefusalReasonV1, ArtifactRevisionId, CanonicalHash, CleanupResult,
-    DataPlaneIntegrityCheckV1, DataPlaneIntegrityRequestV1, EmbedderChoice, Engine, EngineConfig,
-    EngineError, ErasureBlocker, ErasurePhase, EvidenceResolveManyRequestV1,
-    EvidenceSearchRequestV1, GraphExpandRequestV1, GraphExpansionErrorReasonV1, GraphReadContextV1,
-    GraphSeedV1, IdSpace, InitialState, LatestStateActuationV1, LifecycleActuationV1,
-    LifecycleState, LogicalExportV2Options, LogicalImportV2Options, PageRequestV1,
-    PhysicalErasurePolicy, PhysicalErasureSelector, PreparedWrite, ProjectionRole, ProjectionSpec,
-    ProjectionVector, PropertyComparisonOp, PropertyEntityClass, PropertyMap, PropertyPredicate,
-    PropertyValue, ProvenancedEdgeV1, ProvenancedNodeV1, QueueResult, ReadContextV1, ReadView,
-    ScopePolicy, SearchFilter, SoftFallbackBranch, SourceDependencyRegistrationV1, SourceId,
-    SourceLocator, SourceRevisionId, SourceVersionId, TestEmbedderChoice, TraversalDirection,
-    VectorRetentionMode, WalReplicationMode, WriteProvenanceV1,
-    DEFAULT_WAL_WARNING_THRESHOLD_BYTES,
+    verify_export_file, ActivateStagedSourceV1, ActuationBatchV1, ActuationErrorReason,
+    ActuationOperationV1, ActuationOutcomeV1, ActuationRefusalReasonV1, ArtifactRevisionId,
+    CanonicalHash, CleanupResult, DataPlaneIntegrityCheckV1, DataPlaneIntegrityRequestV1,
+    EmbedderChoice, Engine, EngineConfig, EngineError, ErasureBlocker, ErasurePhase,
+    EvidenceResolveManyRequestV1, EvidenceSearchRequestV1, GraphExpandRequestV1,
+    GraphExpansionErrorReasonV1, GraphReadContextV1, GraphSeedV1, IdSpace, InitialState,
+    LatestStateActuationV1, LifecycleActuationV1, LifecycleState, LogicalExportV2Options,
+    LogicalImportV2Options, PageRequestV1, PhysicalErasurePolicy, PhysicalErasureSelector,
+    PreparedWrite, ProjectionRole, ProjectionSpec, ProjectionVector, PropertyComparisonOp,
+    PropertyEntityClass, PropertyMap, PropertyPredicate, PropertyValue, ProvenancedEdgeV1,
+    ProvenancedNodeV1, QueueResult, ReadContextV1, ReadView, ScopePolicy, SearchFilter,
+    SoftFallbackBranch, SourceDependencyRegistrationV1, SourceId, SourceLocator, SourceRevisionId,
+    SourceVersionId, TestEmbedderChoice, TraversalDirection, VectorRetentionMode,
+    WalReplicationMode, WriteProvenanceV1, DEFAULT_WAL_WARNING_THRESHOLD_BYTES,
 };
 use proptest::prelude::*;
 use rusqlite::{Connection, OpenFlags};
@@ -2757,6 +2757,14 @@ proptest! {
     ) {
         run_s20_hygiene_stateful_model(active_only, ops);
     }
+
+    #[test]
+    fn prop_s40_staged_parent_chunk_cutover_stateful_model(
+        active_only in any::<bool>(),
+        ops in prop::collection::vec(arb_s40_staged_op(), 10..=18),
+    ) {
+        run_s40_staged_cutover_stateful_model(active_only, ops);
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -3109,4 +3117,268 @@ fn run_s20_hygiene_stateful_model(active_only: bool, ops: Vec<S20HygieneOp>) {
     )
     .expect("dpi imported");
     assert!(dpi_imp.findings.is_empty(), "imported DPI findings: {:?}", dpi_imp.findings);
+}
+
+#[derive(Clone, Debug)]
+enum S40StagedOp {
+    StageNewVersion { doc_idx: u8, chunk_count: u8 },
+    Drain,
+    ActivateCutover { doc_idx: u8, require_embedded: bool },
+    AbandonStaged { doc_idx: u8 },
+    SearchCheck,
+    Reopen,
+}
+
+fn arb_s40_staged_op() -> impl Strategy<Value = S40StagedOp> {
+    prop_oneof![
+        4 => (0u8..3, 0u8..=5).prop_map(|(doc_idx, chunk_count)| {
+            S40StagedOp::StageNewVersion { doc_idx, chunk_count }
+        }),
+        3 => Just(S40StagedOp::Drain),
+        4 => (0u8..3, any::<bool>()).prop_map(|(doc_idx, require_embedded)| {
+            S40StagedOp::ActivateCutover { doc_idx, require_embedded }
+        }),
+        2 => (0u8..3).prop_map(|doc_idx| S40StagedOp::AbandonStaged { doc_idx }),
+        2 => Just(S40StagedOp::SearchCheck),
+        1 => Just(S40StagedOp::Reopen),
+    ]
+}
+
+fn run_s40_staged_cutover_stateful_model(active_only: bool, ops: Vec<S40StagedOp>) {
+    let dir = TempDir::new().expect("tempdir");
+    let db = dir.path().join("s40_staged_model.sqlite");
+    let mode = if active_only {
+        VectorRetentionMode::ActiveOnly
+    } else {
+        VectorRetentionMode::AllRevisions
+    };
+    let det = Arc::new(S20ModelEmbedder::new());
+    let emb: Arc<dyn Embedder> = det.clone();
+    let cfg = EngineConfig::default().with_vector_retention(mode);
+
+    let open_engine = |c: EngineConfig| {
+        Engine::open_with_test_choice_and_config_for_test(
+            &db,
+            TestEmbedderChoice::Caller(Arc::clone(&emb)),
+            c,
+        )
+        .expect("open s40 model engine")
+        .engine
+    };
+
+    let mut engine = open_engine(cfg.clone());
+    engine
+        .configure_projections(
+            &[
+                ProjectionSpec {
+                    name: "parent_id".into(),
+                    roles: BTreeSet::from([ProjectionRole::Filterable]),
+                    source: None,
+                    fts: None,
+                    vector: None,
+                    entity_class: PropertyEntityClass::Node,
+                },
+                ProjectionSpec {
+                    name: "body".into(),
+                    roles: BTreeSet::from([ProjectionRole::Searchable]),
+                    source: None,
+                    fts: None,
+                    vector: Some(ProjectionVector {
+                        embedder: None,
+                        dense_readiness: None,
+                        kinds: Some(vec!["doc".into(), "chunk".into()]),
+                    }),
+                    entity_class: PropertyEntityClass::Node,
+                },
+            ],
+            &[],
+        )
+        .expect("configure_projections");
+
+    #[derive(Clone)]
+    struct VersionSlot {
+        lid: String,
+        rev: String,
+        chunk_tokens: Vec<String>,
+    }
+
+    let mut live: [Option<VersionSlot>; 3] = [None, None, None];
+    let mut staged: [Option<VersionSlot>; 3] = [None, None, None];
+    let mut retired_tokens: BTreeSet<String> = BTreeSet::new();
+    let mut seq = 0u64;
+
+    for op in ops {
+        match op {
+            S40StagedOp::StageNewVersion { doc_idx, chunk_count } => {
+                let d = usize::from(doc_idx);
+                if staged[d].is_some() {
+                    continue;
+                }
+                seq += 1;
+                let lid = format!("s40-doc-{d}-v{seq}");
+                let rev = format!("s40-rev-{d}-v{seq}");
+                let ver = format!("s40-ver-{d}-v{seq}");
+                let src = format!("src:s40:{d}");
+                let p_body = format!("s40 parent body doc{d} gen{seq}");
+                let mut p_props = PropertyMap::new();
+                p_props.insert("parent_id".into(), PropertyValue::String(lid.clone()));
+
+                let mut batch_ops =
+                    vec![ActuationOperationV1::PutCanonicalNode(ProvenancedNodeV1 {
+                        kind: "doc".into(),
+                        body: p_body.clone(),
+                        source_id: SourceId::new(&src).unwrap(),
+                        logical_id: Some(lid.clone()),
+                        state: InitialState::Pending,
+                        reason: None,
+                        valid_from: None,
+                        valid_until: None,
+                        properties: Some(p_props),
+                        provenance: WriteProvenanceV1::canonical(
+                            ArtifactRevisionId::new(&rev).unwrap(),
+                            SourceVersionId::new(&ver).unwrap(),
+                        ),
+                    })];
+                let p_hash = sha256_hex(p_body.as_bytes());
+                let mut tokens = Vec::new();
+                for c in 0..usize::from(chunk_count) {
+                    let tok = format!("s40tok_d{d}_v{seq}_c{c}");
+                    let c_lid = format!("{lid}-c{c}");
+                    let c_rev = format!("{rev}-c{c}");
+                    let mut c_props = PropertyMap::new();
+                    c_props.insert("parent_id".into(), PropertyValue::String(lid.clone()));
+                    batch_ops.push(ActuationOperationV1::PutDerivedNode(ProvenancedNodeV1 {
+                        kind: "chunk".into(),
+                        body: format!("staged passage {tok} commonneedle"),
+                        source_id: SourceId::new(&src).unwrap(),
+                        logical_id: Some(c_lid),
+                        state: InitialState::Pending,
+                        reason: None,
+                        valid_from: None,
+                        valid_until: None,
+                        properties: Some(c_props),
+                        provenance: WriteProvenanceV1::derived(
+                            ArtifactRevisionId::new(&c_rev).unwrap(),
+                            SourceVersionId::new(&ver).unwrap(),
+                            SourceRevisionId::new(&rev).unwrap(),
+                            SourceLocator::whole_body(),
+                            CanonicalHash::sha256(&p_hash).unwrap(),
+                        ),
+                    }));
+                    batch_ops.push(ActuationOperationV1::RegisterSourceDependency(
+                        SourceDependencyRegistrationV1::new(format!("dep-{c_rev}"), &rev, &c_rev)
+                            .unwrap(),
+                    ));
+                    tokens.push(tok);
+                }
+                let rec = engine
+                    .actuate(ActuationBatchV1::new(format!("s40-stage-{seq}"), batch_ops).unwrap())
+                    .expect("stage actuate");
+                assert_eq!(rec.outcome, ActuationOutcomeV1::Committed);
+                staged[d] = Some(VersionSlot { lid, rev, chunk_tokens: tokens });
+            }
+            S40StagedOp::Drain => {
+                engine.drain(15_000).expect("drain");
+            }
+            S40StagedOp::ActivateCutover { doc_idx, require_embedded } => {
+                let d = usize::from(doc_idx);
+                let Some(st) = staged[d].clone() else {
+                    continue;
+                };
+                seq += 1;
+                let mut act = ActivateStagedSourceV1::new(&st.lid, &st.rev)
+                    .unwrap()
+                    .with_require_embedded(require_embedded);
+                if let Some(prev) = live[d].as_ref() {
+                    act = act.with_supersede(&prev.lid, &prev.rev).unwrap();
+                }
+                let rec = engine
+                    .actuate(
+                        ActuationBatchV1::new(
+                            format!("s40-cutover-{seq}"),
+                            vec![ActuationOperationV1::ActivateStagedSource(act)],
+                        )
+                        .unwrap(),
+                    )
+                    .expect("activate actuate");
+                assert!(matches!(
+                    rec.outcome,
+                    ActuationOutcomeV1::Committed | ActuationOutcomeV1::CommittedClosurePending
+                ));
+                if let Some(prev) = live[d].take() {
+                    retired_tokens.extend(prev.chunk_tokens);
+                }
+                live[d] = staged[d].take();
+            }
+            S40StagedOp::AbandonStaged { doc_idx } => {
+                let d = usize::from(doc_idx);
+                let Some(st) = staged[d].take() else {
+                    continue;
+                };
+                engine
+                    .transition(&st.lid, LifecycleState::Deleted, Some("abandoned".into()))
+                    .expect("abandon transition");
+                retired_tokens.extend(st.chunk_tokens);
+            }
+            S40StagedOp::SearchCheck => {
+                let res = engine.search("commonneedle").expect("search");
+                assert!(
+                    res.soft_fallback.is_none(),
+                    "S40 stateful model P0 invariant: default search must never fall back on vector arm: {:?}",
+                    res.soft_fallback
+                );
+                for hit in &res.results {
+                    for ret in &retired_tokens {
+                        assert!(
+                            !hit.body.contains(ret),
+                            "retired token {ret} leaked into default search"
+                        );
+                    }
+                    for st in staged.iter().flatten() {
+                        for tok in &st.chunk_tokens {
+                            assert!(
+                                !hit.body.contains(tok),
+                                "staged Pending token {tok} leaked into default search"
+                            );
+                        }
+                    }
+                }
+            }
+            S40StagedOp::Reopen => {
+                engine.close().expect("close for reopen");
+                engine = open_engine(EngineConfig::default());
+            }
+        }
+    }
+
+    engine.drain(15_000).expect("final drain");
+    let st = engine.read_projection_generation_status().expect("final status");
+    assert_eq!(st.pending_count, 0);
+    assert_eq!(st.failed_count, 0);
+    engine.close().expect("final close");
+
+    let dpi = inspect_data_plane_integrity(
+        &db,
+        DataPlaneIntegrityRequestV1::new_unbounded(None, 100).unwrap(),
+    )
+    .expect("dpi");
+    assert!(dpi.findings.is_empty(), "S40 staged stateful model DPI findings: {:?}", dpi.findings);
+
+    let conn = Connection::open(&db).expect("open sqlite");
+    let sum_active_heads: i64 = conn
+        .query_row(
+            "SELECT COALESCE(SUM(active_head_count), 0) FROM _fathomdb_vector_chunks",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let expected_active_heads: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM canonical_nodes \
+             WHERE superseded_at IS NULL AND state = 'active'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(sum_active_heads, expected_active_heads, "S40 active_head_count zone-map drift");
 }

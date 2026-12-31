@@ -35,6 +35,7 @@ fn re_exports_compile() {
     let _ = std::any::type_name::<fathomdb::DependencyErrorReason>();
     let _ = std::any::type_name::<fathomdb::ActuationBatchV1>();
     let _ = std::any::type_name::<fathomdb::ActuationOperationV1>();
+    let _ = std::any::type_name::<fathomdb::ActivateStagedSourceV1>();
     let _ = std::any::type_name::<fathomdb::LatestStateActuationV1>();
     let _ = std::any::type_name::<fathomdb::LifecycleActuationV1>();
     let _ = std::any::type_name::<fathomdb::VisibilityStateV1>();

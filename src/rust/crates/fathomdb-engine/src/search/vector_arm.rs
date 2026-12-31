@@ -488,6 +488,8 @@ pub(super) fn detect_vector_soft_fallback(
     vector_eligibility_degraded: bool,
     vector_rows_visible: bool,
     has_vector_kinds: bool,
+    include_superseded: bool,
+    include_inactive: bool,
     scope: &crate::scope::ScopePredicate,
 ) -> rusqlite::Result<Option<SoftFallback>> {
     #[cfg(any(test, feature = "slice30-observer"))]
@@ -504,6 +506,13 @@ pub(super) fn detect_vector_soft_fallback(
         let mut params = vec![rusqlite::types::Value::Text(compiled.match_expression.clone())];
         let mut scope_sql = String::new();
         scope.append_sql_values("cn.scope", &mut scope_sql, &mut params);
+        let mut visibility_sql = String::new();
+        if !include_superseded {
+            visibility_sql.push_str(" AND cn.superseded_at IS NULL");
+        }
+        if !include_inactive {
+            visibility_sql.push_str(" AND cn.state = 'active'");
+        }
         let sql = format!(
             "SELECT 1
              FROM search_index
@@ -512,7 +521,7 @@ pub(super) fn detect_vector_soft_fallback(
              LEFT JOIN _fathomdb_projection_terminal
                ON _fathomdb_projection_terminal.write_cursor = search_index.write_cursor
              WHERE search_index MATCH ?1
-              AND {scope_sql}
+              AND {scope_sql}{visibility_sql}
               AND _fathomdb_projection_terminal.write_cursor IS NULL
              LIMIT 1"
         );

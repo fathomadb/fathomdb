@@ -11,14 +11,19 @@ use std::sync::{Arc, RwLock};
 
 use fathomdb_embedder_api::{Embedder, EmbedderError, EmbedderIdentity, Vector};
 use fathomdb_engine::{
-    set_slice41_sql_trace_enabled_for_test, take_slice41_sql_trace_for_test, ActuationBatchV1,
+    export_logical_archive_v2, import_logical_archive_v2, set_slice41_sql_trace_enabled_for_test,
+    take_slice41_sql_trace_for_test, ActivateStagedSourceV1, ActuationBatchV1,
     ActuationOperationV1, ActuationOutcomeV1, ActuationRefusalReasonV1, ArtifactRevisionId,
-    CanonicalHash, CeSearchOptions, ClosureLookupV1, ClosurePhaseV1, CollapseOptions,
-    EmbedderChoice, Engine, EngineError, GraphArmOptions, InitialState, LifecycleActuationV1,
-    LifecycleState, ProjectionFts, ProjectionRole, ProjectionSpec, ProjectionVector,
-    PropertyEntityClass, PropertyMap, PropertyValue, ProvenancedNodeV1, ReadView, SearchResult,
-    SoftFallbackBranch, SourceDependencyRegistrationV1, SourceId, SourceLocator, SourceRevisionId,
-    SourceVersionId, WriteProvenanceV1,
+    CanonicalHash, CeSearchOptions, CheckIntegrityOpts, ClosureLookupV1, ClosurePhaseV1,
+    CollapseOptions, DataPlaneIntegrityCheckV1, DataPlaneIntegrityFindingCodeV1,
+    DataPlaneIntegrityRequestV1, EmbedderChoice, Engine, EngineConfig, EngineError,
+    GraphArmOptions, GraphExpandRequestV1, GraphReadContextV1, GraphSeedV1, IdSpace, InitialState,
+    LifecycleActuationV1, LifecycleState, LogicalExportV2Options, LogicalImportV2Options,
+    ProjectionFts, ProjectionRole, ProjectionSpec, ProjectionVector, PropertyEntityClass,
+    PropertyMap, PropertyValue, ProvenancedEdgeV1, ProvenancedNodeV1, ReadContextV1, ReadView,
+    SearchFilter, SearchResult, Section, SoftFallbackBranch, SourceDependencyRegistrationV1,
+    SourceId, SourceLocator, SourceRevisionId, SourceVersionId, TestEmbedderChoice,
+    TraversalDirection, VectorRetentionMode, WriteProvenanceV1,
 };
 use fathomdb_schema::SQLITE_SUFFIX;
 use rusqlite::Connection;
@@ -1025,4 +1030,1029 @@ fn w40_2_batch_cache_invalidation_and_custom_trigger_bypass() {
         "custom trigger (!coalesce_visibility) MUST disable batch cache; expected >= 20 uncached lookups, got {trig_sv_lookups}"
     );
     engine.close().unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// W40-3: ActuationOperationV1::ActivateStagedSource (Option B2)
+// ---------------------------------------------------------------------------
+
+fn dpi_all_request() -> DataPlaneIntegrityRequestV1 {
+    let mut req = DataPlaneIntegrityRequestV1::new(
+        vec![
+            DataPlaneIntegrityCheckV1::DependencyChain,
+            DataPlaneIntegrityCheckV1::ActiveSearchableOrphans,
+            DataPlaneIntegrityCheckV1::ProjectionGeneration,
+            DataPlaneIntegrityCheckV1::MutationReadiness,
+            DataPlaneIntegrityCheckV1::EdgeEndpointIntegrity,
+        ],
+        10_000,
+        100,
+    )
+    .unwrap();
+    req.unbounded = true;
+    req
+}
+
+fn stage_parent_and_chunks(
+    engine: &Engine,
+    op_prefix: &str,
+    parent_lid: &str,
+    parent_rev: &str,
+    parent_ver: &str,
+    source_id: &str,
+    parent_body: &str,
+    chunk_count: usize,
+    topic_tag: &str,
+    state: InitialState,
+) {
+    let r_parent = engine
+        .actuate(
+            ActuationBatchV1::new(
+                format!("{op_prefix}-parent"),
+                vec![ActuationOperationV1::PutCanonicalNode(canonical_node(
+                    parent_lid,
+                    parent_rev,
+                    parent_ver,
+                    source_id,
+                    parent_body,
+                    state,
+                    None,
+                ))],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(r_parent.outcome, ActuationOutcomeV1::Committed);
+
+    // Stage in 60-chunk (120-op <= 128) batches.
+    let mut start = 0usize;
+    let mut batch_idx = 0usize;
+    while start < chunk_count {
+        let end = (start + 60).min(chunk_count);
+        let mut ops = Vec::with_capacity((end - start) * 2);
+        for i in start..end {
+            let c_lid = format!("{parent_rev}-chunk-{i}");
+            let c_rev = format!("{parent_rev}-chunk-rev-{i}");
+            ops.push(ActuationOperationV1::PutDerivedNode(derived_chunk(
+                &c_lid,
+                &c_rev,
+                parent_rev,
+                parent_ver,
+                source_id,
+                parent_lid,
+                &format!("staged chunk {i} of {parent_rev} {topic_tag}"),
+                parent_body,
+                state,
+            )));
+            ops.push(ActuationOperationV1::RegisterSourceDependency(dep_reg(
+                &format!("{parent_rev}-dep-{i}"),
+                parent_rev,
+                &c_rev,
+            )));
+        }
+        let rec = engine
+            .actuate(ActuationBatchV1::new(format!("{op_prefix}-b{batch_idx}"), ops).unwrap())
+            .unwrap();
+        assert_eq!(rec.outcome, ActuationOutcomeV1::Committed, "batch {batch_idx} failed: {rec:?}");
+        start = end;
+        batch_idx += 1;
+    }
+}
+
+#[test]
+fn w40_3_strict_pending_only_staging_guard() {
+    let _no_trace = lock_non_trace();
+    let dir = TempDir::new().unwrap();
+    let path = db_path(&dir, "w40_3_pending_guard");
+    let engine = open_semantic(&path);
+    configure_parent_id_projection(&engine);
+
+    let p_body = "pending staged parent document body";
+    // 1. Same-batch PutCanonicalNode(Pending) + PutDerivedNode(Pending) + RegisterSourceDependency SUCCEEDS.
+    let same_batch = engine
+        .actuate(
+            ActuationBatchV1::new(
+                "same-batch-pending",
+                vec![
+                    ActuationOperationV1::PutCanonicalNode(canonical_node(
+                        "staged-p",
+                        "staged-p-rev",
+                        "staged-p-ver",
+                        "src-stage",
+                        p_body,
+                        InitialState::Pending,
+                        None,
+                    )),
+                    ActuationOperationV1::PutDerivedNode(derived_chunk(
+                        "staged-c-0",
+                        "staged-c-rev-0",
+                        "staged-p-rev",
+                        "staged-p-ver",
+                        "src-stage",
+                        "staged-p",
+                        "chunk 0 topic0",
+                        p_body,
+                        InitialState::Pending,
+                    )),
+                    ActuationOperationV1::RegisterSourceDependency(dep_reg(
+                        "staged-dep-0",
+                        "staged-p-rev",
+                        "staged-c-rev-0",
+                    )),
+                ],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(same_batch.outcome, ActuationOutcomeV1::Committed);
+
+    // 2. Subsequent multi-batch PutDerivedNode(Pending) + RegisterSourceDependency SUCCEEDS.
+    let next_batch = engine
+        .actuate(
+            ActuationBatchV1::new(
+                "next-batch-pending",
+                vec![
+                    ActuationOperationV1::PutDerivedNode(derived_chunk(
+                        "staged-c-1",
+                        "staged-c-rev-1",
+                        "staged-p-rev",
+                        "staged-p-ver",
+                        "src-stage",
+                        "staged-p",
+                        "chunk 1 topic0",
+                        p_body,
+                        InitialState::Pending,
+                    )),
+                    ActuationOperationV1::RegisterSourceDependency(dep_reg(
+                        "staged-dep-1",
+                        "staged-p-rev",
+                        "staged-c-rev-1",
+                    )),
+                ],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(next_batch.outcome, ActuationOutcomeV1::Committed);
+
+    // 3. PutDerivedNode(Active) targeting a Pending parent MUST REFUSE!
+    let active_derived = engine
+        .actuate(
+            ActuationBatchV1::new(
+                "active-derived-under-pending",
+                vec![ActuationOperationV1::PutDerivedNode(derived_chunk(
+                    "bad-active-c",
+                    "bad-active-c-rev",
+                    "staged-p-rev",
+                    "staged-p-ver",
+                    "src-stage",
+                    "staged-p",
+                    "should fail",
+                    p_body,
+                    InitialState::Active,
+                ))],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(active_derived.outcome, ActuationOutcomeV1::Refused);
+    assert_eq!(active_derived.reason_codes, vec![ActuationRefusalReasonV1::WriteRefused]);
+    assert_eq!(
+        active_derived.refused_field_path.as_deref(),
+        Some("/operations/0/record/provenance/sourceRevisionId")
+    );
+
+    // 4. PutDerivedEdge targeting a Pending parent MUST REFUSE!
+    // Create two active endpoint nodes so edge endpoint validation is not the cause.
+    engine
+        .actuate(
+            ActuationBatchV1::new(
+                "edge-endpoints",
+                vec![
+                    ActuationOperationV1::PutCanonicalNode(canonical_node(
+                        "ep-a",
+                        "ep-a-rev",
+                        "ep-a-ver",
+                        "src-ep",
+                        "endpoint a",
+                        InitialState::Active,
+                        None,
+                    )),
+                    ActuationOperationV1::PutCanonicalNode(canonical_node(
+                        "ep-b",
+                        "ep-b-rev",
+                        "ep-b-ver",
+                        "src-ep",
+                        "endpoint b",
+                        InitialState::Active,
+                        None,
+                    )),
+                ],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    let derived_edge = ProvenancedEdgeV1 {
+        kind: "mentions".into(),
+        from: "ep-a".into(),
+        to: "ep-b".into(),
+        source_id: SourceId::new("src-stage").unwrap(),
+        logical_id: Some("bad-edge".into()),
+        body: Some("edge body".into()),
+        t_valid: None,
+        t_invalid: None,
+        confidence: None,
+        extractor_model_id: None,
+        temporal_fallback: None,
+        properties: None,
+        provenance: WriteProvenanceV1::derived(
+            ArtifactRevisionId::new("bad-edge-rev").unwrap(),
+            SourceVersionId::new("staged-p-ver").unwrap(),
+            SourceRevisionId::new("staged-p-rev").unwrap(),
+            SourceLocator::whole_body(),
+            CanonicalHash::sha256(sha256_hex(p_body)).unwrap(),
+        ),
+    };
+    let edge_res = engine
+        .actuate(
+            ActuationBatchV1::new(
+                "derived-edge-under-pending",
+                vec![ActuationOperationV1::PutDerivedEdge(derived_edge)],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(edge_res.outcome, ActuationOutcomeV1::Refused);
+    assert_eq!(edge_res.reason_codes, vec![ActuationRefusalReasonV1::WriteRefused]);
+    assert_eq!(
+        edge_res.refused_field_path.as_deref(),
+        Some("/operations/0/record/provenance/sourceRevisionId")
+    );
+
+    engine.close().unwrap();
+}
+
+#[test]
+fn w40_3_staging_invisibility_dpi_and_logical_export_v2_roundtrip() {
+    let _no_trace = lock_non_trace();
+    let dir = TempDir::new().unwrap();
+    let path = db_path(&dir, "w40_3_staging_dpi_export");
+    let engine = open_semantic(&path);
+    configure_parent_id_projection(&engine);
+
+    // Seed live v1 parent + 10 active chunks on topic0.
+    stage_parent_and_chunks(
+        &engine,
+        "seed-v1",
+        "doc-v1",
+        "doc-rev-v1",
+        "doc-ver-v1",
+        "src-doc",
+        "live v1 parent body",
+        10,
+        "topic0",
+        InitialState::Active,
+    );
+    engine.drain(30_000).unwrap();
+
+    // Pause projection worker scan so we can inspect pre-drain DPI while staged!
+    let scan_pause = engine.pause_projection_scan_for_test();
+    stage_parent_and_chunks(
+        &engine,
+        "stage-v2",
+        "doc-v2",
+        "doc-rev-v2",
+        "doc-ver-v2",
+        "src-doc",
+        "staged v2 parent body",
+        200,
+        "topic1",
+        InitialState::Pending,
+    );
+
+    // Before drain(): 0 v2 hits, v1 100% live with soft_fallback == None.
+    let collapse = CollapseOptions::new("parent_id").unwrap();
+    let q_v1 = engine.search("qalpha").unwrap();
+    assert!(q_v1.soft_fallback.is_none());
+    assert!(q_v1.results.iter().any(|h| h.body.contains("doc-rev-v1")));
+    let q_v2_pre = engine.search("qbeta").unwrap();
+    assert!(q_v2_pre.soft_fallback.is_none());
+    assert!(
+        !q_v2_pre.results.iter().any(|h| h.body.contains("doc-rev-v2")),
+        "staged Pending chunks must never leak before activation"
+    );
+    let q_v2_col_pre = search_collapsed(&engine, "qbeta", &collapse, 10);
+    assert!(!q_v2_col_pre.results.iter().any(|h| h.body.contains("doc-rev-v2")));
+
+    // Before drain(): DPI has 0 SearchProjectionOutsideMembership & 0 DenseProjectionOutsideMembership!
+    let pre_dpi = engine.check_data_plane_integrity(dpi_all_request()).unwrap();
+    let outside_findings: Vec<_> = pre_dpi
+        .findings
+        .iter()
+        .filter(|f| {
+            matches!(
+                f.code,
+                DataPlaneIntegrityFindingCodeV1::SearchProjectionOutsideMembership
+                    | DataPlaneIntegrityFindingCodeV1::DenseProjectionOutsideMembership
+            )
+        })
+        .collect();
+    assert!(
+        outside_findings.is_empty(),
+        "pre-drain staged DPI must report 0 OutsideMembership findings, got {outside_findings:?}"
+    );
+    drop(scan_pause);
+
+    // After drain() (still staged!): DPI returns ZERO findings total!
+    engine.drain(30_000).unwrap();
+    let post_dpi = engine.check_data_plane_integrity(dpi_all_request()).unwrap();
+    assert!(
+        post_dpi.findings.is_empty(),
+        "post-drain mid-staging DPI must return 0 findings, got {:?}",
+        post_dpi.findings
+    );
+    // Still 0 v2 hits while staged, v1 still 100% live with 0 fallback.
+    let q_v2_drained = engine.search("qbeta").unwrap();
+    assert!(q_v2_drained.soft_fallback.is_none());
+    assert!(!q_v2_drained.results.iter().any(|h| h.body.contains("doc-rev-v2")));
+    engine.close().unwrap();
+
+    // logical-export/v2 round-trip of mid-staging DB preserves staged FTS + vectors!
+    let export_dir = dir.path().join("export-mid-stage");
+    let restored_path = db_path(&dir, "w40_3_restored");
+    let exp_rep = export_logical_archive_v2(
+        &path,
+        &export_dir,
+        LogicalExportV2Options { include_vectors: true, include_audit: true },
+    )
+    .unwrap();
+    assert!(exp_rep.file_count > 0);
+    let _imp_rep = import_logical_archive_v2(
+        &export_dir,
+        &restored_path,
+        LogicalImportV2Options {
+            reuse_vectors: true,
+            expected_embedder: Some(TopicSemanticEmbedder.identity()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let restored = open_semantic(&restored_path);
+    let restored_dpi = restored.check_data_plane_integrity(dpi_all_request()).unwrap();
+    assert!(
+        restored_dpi.findings.is_empty(),
+        "restored mid-staging DB DPI must have 0 findings, got {:?}",
+        restored_dpi.findings
+    );
+    // ActivateStagedSource { require_embedded: true } on restored DB makes 100% of v2 searchable!
+    let cutover = ActivateStagedSourceV1::new("doc-v2", "doc-rev-v2")
+        .unwrap()
+        .with_supersede("doc-v1", "doc-rev-v1")
+        .unwrap()
+        .with_require_embedded(true);
+    let rec = restored
+        .actuate(
+            ActuationBatchV1::new(
+                "cutover-restored",
+                vec![ActuationOperationV1::ActivateStagedSource(cutover)],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(rec.outcome, ActuationOutcomeV1::CommittedClosurePending);
+    assert_eq!(rec.affected_revision_ids, vec!["doc-rev-v2", "doc-rev-v1"]);
+
+    // 0 ms post-cutover lag: NO drain() needed! Search v2 immediately!
+    let after_v2 = restored.search("qbeta").unwrap();
+    assert!(after_v2.soft_fallback.is_none());
+    assert!(after_v2.results.iter().any(|h| h.body.contains("doc-rev-v2")));
+    assert!(!after_v2.results.iter().any(|h| h.body.contains("doc-rev-v1")));
+    let after_v1 = restored.search("qalpha").unwrap();
+    assert!(after_v1.soft_fallback.is_none());
+    assert!(!after_v1.results.iter().any(|h| h.body.contains("doc-rev-v1")));
+
+    let final_dpi = restored.check_data_plane_integrity(dpi_all_request()).unwrap();
+    assert!(
+        final_dpi.findings.is_empty(),
+        "post-cutover restored DB DPI must have 0 findings, got {:?}",
+        final_dpi.findings
+    );
+    restored.close().unwrap();
+}
+
+#[test]
+fn w40_3_require_embedded_guard_refusal_replay_redaction_failed_and_false_mode() {
+    let _no_trace = lock_non_trace();
+    let dir = TempDir::new().unwrap();
+    let path = db_path(&dir, "w40_3_require_embedded");
+    {
+        // Initialize vector profile + projections with live embedder, then close so
+        // reopening with EmbedderChoice::None deterministically keeps staged rows unembedded.
+        let init = open_semantic(&path);
+        configure_parent_id_projection(&init);
+        init.close().unwrap();
+    }
+
+    // Case A: require_embedded = true while rows are unembedded -> Refused at /operations/0/requireEmbedded
+    {
+        let engine = Engine::open_with_choice(&path, EmbedderChoice::None).unwrap().engine;
+        stage_parent_and_chunks(
+            &engine,
+            "req-emb-a",
+            "p-req",
+            "p-req-rev",
+            "p-req-ver",
+            "src-req",
+            "parent body req",
+            10,
+            "topic2",
+            InitialState::Pending,
+        );
+        let req_batch = ActuationBatchV1::new(
+            "cutover-unembedded-refuse",
+            vec![ActuationOperationV1::ActivateStagedSource(
+                ActivateStagedSourceV1::new("p-req", "p-req-rev")
+                    .unwrap()
+                    .with_require_embedded(true),
+            )],
+        )
+        .unwrap();
+        let refused = engine.actuate(req_batch.clone()).unwrap();
+        assert_eq!(refused.outcome, ActuationOutcomeV1::Refused);
+        assert_eq!(refused.reason_codes, vec![ActuationRefusalReasonV1::LifecycleRefused]);
+        assert_eq!(refused.refused_operation_index, Some(0));
+        assert_eq!(refused.refused_field_path.as_deref(), Some("/operations/0/requireEmbedded"));
+        // P1-3: Idempotent replay of refused receipt succeeds and matches!
+        let replayed = engine.actuate(req_batch).unwrap();
+        assert_eq!(replayed, refused);
+        engine.close().unwrap();
+    }
+
+    // Reopen with live embedder, drain, then verify P1-3 erase_source redaction of the refused receipt!
+    let engine = open_semantic(&path);
+    engine.drain(30_000).unwrap();
+    let erase_rep = engine.erase_source("src-req").unwrap();
+    assert!(erase_rep.nodes_excised > 0);
+    // Replaying erased operation_id returns OperationIdErased.
+    let err = engine
+        .actuate(
+            ActuationBatchV1::new(
+                "cutover-unembedded-refuse",
+                vec![ActuationOperationV1::ActivateStagedSource(
+                    ActivateStagedSourceV1::new("p-req", "p-req-rev")
+                        .unwrap()
+                        .with_require_embedded(true),
+                )],
+            )
+            .unwrap(),
+        )
+        .unwrap_err();
+    assert!(matches!(err, EngineError::Actuation(_)), "expected OperationIdErased, got {err:?}");
+
+    // Case B: terminal = 'failed' on one staged chunk -> require_embedded = true MUST refuse!
+    stage_parent_and_chunks(
+        &engine,
+        "req-emb-failed",
+        "p-fail",
+        "p-fail-rev",
+        "p-fail-ver",
+        "src-fail",
+        "parent body fail",
+        5,
+        "topic3",
+        InitialState::Pending,
+    );
+    engine.drain(30_000).unwrap();
+    engine.close().unwrap();
+    {
+        let conn = Connection::open(&path).unwrap();
+        let chunk_cursor: i64 = conn
+            .query_row(
+                "SELECT write_cursor FROM canonical_nodes WHERE logical_id = 'p-fail-rev-chunk-2'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        conn.execute(
+            "UPDATE _fathomdb_projection_terminal SET state = 'failed' WHERE write_cursor = ?1",
+            [chunk_cursor],
+        )
+        .unwrap();
+    }
+    let engine = open_semantic(&path);
+    let fail_refused = engine
+        .actuate(
+            ActuationBatchV1::new(
+                "cutover-failed-terminal",
+                vec![ActuationOperationV1::ActivateStagedSource(
+                    ActivateStagedSourceV1::new("p-fail", "p-fail-rev")
+                        .unwrap()
+                        .with_require_embedded(true),
+                )],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(fail_refused.outcome, ActuationOutcomeV1::Refused);
+    assert_eq!(fail_refused.reason_codes, vec![ActuationRefusalReasonV1::LifecycleRefused]);
+    assert_eq!(fail_refused.refused_field_path.as_deref(), Some("/operations/0/requireEmbedded"));
+    engine.close().unwrap();
+
+    // Case C & D: require_embedded = false at 200 unembedded chunks -> commits cleanly without
+    // exceeding MAX_PENDING_CURSORS (128), replay & erase_source succeed (P1-4), and drain() catches up!
+    let dir2 = TempDir::new().unwrap();
+    let path2 = db_path(&dir2, "w40_3_require_embedded_false");
+    {
+        let init2 = open_semantic(&path2);
+        configure_parent_id_projection(&init2);
+        init2.close().unwrap();
+    }
+    {
+        let eng2_none = Engine::open_with_choice(&path2, EmbedderChoice::None).unwrap().engine;
+        stage_parent_and_chunks(
+            &eng2_none,
+            "unemb-200",
+            "p-unemb",
+            "p-unemb-rev",
+            "p-unemb-ver",
+            "src-unemb",
+            "parent body unemb 200",
+            200,
+            "topic4",
+            InitialState::Pending,
+        );
+        let batch_false = ActuationBatchV1::new(
+            "cutover-false-200",
+            vec![ActuationOperationV1::ActivateStagedSource(
+                ActivateStagedSourceV1::new("p-unemb", "p-unemb-rev")
+                    .unwrap()
+                    .with_require_embedded(false),
+            )],
+        )
+        .unwrap();
+        let committed = eng2_none.actuate(batch_false.clone()).unwrap();
+        assert_eq!(committed.outcome, ActuationOutcomeV1::Committed);
+        assert_eq!(
+            committed.pending_projection_write_cursors.len(),
+            1,
+            "parent-only pending cursor must have exactly 1 entry (parent_v2), got {:?}",
+            committed.pending_projection_write_cursors
+        );
+        // P1-4: Idempotent replay of committed receipt with pending parent cursor succeeds!
+        let replayed = eng2_none.actuate(batch_false).unwrap();
+        assert_eq!(replayed, committed);
+        eng2_none.close().unwrap();
+    }
+    let eng2 = open_semantic(&path2);
+    eng2.drain(30_000).unwrap();
+    let dpi2 = eng2.check_data_plane_integrity(dpi_all_request()).unwrap();
+    assert!(dpi2.findings.is_empty(), "DPI after async catch-up: {:?}", dpi2.findings);
+    let hits = eng2.search("qepsilon").unwrap();
+    assert!(hits.soft_fallback.is_none());
+    assert!(hits.results.iter().any(|h| h.body.contains("p-unemb-rev")));
+    // P1-4: erase_source redacts the committed receipt cleanly!
+    let _ = eng2.erase_source("src-unemb").unwrap();
+    let dpi2_after = eng2.check_data_plane_integrity(dpi_all_request()).unwrap();
+    assert!(dpi2_after.findings.is_empty(), "DPI after erase_source: {:?}", dpi2_after.findings);
+    eng2.close().unwrap();
+}
+
+#[test]
+fn w40_3_scale_shrink_grow_zero_dep_cursor_and_active_only_parity() {
+    let _no_trace = lock_non_trace();
+    // Route large scale DBs into target/ so root /tmp stays lean and cleans up on drop.
+    let target_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../..").join("target");
+    let dir = tempfile::tempdir_in(&target_dir).unwrap();
+
+    // 1. Scale shrink/replace matrix: 200->100, 500->250, 1500->800, 2500->1500.
+    for (v1_n, v2_n) in [(200usize, 100usize), (500, 250), (1500, 800), (2500, 1500)] {
+        let path = db_path(&dir, &format!("scale_{v1_n}_to_{v2_n}"));
+        let engine = open_semantic(&path);
+        configure_parent_id_projection(&engine);
+
+        let v1_body = format!("scale parent v1 ({v1_n} chunks)");
+        let v2_body = format!("scale parent v2 ({v2_n} chunks)");
+        stage_parent_and_chunks(
+            &engine,
+            "v1",
+            "scale-v1",
+            "scale-rev-v1",
+            "scale-ver-v1",
+            "src-scale",
+            &v1_body,
+            v1_n,
+            "topic0",
+            InitialState::Active,
+        );
+        stage_parent_and_chunks(
+            &engine,
+            "v2",
+            "scale-v2",
+            "scale-rev-v2",
+            "scale-ver-v2",
+            "src-scale",
+            &v2_body,
+            v2_n,
+            "topic1",
+            InitialState::Pending,
+        );
+        engine.drain(120_000).unwrap();
+
+        let cutover = ActivateStagedSourceV1::new("scale-v2", "scale-rev-v2")
+            .unwrap()
+            .with_supersede("scale-v1", "scale-rev-v1")
+            .unwrap()
+            .with_reason("atomic scale cutover")
+            .with_require_embedded(true);
+        let t0 = std::time::Instant::now();
+        let receipt = engine
+            .actuate(
+                ActuationBatchV1::new(
+                    format!("cutover-{v1_n}-{v2_n}"),
+                    vec![ActuationOperationV1::ActivateStagedSource(cutover)],
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let cutover_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        eprintln!("[W40-3] cutover {v1_n} -> {v2_n}: {cutover_ms:.1} ms");
+
+        assert_eq!(receipt.outcome, ActuationOutcomeV1::CommittedClosurePending);
+        assert_eq!(receipt.affected_revision_ids, vec!["scale-rev-v2", "scale-rev-v1"]);
+        let affected_json = serde_json::to_string(&receipt.affected_revision_ids).unwrap();
+        assert!(affected_json.len() <= 300, "parent-only receipt must stay compact");
+
+        // Zero post-cutover lag: search v2 immediately, zero v1 leakage!
+        let r_v2 = engine.search("qbeta").unwrap();
+        assert!(r_v2.soft_fallback.is_none());
+        assert!(r_v2.results.iter().any(|h| h.body.contains("scale-rev-v2")));
+        assert!(!r_v2.results.iter().any(|h| h.body.contains("scale-rev-v1")));
+        let r_v1 = engine.search("qalpha").unwrap();
+        assert!(r_v1.soft_fallback.is_none());
+        assert!(!r_v1.results.iter().any(|h| h.body.contains("scale-rev-v1")));
+
+        // Verify Path A active_head_count > 0 matches live active vectors (v2_n + 1 v2 parent + 0/1 v1 parent).
+        let dpi = engine.check_data_plane_integrity(dpi_all_request()).unwrap();
+        assert!(dpi.findings.is_empty(), "scale {v1_n}->{v2_n} DPI findings: {:?}", dpi.findings);
+        let integrity = engine.check_integrity(CheckIntegrityOpts { full: true }).unwrap();
+        assert!(
+            matches!(integrity.physical, Section::Clean)
+                && matches!(integrity.logical, Section::Clean)
+                && matches!(integrity.semantic, Section::Clean),
+            "scale {v1_n}->{v2_n} check_integrity failed: {integrity:?}"
+        );
+        engine.close().unwrap();
+    }
+
+    // 2. 0-dependent supersede (`RESERVED_WRITE_CURSOR_KEY`) AND parent_v1 written AFTER parent_v2 (`AsOf`).
+    let path_edge = db_path(&dir, "zero_dep_and_as_of");
+    let engine = open_semantic(&path_edge);
+    configure_parent_id_projection(&engine);
+    // Write parent_v2 (Pending) FIRST, then parent_v1 (Active) SECOND -> v1.write_cursor > v2.write_cursor!
+    engine
+        .actuate(
+            ActuationBatchV1::new(
+                "v2-first",
+                vec![ActuationOperationV1::PutCanonicalNode(canonical_node(
+                    "zero-v2",
+                    "zero-rev-v2",
+                    "zero-ver-v2",
+                    "src-zero",
+                    "zero dep v2 topic1",
+                    InitialState::Pending,
+                    None,
+                ))],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    let v1_rec = engine
+        .actuate(
+            ActuationBatchV1::new(
+                "v1-second",
+                vec![ActuationOperationV1::PutCanonicalNode(canonical_node(
+                    "zero-v1",
+                    "zero-rev-v1",
+                    "zero-ver-v1",
+                    "src-zero",
+                    "zero dep v1 topic0",
+                    InitialState::Active,
+                    None,
+                ))],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    let v1_cursor = v1_rec.resulting_write_boundary.unwrap();
+    engine.drain(30_000).unwrap();
+
+    let cutover_zero = ActivateStagedSourceV1::new("zero-v2", "zero-rev-v2")
+        .unwrap()
+        .with_supersede("zero-v1", "zero-rev-v1")
+        .unwrap()
+        .with_require_embedded(true);
+    let z_rec = engine
+        .actuate(
+            ActuationBatchV1::new(
+                "cutover-zero-dep",
+                vec![ActuationOperationV1::ActivateStagedSource(cutover_zero)],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(z_rec.outcome, ActuationOutcomeV1::Committed);
+    let boundary = z_rec.resulting_write_boundary.unwrap();
+    assert!(
+        boundary > v1_cursor,
+        "superseded_at boundary {boundary} must exceed v1_cursor {v1_cursor}"
+    );
+
+    // Verify AsOf(v1_cursor) via graph_expand still sees parent_v1 while default view sees parent_v2!
+    let as_of_req = GraphExpandRequestV1::new(
+        GraphSeedV1::Explicit { schema_version: 1, logical_ids: vec![IdSpace::logical("zero-v1")] },
+        TraversalDirection::Both,
+        GraphReadContextV1::Current {
+            schema_version: 1,
+            context: ReadContextV1::new(ReadView::default(), SearchFilter::default()).unwrap(),
+        },
+        1,
+        10,
+        1_000,
+    )
+    .with_as_of_write_cursor(v1_cursor);
+    let as_of_res = engine.graph_expand(&as_of_req).unwrap();
+    assert!(
+        as_of_res.seeds.iter().any(|s| s.logical_id == "zero-v1"),
+        "AsOf(v1_cursor) should still see parent_v1 written before supersede boundary: {as_of_res:?}"
+    );
+    let cur_hits = engine.search("zero dep v2").unwrap();
+    assert!(cur_hits.results.iter().any(|h| h.body.contains("zero dep v2")));
+    assert!(!cur_hits.results.iter().any(|h| h.body.contains("zero dep v1")));
+    engine.close().unwrap();
+
+    // Verify RESERVED_WRITE_CURSOR_KEY persisted as canonical decimal u64 in _fathomdb_open_state!
+    {
+        let conn = Connection::open(&path_edge).unwrap();
+        let reserved: String = conn
+            .query_row(
+                "SELECT value FROM _fathomdb_open_state WHERE key = ?1",
+                [fathomdb_schema::RESERVED_WRITE_CURSOR_KEY],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(reserved, boundary.to_string());
+        let sup_at: i64 = conn
+            .query_row(
+                "SELECT superseded_at FROM canonical_nodes WHERE logical_id = 'zero-v1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(sup_at as u64, boundary);
+    }
+    // Reopen and verify next write cursor > boundary.
+    let reopened = open_semantic(&path_edge);
+    let next_rec = reopened
+        .actuate(
+            ActuationBatchV1::new(
+                "after-zero-dep",
+                vec![ActuationOperationV1::PutCanonicalNode(canonical_node(
+                    "after-node",
+                    "after-rev",
+                    "after-ver",
+                    "src-after",
+                    "after node body",
+                    InitialState::Active,
+                    None,
+                ))],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    assert!(next_rec.resulting_write_boundary.unwrap() > boundary);
+    reopened.close().unwrap();
+
+    // 3. ActiveOnly vs AllRevisions vector retention parity!
+    for mode in [VectorRetentionMode::ActiveOnly, VectorRetentionMode::AllRevisions] {
+        let p = db_path(&dir, &format!("retention_{mode:?}"));
+        let cfg = EngineConfig::default().with_vector_retention(mode);
+        let eng = Engine::open_with_test_choice_and_config_for_test(
+            &p,
+            TestEmbedderChoice::Caller(Arc::new(TopicSemanticEmbedder)),
+            cfg,
+        )
+        .unwrap()
+        .engine;
+        configure_parent_id_projection(&eng);
+        stage_parent_and_chunks(
+            &eng,
+            "ret-v1",
+            "ret-p1",
+            "ret-rev-1",
+            "ret-ver-1",
+            "src-ret",
+            "ret v1 body",
+            10,
+            "topic0",
+            InitialState::Active,
+        );
+        stage_parent_and_chunks(
+            &eng,
+            "ret-v2",
+            "ret-p2",
+            "ret-rev-2",
+            "ret-ver-2",
+            "src-ret",
+            "ret v2 body",
+            10,
+            "topic1",
+            InitialState::Pending,
+        );
+        eng.drain(30_000).unwrap();
+        let cut = ActivateStagedSourceV1::new("ret-p2", "ret-rev-2")
+            .unwrap()
+            .with_supersede("ret-p1", "ret-rev-1")
+            .unwrap()
+            .with_require_embedded(true);
+        let rec = eng
+            .actuate(
+                ActuationBatchV1::new(
+                    "ret-cut",
+                    vec![ActuationOperationV1::ActivateStagedSource(cut)],
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(rec.outcome, ActuationOutcomeV1::CommittedClosurePending);
+        let dpi = eng.check_data_plane_integrity(dpi_all_request()).unwrap();
+        assert!(dpi.findings.is_empty(), "mode={mode:?} DPI findings: {:?}", dpi.findings);
+        eng.close().unwrap();
+
+        let conn = Connection::open(&p).unwrap();
+        let v1_vec_rows: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM _fathomdb_vector_rows vr \
+                 JOIN canonical_nodes n ON n.write_cursor = vr.write_cursor \
+                 WHERE n.logical_id = 'ret-p1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        match mode {
+            VectorRetentionMode::ActiveOnly => assert_eq!(
+                v1_vec_rows, 0,
+                "ActiveOnly must physically retire superseded parent_v1 vector"
+            ),
+            VectorRetentionMode::AllRevisions => assert_eq!(
+                v1_vec_rows, 1,
+                "AllRevisions must retain superseded parent_v1 vector with lifecycle=2"
+            ),
+        }
+    }
+}
+
+#[test]
+fn w40_3_abandoned_staging_gc_crash_rollback_erasure_and_watermark() {
+    let _no_trace = lock_non_trace();
+    let dir = TempDir::new().unwrap();
+
+    // 1. Abandoned-staging GC: 200 Pending chunks -> drain -> transition(Deleted) -> 0 orphans, 0 DPI findings.
+    let gc_path = db_path(&dir, "w40_3_abandoned_gc");
+    let gc_eng = open_semantic(&gc_path);
+    configure_parent_id_projection(&gc_eng);
+    stage_parent_and_chunks(
+        &gc_eng,
+        "abandon",
+        "abandoned-p",
+        "abandoned-rev",
+        "abandoned-ver",
+        "src-abandon",
+        "abandoned staging parent body",
+        200,
+        "topic2",
+        InitialState::Pending,
+    );
+    gc_eng.drain(30_000).unwrap();
+    gc_eng
+        .transition("abandoned-p", LifecycleState::Deleted, Some("abandoned_staging_gc".into()))
+        .unwrap();
+    let gc_dpi = gc_eng.check_data_plane_integrity(dpi_all_request()).unwrap();
+    assert!(gc_dpi.findings.is_empty(), "abandoned GC DPI findings: {:?}", gc_dpi.findings);
+    gc_eng.close().unwrap();
+    {
+        let conn = Connection::open(&gc_path).unwrap();
+        let non_deleted: i64 = conn
+            .query_row("SELECT COUNT(*) FROM canonical_nodes WHERE state != 'deleted'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(non_deleted, 0, "all staged parent + 200 chunks must be deleted");
+        let chunk_vecs: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM _fathomdb_vector_rows vr \
+                 JOIN canonical_nodes n ON n.write_cursor = vr.write_cursor \
+                 WHERE n.kind = 'chunk'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(chunk_vecs, 0, "all staged chunk vector rows must be erased");
+        let chunk_fts: i64 = conn
+            .query_row("SELECT COUNT(*) FROM search_index WHERE kind = 'chunk'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(chunk_fts, 0, "all staged chunk FTS rows must be erased");
+    }
+
+    // 2. Crash / fault rollback mid-cutover + clean retry + idempotent replay + watermark invalidation + erase_source!
+    let crash_path = db_path(&dir, "w40_3_crash_rollback");
+    let eng = open_semantic(&crash_path);
+    configure_parent_id_projection(&eng);
+    stage_parent_and_chunks(
+        &eng,
+        "cr-v1",
+        "cr-p1",
+        "cr-rev-1",
+        "cr-ver-1",
+        "src-cr1",
+        "crash v1 parent body",
+        20,
+        "topic0",
+        InitialState::Active,
+    );
+    stage_parent_and_chunks(
+        &eng,
+        "cr-v2",
+        "cr-p2",
+        "cr-rev-2",
+        "cr-ver-2",
+        "src-cr2",
+        "crash v2 parent body",
+        20,
+        "topic1",
+        InitialState::Pending,
+    );
+    eng.drain(30_000).unwrap();
+
+    // Prime Slice 30 provenance watermark so we can verify ActivateStagedSource invalidates it!
+    let _ = eng.read_projection_generation_status().unwrap();
+    let scans_before = eng.provenance_full_scan_count();
+    assert!(scans_before >= 1);
+
+    let cutover_batch = ActuationBatchV1::new(
+        "crash-cutover-op",
+        vec![ActuationOperationV1::ActivateStagedSource(
+            ActivateStagedSourceV1::new("cr-p2", "cr-rev-2")
+                .unwrap()
+                .with_supersede("cr-p1", "cr-rev-1")
+                .unwrap()
+                .with_require_embedded(true),
+        )],
+    )
+    .unwrap();
+
+    // Fault 1: force_actuation_failure_after_operation_for_test(0)
+    eng.force_actuation_failure_after_operation_for_test(0);
+    let err1 = eng.actuate(cutover_batch.clone()).unwrap_err();
+    assert!(matches!(err1, EngineError::Storage));
+
+    // Fault 2: force_next_commit_failure_for_test()
+    eng.force_next_commit_failure_for_test();
+    let err2 = eng.actuate(cutover_batch.clone()).unwrap_err();
+    assert!(matches!(err2, EngineError::Storage));
+    eng.close().unwrap();
+
+    // Reopen after both faults: v1 100% live, v2 still Pending, 0 torn reads, 0 DPI findings!
+    let reopened = open_semantic(&crash_path);
+    let r1 = reopened.search("qalpha").unwrap();
+    assert!(r1.soft_fallback.is_none());
+    assert!(r1.results.iter().any(|h| h.body.contains("cr-rev-1")));
+    let r2 = reopened.search("qbeta").unwrap();
+    assert!(!r2.results.iter().any(|h| h.body.contains("cr-rev-2")));
+    let dpi_mid = reopened.check_data_plane_integrity(dpi_all_request()).unwrap();
+    assert!(dpi_mid.findings.is_empty(), "post-rollback DPI: {:?}", dpi_mid.findings);
+
+    // Prime watermark again on reopened handle before clean retry.
+    let _ = reopened.read_projection_generation_status().unwrap();
+    let scans_pre_cutover = reopened.provenance_full_scan_count();
+
+    // Clean retry with same operation_id succeeds!
+    let committed = reopened.actuate(cutover_batch.clone()).unwrap();
+    assert_eq!(committed.outcome, ActuationOutcomeV1::CommittedClosurePending);
+    // Exact idempotent replay returns identical stored receipt.
+    let replayed = reopened.actuate(cutover_batch).unwrap();
+    assert_eq!(replayed, committed);
+
+    // Verify Slice 30 watermark invalidation: next status() must increment provenance_full_scan_count!
+    let _ = reopened.read_projection_generation_status().unwrap();
+    assert!(
+        reopened.provenance_full_scan_count() > scans_pre_cutover,
+        "ActivateStagedSource MUST invalidate ProvenanceVerifiedWatermark"
+    );
+
+    // Verify erase_source on v1 redacts cutover receipt with zero orphans and 0 DPI findings!
+    let _ = reopened.erase_source("src-cr1").unwrap();
+    let dpi_after_erase = reopened.check_data_plane_integrity(dpi_all_request()).unwrap();
+    assert!(dpi_after_erase.findings.is_empty(), "post-erase DPI: {:?}", dpi_after_erase.findings);
+    reopened.close().unwrap();
 }

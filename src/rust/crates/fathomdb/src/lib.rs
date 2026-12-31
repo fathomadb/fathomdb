@@ -165,12 +165,12 @@ pub mod admin {
 //   `ReleaseThreshold`, `PoolSettingSource`) and their conflict
 //   (`CudaPoolSettingConflict`, `CudaPoolSettingValue`).
 pub use fathomdb_engine::{
-    encode_resolved_graph_evidence_v1, ActuationBatchV1, ActuationError, ActuationErrorReason,
-    ActuationOperationV1, ActuationOutcomeV1, ActuationReceiptV1, ActuationRefusalReasonV1,
-    ArmDegradation, ArtifactRevisionId, BoundaryCrossing, CanonicalHash, CeHitObservation,
-    CeObservations, CePhase, CePoolSummary, CeScoreStatus, CeSearchOptions, CeWindowOptions,
-    CeWinnerSpan, ClosureCauseV1, ClosureLookupV1, ClosureOperationId, ClosurePhaseV1,
-    ClosureProofV1, ClosureRootV1, ClosureStatusV1, CollapseOptions, ComparisonOp,
+    encode_resolved_graph_evidence_v1, ActivateStagedSourceV1, ActuationBatchV1, ActuationError,
+    ActuationErrorReason, ActuationOperationV1, ActuationOutcomeV1, ActuationReceiptV1,
+    ActuationRefusalReasonV1, ArmDegradation, ArtifactRevisionId, BoundaryCrossing, CanonicalHash,
+    CeHitObservation, CeObservations, CePhase, CePoolSummary, CeScoreStatus, CeSearchOptions,
+    CeWindowOptions, CeWinnerSpan, ClosureCauseV1, ClosureLookupV1, ClosureOperationId,
+    ClosurePhaseV1, ClosureProofV1, ClosureRootV1, ClosureStatusV1, CollapseOptions, ComparisonOp,
     CorruptionDetail, CorruptionKind, CorruptionLocator, CounterSnapshot, DegradationReason,
     DenseReadiness, DependencyClosureError, DependencyClosureErrorReason,
     DependencyDerivedLookupV1, DependencyError, DependencyErrorReason, DependencyId,

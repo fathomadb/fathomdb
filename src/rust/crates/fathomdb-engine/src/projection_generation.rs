@@ -1976,9 +1976,14 @@ pub(crate) fn dense_member_kind_at(
         // `registered` is the same source-dependency existence test used by
         // `projection_owner_is_eligible_at`. Without such a dependency that
         // helper can only return true, so do not repeat the join for ordinary
-        // canonical rows.
+        // canonical rows. Live staged `pending` derived nodes are eligible for
+        // pre-embedding (`lifecycle = 1`, `active_head_count = 0`) so
+        // `ActivateStagedSource` achieves 0 ms post-cutover vector lag; `deleted`
+        // and superseded-pending nodes remain excluded.
+        let state_permits_dense =
+            state == "active" || (state == "pending" && superseded_at.is_none());
         if registered
-            && (state != "active"
+            && (!state_permits_dense
                 || !super::dependency_closure::projection_owner_is_eligible_at(
                     connection,
                     cursor,

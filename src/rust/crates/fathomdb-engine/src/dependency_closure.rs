@@ -199,10 +199,10 @@ pub(crate) enum SoftClosureMode {
 }
 
 #[derive(Clone)]
-struct DirectDependent {
-    revision_id: String,
-    artifact_class: String,
-    write_cursor: i64,
+pub(crate) struct DirectDependent {
+    pub(crate) revision_id: String,
+    pub(crate) artifact_class: String,
+    pub(crate) write_cursor: i64,
 }
 
 pub(crate) type PhysicalDependencyPlan = Vec<(String, Vec<(String, i64)>)>;
@@ -1109,9 +1109,9 @@ pub(crate) fn projection_owner_is_eligible_at(
     effective_at: i64,
 ) -> Result<bool, EngineError> {
     let cursor = i64::try_from(cursor).map_err(|_| EngineError::Storage)?;
-    let source: Option<(String, String)> = connection
+    let source: Option<(String, String, String)> = connection
         .prepare_cached(
-            "SELECT r.scope, l.source_revision_id FROM _fathomdb_artifact_revisions r \
+            "SELECT r.scope, r.artifact_class, l.source_revision_id FROM _fathomdb_artifact_revisions r \
              JOIN _fathomdb_source_dependencies d \
                ON d.scope=r.scope AND d.derived_revision_id=r.revision_id \
              JOIN _fathomdb_source_links l \
@@ -1119,14 +1119,36 @@ pub(crate) fn projection_owner_is_eligible_at(
              WHERE r.write_cursor=?1",
         )
         .map_err(|_| EngineError::Storage)?
-        .query_row([cursor], |row| Ok((row.get(0)?, row.get(1)?)))
+        .query_row([cursor], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
         .optional()
         .map_err(|_| EngineError::Storage)?;
-    let Some((scope, source)) = source else {
+    let Some((scope, artifact_class, source)) = source else {
         return Ok(true);
     };
-    Ok(!active_barrier_for_source(connection, &scope, &source)?
-        && source_revision_is_strictly_eligible(connection, &scope, &source, effective_at)?)
+    if active_barrier_for_source(connection, &scope, &source)? {
+        return Ok(false);
+    }
+    let owner_is_staged_pending_node = if artifact_class == "node" {
+        connection
+            .prepare_cached(
+                "SELECT state, superseded_at FROM canonical_nodes \
+                 WHERE scope=?1 AND write_cursor=?2",
+            )
+            .map_err(|_| EngineError::Storage)?
+            .query_row(params![&scope, cursor], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, Option<i64>>(1)?))
+            })
+            .optional()
+            .map_err(|_| EngineError::Storage)?
+            .is_some_and(|(state, superseded_at)| state == "pending" && superseded_at.is_none())
+    } else {
+        false
+    };
+    if owner_is_staged_pending_node {
+        source_revision_is_strictly_eligible_for_staging(connection, &scope, &source, effective_at)
+    } else {
+        source_revision_is_strictly_eligible(connection, &scope, &source, effective_at)
+    }
 }
 
 pub(crate) fn vector_arm_requires_fallback(
@@ -1774,7 +1796,7 @@ pub(crate) fn source_revision_is_strictly_eligible(
     effective_at: i64,
 ) -> Result<bool, EngineError> {
     connection
-        .query_row(
+        .prepare_cached(
             "SELECT EXISTS(\
                SELECT 1 FROM _fathomdb_artifact_revisions r \
                JOIN canonical_nodes n ON n.scope=r.scope AND n.write_cursor=r.write_cursor \
@@ -1784,9 +1806,37 @@ pub(crate) fn source_revision_is_strictly_eligible(
                  AND (n.valid_from IS NULL OR n.valid_from <= ?3) \
                  AND (n.valid_until IS NULL OR n.valid_until > ?3)\
              )",
-            params![scope, source_revision_id, effective_at],
-            |row| row.get(0),
         )
+        .map_err(|_| EngineError::Storage)?
+        .query_row(params![scope, source_revision_id, effective_at], |row| row.get(0))
+        .map_err(|_| EngineError::Storage)
+}
+
+/// Strict `Pending`-only staging eligibility check (`ADR #118`, Slice 40):
+/// permits a canonical source in `state IN ('active', 'pending')` while still
+/// enforcing completeness, non-supersession, and validity window `[valid_from, valid_until)`.
+/// Callers MUST invoke this ONLY when the derived artifact itself is a live
+/// `Pending` `canonical_nodes` row (`state == 'pending' && superseded_at IS NULL`).
+pub(crate) fn source_revision_is_strictly_eligible_for_staging(
+    connection: &Connection,
+    scope: &str,
+    source_revision_id: &str,
+    effective_at: i64,
+) -> Result<bool, EngineError> {
+    connection
+        .prepare_cached(
+            "SELECT EXISTS(\
+               SELECT 1 FROM _fathomdb_artifact_revisions r \
+               JOIN canonical_nodes n ON n.scope=r.scope AND n.write_cursor=r.write_cursor \
+               WHERE r.scope=?1 AND r.revision_id=?2 AND r.artifact_class='node' \
+                 AND r.artifact_role='canonical_source' AND r.completeness='complete' \
+                 AND n.superseded_at IS NULL AND n.state IN ('active', 'pending') \
+                 AND (n.valid_from IS NULL OR n.valid_from <= ?3) \
+                 AND (n.valid_until IS NULL OR n.valid_until > ?3)\
+             )",
+        )
+        .map_err(|_| EngineError::Storage)?
+        .query_row(params![scope, source_revision_id, effective_at], |row| row.get(0))
         .map_err(|_| EngineError::Storage)
 }
 
@@ -1848,7 +1898,7 @@ pub(crate) fn source_revision_is_eligible_as_of(
     }
 }
 
-fn direct_dependents(
+pub(crate) fn direct_dependents(
     connection: &Connection,
     scope: &str,
     source_revision_id: &str,

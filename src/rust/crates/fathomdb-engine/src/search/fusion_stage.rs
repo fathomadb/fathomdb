@@ -588,6 +588,8 @@ fn read_search_in_tx<C: SearchOriginCapture>(
             vector_eligibility_degraded,
             vector_retained > 0,
             has_vector_kinds,
+            view.view.include_superseded,
+            view.view.include_inactive,
             scope,
         )?;
         let projection_status = observed_epoch
@@ -775,6 +777,8 @@ fn read_search_in_tx<C: SearchOriginCapture>(
         vector_eligibility_degraded,
         vector_rows_visible,
         has_vector_kinds,
+        view.view.include_superseded,
+        view.view.include_inactive,
         scope,
     )?;
     let mut fts_rows = FtsRows::new();

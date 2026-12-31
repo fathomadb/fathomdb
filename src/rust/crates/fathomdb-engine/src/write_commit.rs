@@ -806,14 +806,27 @@ fn register_artifact_identity(
                 )
                 .into());
             }
-            if !dependency_closure::source_revision_is_strictly_eligible(
-                tx,
-                scope,
-                source_revision_id.as_str(),
-                current_epoch_seconds(),
-            )
-            .map_err(|_| rusqlite::Error::InvalidQuery)?
-            {
+            let is_staged_pending_node = matches!(
+                original,
+                PreparedWrite::ProvenancedNode(node) if node.state == InitialState::Pending
+            );
+            let source_eligible = if is_staged_pending_node {
+                dependency_closure::source_revision_is_strictly_eligible_for_staging(
+                    tx,
+                    scope,
+                    source_revision_id.as_str(),
+                    current_epoch_seconds(),
+                )
+            } else {
+                dependency_closure::source_revision_is_strictly_eligible(
+                    tx,
+                    scope,
+                    source_revision_id.as_str(),
+                    current_epoch_seconds(),
+                )
+            }
+            .map_err(|_| rusqlite::Error::InvalidQuery)?;
+            if !source_eligible {
                 return Err(ProvenanceError::new(
                     ProvenanceErrorReason::SourceRevisionIneligible,
                     "/provenance/sourceRevisionId",

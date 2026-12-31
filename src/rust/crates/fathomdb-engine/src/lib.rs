@@ -255,9 +255,9 @@ mod write_types;
 mod write_validation;
 
 pub use actuation::{
-    ActuationBatchV1, ActuationError, ActuationErrorReason, ActuationOperationV1,
-    ActuationOutcomeV1, ActuationReceiptV1, ActuationRefusalReasonV1, LatestStateActuationV1,
-    LifecycleActuationV1,
+    ActivateStagedSourceV1, ActuationBatchV1, ActuationError, ActuationErrorReason,
+    ActuationOperationV1, ActuationOutcomeV1, ActuationReceiptV1, ActuationRefusalReasonV1,
+    LatestStateActuationV1, LifecycleActuationV1,
 };
 pub use consolidation::{ConsolidateAxis, ConsolidateCandidateEdge, ConsolidateReceipt};
 #[cfg(feature = "operator")]
@@ -267,6 +267,8 @@ pub use data_plane_integrity::{
     DataPlaneIntegrityFindingV1, DataPlaneIntegrityRequestV1, DataPlaneIntegrityResultV1,
     DataPlaneIntegritySeverityV1,
 };
+#[cfg(test)]
+pub(crate) use dependency::validate_source_dependency_registration;
 pub(crate) use dependency::{
     apply_validated_source_dependency, canonical_dependency_generation, load_dependency_generation,
     reserve_dependency_generation, store_dependency_generation,

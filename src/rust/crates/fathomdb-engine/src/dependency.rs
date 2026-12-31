@@ -596,7 +596,6 @@ pub(crate) fn store_dependency_generation(
 struct CanonicalRevisionRow {
     source_id: String,
     body: Option<String>,
-    #[allow(dead_code)] // Consumed in W40-3 strict Pending-only staging guard.
     node_lifecycle: Option<(String, Option<i64>)>,
 }
 
@@ -1459,12 +1458,27 @@ fn validate_dependency_chain_inner(
             )
             .into());
         }
-        if !dependency_closure::source_revision_is_strictly_eligible(
-            connection,
-            scope,
-            requested_source_revision,
-            current_epoch_seconds(),
-        )? {
+        let derived_is_staged_pending_node = derived_class == "node"
+            && derived_row
+                .node_lifecycle
+                .as_ref()
+                .is_some_and(|(state, sup)| state == "pending" && sup.is_none());
+        let source_eligible = if derived_is_staged_pending_node {
+            dependency_closure::source_revision_is_strictly_eligible_for_staging(
+                connection,
+                scope,
+                requested_source_revision,
+                current_epoch_seconds(),
+            )?
+        } else {
+            dependency_closure::source_revision_is_strictly_eligible(
+                connection,
+                scope,
+                requested_source_revision,
+                current_epoch_seconds(),
+            )?
+        };
+        if !source_eligible {
             return Err(DependencyError::new(
                 DependencyErrorReason::DependencySourceIneligible,
                 "/sourceRevisionId",

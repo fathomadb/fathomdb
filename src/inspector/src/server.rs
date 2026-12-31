@@ -468,9 +468,9 @@ fn execute(queue: mpsc::Receiver<Job>, state: &State, executable: &Path, scratch
                 result.map(|_| json!({"status":"complete","attachment":null}))
             }
             "catalog" | "check" | "sample" | "page" | "detail" | "chunk" | "tree" | "graph"
-            | "investigate" | "graph_serving" | "associations" | "indexed" | "lexical"
-            | "vectors" | "serving" | "neighborhood" | "metrics" | "export" | "database_backup"
-            | "database_export" => match worker.as_mut() {
+            | "investigate" | "graph_serving" | "associations" | "actuation_receipts"
+            | "indexed" | "lexical" | "vectors" | "serving" | "neighborhood" | "metrics"
+            | "export" | "database_backup" | "database_export" => match worker.as_mut() {
                 Some(w) => w.call_with_cancel(request, || {
                     job.epoch != state.epoch.load(Ordering::SeqCst)
                         || state.stop.load(Ordering::SeqCst)

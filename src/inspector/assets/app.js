@@ -9,6 +9,9 @@ import {
   parsePredicateDraft,
   formatVectorRetention,
   formatVectorChunks,
+  formatGroupingSummary,
+  formatSoftFallback,
+  formatReceiptOutcome,
 } from "/presentation.mjs";
 import { entries, comparisonPage, canonicalCorrespondence } from "/comparison.mjs";
 const BUILD = "__INSPECTOR_BUILD__";
@@ -284,6 +287,8 @@ async function validate(current, accept = () => true) {
         for (const link of data.links) for (const target of link.targets) handles.add(target.handle);
         for (const attribute of data.attributes) if (attribute.handle) handles.add(attribute.handle);
       }
+      for (const target of current.associationsExtraTargets ?? [])
+        if (target?.handle) handles.add(target.handle);
     } else if (current?.kind === "graph_evidence") {
       const item=observations.get(current.data?.observation);
       if(item)collectComparisonHandles(item,handles,metadataHandles);
@@ -295,6 +300,11 @@ async function validate(current, accept = () => true) {
         for(const link of data.links??[])if(link.target)handles.add(link.target.handle);
         for(const item of data.items??[])for(const record of [item.target,item.terminal_edge,...(item.origin_records??[])])if(record)handles.add(record.handle);
       }
+      for(const link of current.extraLinks??[])if(link?.target?.handle)handles.add(link.target.handle);
+    } else if (current?.kind === "actuation_receipts") {
+      for (const receipt of current.data?.items ?? [])
+        for (const target of receipt.affected_targets ?? [])
+          if (target?.handle) handles.add(target.handle);
     } else if (current?.kind === "vector") {
       if(current.handle)handles.add(current.handle);
       for(const data of [current.source,current.data]){
@@ -345,11 +355,34 @@ async function refreshView() {
     scrubDOM(current.workspace);
     current.workspace = null;
     current.associations = null;
+    current.associationsExtraTargets = [];
     render();
   } else if (current.kind === "graph") {
     await updateGraph(current,current.request);
   } else if (current.kind === "investigation") {
-    current.data=await api({op:"investigate",handle:current.handle},true,accept);current.workspace=null;render();
+    current.data = await api({ op: "investigate", handle: current.handle }, true, accept);
+    current.extraLinks = [];
+    current.derivedContinuation = current.data.scope?.derived_continuation ?? null;
+    current.dependentsContinuation = current.data.scope?.dependents_continuation ?? null;
+    current.dependentsLoaded = (current.data.links ?? []).some(
+      (l) => l.kind === "registered_dependency_to_dependents",
+    );
+    current.investigationReason = current.data.scope?.reason ?? null;
+    current.workspace = null;
+    render();
+  } else if (current.kind === "actuation_receipts") {
+    const req = {
+      op: "actuation_receipts",
+      limit: current.receiptsLimit ?? 50,
+      ...(current.receiptsScope !== null && current.receiptsScope !== undefined
+        ? { scope: current.receiptsScope }
+        : {}),
+      ...(current.receiptsOutcome ? { outcome: current.receiptsOutcome } : {}),
+    };
+    current.data = await api(req, true, accept);
+    current.after = null;
+    current.feedback = null;
+    render();
   } else if (current.kind === "vector") {
     current.source=await api(current.handle?{op:"vectors",handle:current.handle}:{op:"catalog"},true,accept);
     if(!current.handle)updateDiscoveredScopes(current.source);
@@ -388,6 +421,18 @@ function formatValidationSuffix(error) {
   if (!isToken(v.reason)) return "";
   const field = isToken(v.field) ? `${v.field}: ` : "";
   return ` · ${field}${v.reason}`;
+}
+function parseBoundedInt(raw, min, max, fallback, label) {
+  const text = String(raw ?? "").trim();
+  if (text === "") return { ok: true, value: fallback };
+  if (!/^-?\d+$/.test(text)) {
+    return { ok: false, message: `${label} must be an integer between ${min} and ${max}.` };
+  }
+  const parsed = Number(text);
+  if (!Number.isSafeInteger(parsed) || parsed < min || parsed > max) {
+    return { ok: false, message: `${label} must be an integer between ${min} and ${max}.` };
+  }
+  return { ok: true, value: parsed };
 }
 async function run(action) {
   const feedback = ++feedbackSerial;
@@ -709,6 +754,13 @@ function observationSummary(parent,data,submitted={}) {
   if(request.property)add("Property",request.property);
   if(data.seed)add("Seed",data.seed.origin?.record?.logical_id??data.seed.logical_id??data.seed.vector_rowid??data.seed.key??"exact seed in evidence");
   add("Filters",request.filter??"not supplied by this route");add("View",request.view??"not supplied by this route");
+  if(request.collapse)add("Collapse",`${request.collapse.collapse_by} (max ${request.collapse.max_per_group ?? 1}/group)`);
+  const groupingText=formatGroupingSummary(data.query_context?.grouping);
+  if(groupingText)add("Grouping",groupingText);
+  const sfText=formatSoftFallback(data.query_context?.soft_fallback);
+  if(sfText)add("Soft fallback",sfText);
+  if(request.graph_options)add("Graph options",request.graph_options);
+  if(Array.isArray(data.query_context?.hints))add("Hints",`${data.query_context.hints.length} emitted`);
   add("Result limit",data.scope?.limit??request.limit??"unknown");
   add("Metric / direction",`${data.scope?.metric??data.scope?.score_family??"not supplied"} / ${data.scope?.direction??data.scope?.score_direction??"not supplied"}`);
   const asOf=data.query_context?.as_of??data.scope?.as_of??data.request?.as_of;
@@ -797,7 +849,10 @@ function render() {
   if(view?.kind!=="comparison")clearComparison();
   clear();
   if(view?.kind==="comparison"){renderComparison();return;}
-  if (!view?.data || view.data.evicted || (view.source?.evicted && !["lexical","vector"].includes(view.kind))) {
+  if (
+    ((!view?.data || view.data.evicted) && view?.kind !== "actuation_receipts") ||
+    (view?.source?.evicted && !["lexical", "vector"].includes(view.kind))
+  ) {
     const panel = el("section", null, { class: "panel" });
     actions(panel);
     panel.append(
@@ -823,6 +878,7 @@ function render() {
   else if (view.kind === "graph_evidence") renderFrozenGraph();
   else if (view.kind === "investigation") renderInvestigation();
   else if (view.kind === "metrics") renderMetrics();
+  else if (view.kind === "actuation_receipts") renderActuationReceipts();
   for(const control of root.querySelectorAll("[data-pin-side]"))control.textContent=`${pins[control.dataset.pinSide].id?"Replace":"Pin"} ${control.dataset.pinPrefix}${control.dataset.pinSide}`;
 }
 function shell() {
@@ -833,6 +889,7 @@ function shell() {
   nav.append(
     button("Database inventory", () => inventory()),
     button("Telemetry", () => openMetrics()),
+    button("Actuation receipts", () => openActuationReceipts()),
     button("Canonical nodes", () => page("node", scoped())),
     button("Canonical edges", () => page("edge", scoped())),
     button("Operational current values", () => page("current", scoped())),
@@ -1363,6 +1420,22 @@ function renderPage() {
     scopeField.append(scopeSelect);
     filters.append(scopeField);
   }
+  let stateSelect = null;
+  if (current.className === "node") {
+    const stateField = el("label", "Lifecycle state filter");
+    stateSelect = el("select", null, { "aria-label": "Lifecycle state filter" });
+    for (const [val, labelText] of [
+      ["", "All lifecycle states"],
+      ["active", "active"],
+      ["pending", "pending"],
+      ["deleted", "deleted"],
+    ]) {
+      stateSelect.append(el("option", labelText, { value: val }));
+    }
+    stateSelect.value = current.filter.state ?? "";
+    stateField.append(stateSelect);
+    filters.append(stateField);
+  }
   for (const key of supported) {
     const [label, input] = labelInput(
       `${key[0].toUpperCase() + key.slice(1)} filter`,
@@ -1384,10 +1457,21 @@ function renderPage() {
         activeScope = chosenScope;
         if (chosenScope !== null) filter.scope = chosenScope;
       }
+      if (stateSelect && stateSelect.value) {
+        filter.state = stateSelect.value;
+      }
       for (const [k, input] of Object.entries(inputs)) if (input.value) filter[k] = input.value;
       return page(current.className, filter, "0", current.sample);
     });
   });
+  if (current.filter.state === "active")
+    panel.append(
+      el(
+        "p",
+        "Note: state = active without --no-show-inactive includes superseded active-state revisions.",
+        { class: "muted", "data-testid": "browse-active-state-note" },
+      ),
+    );
   if (current.filter.attribute)
     panel.append(
       el(
@@ -1445,11 +1529,12 @@ function renderPage() {
       isMultiScope() || (item.scope !== undefined && item.scope !== "")
         ? ` · scope ${item.scope === "" ? '""' : item.scope}`
         : "";
+    const stateTag = item.class === "node" && item.state ? ` · state ${item.state}` : "";
     list.append(
       b,
       el(
         "span",
-        `${item.kind ?? item.mode}${scopeTag} · ${item.payload_status} · cursor ${item.write_cursor}`,
+        `${item.kind ?? item.mode}${stateTag}${scopeTag} · ${item.payload_status} · cursor ${item.write_cursor}`,
         { class: "badge" },
       ),
     );
@@ -1838,36 +1923,112 @@ async function renderAssociations(parent, current) {
   const data = await api({ op: "associations", handle: current.handle }, true, () => current.data === owner && !owner.evicted);
   if (current.data !== owner || owner.evicted) return;
   current.associations = data;
+  current.associationsExtraTargets = [];
   parent.append(el("h3", "Recorded object links"));
+  const appendTargetRow = (container, label, target) => {
+    const name =
+      target.logical_id ?? target.revision_id ?? `${target.class} cursor ${target.write_cursor}`;
+    const descriptionId = `associated-target-${target.handle}`;
+    const description = el(
+      "span",
+      `${target.class} · ${target.revision_id ? `recorded revision ${target.revision_id}` : "no recorded revision evidence"} · internal write cursor ${target.write_cursor}`,
+      { id: descriptionId, class: "badge" },
+    );
+    container.append(
+      button(
+        `Open ${label} ${name}`,
+        async () => {
+          await openDetail(target.handle);
+        },
+        { "aria-describedby": descriptionId },
+      ),
+      description,
+    );
+  };
   for (const link of data.links) {
     const label = link.kind.replaceAll("_", " ");
-    parent.append(
-      el(
-        "p",
-        `${label}: ${link.resolution}; visible targets ${link.cardinality}${link.truncated ? " (partial)" : ""}`,
-        { class: "muted" },
-      ),
+    const groupBox = el("div", null, { class: `association-group association-${link.kind}` });
+    let loadedCount = link.targets.length;
+    const summaryLine = el(
+      "p",
+      `${label}: ${link.resolution}; visible targets ${loadedCount}${link.truncated ? " (partial)" : ""}`,
+      { class: "muted", "data-testid": `associations-summary-${link.kind}` },
     );
-    for (const target of link.targets) {
-      const name =
-        target.logical_id ?? target.revision_id ?? `${target.class} cursor ${target.write_cursor}`;
-      const descriptionId = `associated-target-${target.handle}`;
-      const description = el(
-        "span",
-        `${target.class} · ${target.revision_id ? `recorded revision ${target.revision_id}` : "no recorded revision evidence"} · internal write cursor ${target.write_cursor}`,
-        { id: descriptionId, class: "badge" },
-      );
-      parent.append(
-        button(
-          `Open ${label} ${name}`,
+    const targetList = el("div", null, { class: "association-targets" });
+    groupBox.append(summaryLine, targetList);
+    for (const target of link.targets) appendTargetRow(targetList, label, target);
+    if (link.kind === "recorded_derived") {
+      let continuation = link.continuation ?? null;
+      let continuationReason = link.continuation_reason ?? null;
+      let inFlight = false;
+      const pagerBox = el("div", null, { class: "actions" });
+      const reasonBox = el("div", null, { class: "muted", "data-testid": "associations-continuation-reason" });
+      const pagerFeedback = el("div", null, { role: "status", "aria-label": "Associations pagination feedback" });
+      const updatePager = () => {
+        pagerBox.replaceChildren();
+        reasonBox.replaceChildren();
+        if (continuationReason) {
+          reasonBox.append(el("p", `Pagination stopped (${continuationReason}).`, { class: "muted" }));
+        }
+        if (!continuation) return;
+        const loadBtn = button(
+          inFlight ? "Loading derived children…" : "Load more derived children",
           async () => {
-            await openDetail(target.handle);
+            if (inFlight || !continuation) return;
+            inFlight = true;
+            pagerFeedback.replaceChildren();
+            updatePager();
+            try {
+              const nextData = await api(
+                {
+                  op: "associations",
+                  handle: current.handle,
+                  derived_after: continuation,
+                  derived_limit: 200,
+                },
+                false,
+                () => current.data === owner && !owner.evicted,
+                { localFailureCodes: ["invalid_range", "reference_expired"] },
+              );
+              if (current.data !== owner || owner.evicted) return;
+              const nextLink = (nextData.links ?? []).find((l) => l.kind === "recorded_derived");
+              if (!nextLink) {
+                continuation = null;
+                continuationReason = null;
+                return;
+              }
+              for (const target of nextLink.targets ?? []) {
+                current.associationsExtraTargets.push(target);
+                appendTargetRow(targetList, label, target);
+                loadedCount += 1;
+              }
+              continuation = nextLink.continuation ?? null;
+              continuationReason = nextLink.continuation_reason ?? null;
+              summaryLine.textContent = `${label}: ${nextLink.resolution}; visible targets ${loadedCount}${nextLink.truncated ? " (partial)" : ""}`;
+            } catch (error) {
+              if (!error.silent && current.data === owner && !owner.evicted) {
+                pagerFeedback.replaceChildren(
+                  el(
+                    "p",
+                    `Could not load more derived children (${error.message}${formatValidationSuffix(error)}).`,
+                    { class: "action-error" },
+                  ),
+                );
+              }
+            } finally {
+              inFlight = false;
+              if (current.data === owner && !owner.evicted) updatePager();
+            }
           },
-          { "aria-describedby": descriptionId },
-        ),
-        description,
-      );
+          { "data-testid": "associations-load-more-derived" },
+        );
+        loadBtn.disabled = inFlight;
+        pagerBox.append(loadBtn);
+      };
+      updatePager();
+      groupBox.append(reasonBox, pagerBox, pagerFeedback);
     }
+    parent.append(groupBox);
   }
   parent.append(el("h3", "Materialized attributes"));
   if (!data.attributes.length)
@@ -2045,14 +2206,22 @@ function renderLexical() {
     const node=el("label",label),input=el("input",null,{type:"checkbox"});input.checked=!!current.request.view[key];node.append(input);form.append(node);viewInputs[key]=input;
   }
   const validAt=make("Valid at epoch seconds",current.request.view.valid_as_of);
+  const collapseBox=el("div",null,{class:"collapse-controls"});
+  const [collapseByLabel,collapseByInput]=labelInput("Collapse by property",current.request.collapse?.collapse_by ?? "");
+  const [collapseMaxLabel,collapseMaxInput]=labelInput("Max per group (1–100)",current.lexicalMaxPerGroupDraft ?? String(current.request.collapse?.max_per_group ?? 1));
+  collapseMaxInput.type="number";collapseMaxInput.min="1";collapseMaxInput.max="100";
+  collapseBox.append(collapseByLabel,collapseMaxLabel);
+  form.append(collapseBox);
   const bm25f=route.value==="bm25f";
-  for (const input of [...Object.values(filterInputs),attribute,attributeValue,predInput,...Object.values(viewInputs),validAt]) input.disabled=bm25f;
+  for (const input of [...Object.values(filterInputs),attribute,attributeValue,predInput,...Object.values(viewInputs),validAt,collapseByInput,collapseMaxInput]) input.disabled=bm25f;
   form.append(el("p",bm25f
-    ? "Native BM25F: active/current nodes and native dependency eligibility; own-node validity windows ignored. No native filters/view/limit. Limit truncates native output. Query tokens are OR terms."
+    ? "Native BM25F: active/current nodes and native dependency eligibility; own-node validity windows ignored. No native filters/view/limit/collapse. Limit truncates native output. Query tokens are OR terms."
     : "Native plain-text query compiler. Query view is independent of stored inspection policy. Body scores use RRF; property scores use negated SQLite BM25. No missing-result cause is inferred."));
   function save() {
     current.propertyPredicatesDraft=predInput.value;
+    current.lexicalMaxPerGroupDraft=collapseMaxInput.value;
     const filter={},readView={};
+    let collapse=null;
     if (route.value!=="bm25f") {
       for (const [key,input] of Object.entries(filterInputs)) if(input.value!=="")filter[key]=input.value;
       if(attribute.value!=="" || attributeValue.value!=="")filter.attributes=[[attribute.value,attributeValue.value]];
@@ -2060,9 +2229,13 @@ function renderLexical() {
       if(parsedPreds.ok&&parsedPreds.value.length)filter.property_predicates=parsedPreds.value;
       for (const [key,input] of Object.entries(viewInputs)) readView[key]=input.checked;
       if(validAt.value!=="")readView.valid_as_of=validAt.value;
+      if(collapseByInput.value.trim()){
+        const parsedMax=parseBoundedInt(collapseMaxInput.value,1,100,1,"Max per group");
+        collapse={collapse_by:collapseByInput.value.trim(),max_per_group:parsedMax.ok?parsedMax.value:1};
+      }
     }
     const selectedScope=scopeSelect?decodeScopeOption(scopeSelect.value):(current.request.scope??null);
-    current.request={route:route.value,query:query.value,property:route.value==="property"?property.value:null,filter,view:readView,...(selectedScope!==null?{scope:selectedScope}:{}),limit:Number(limit.value)};
+    current.request={route:route.value,query:query.value,property:route.value==="property"?property.value:null,filter,view:readView,...(selectedScope!==null?{scope:selectedScope}:{}),...(collapse?{collapse}:{}),limit:Number(limit.value)};
   }
   form.addEventListener("input",save);
   if(scopeSelect)scopeSelect.addEventListener("change",save);
@@ -2081,6 +2254,14 @@ function renderLexical() {
       }
       if(parsedPreds.value.length)current.request.filter.property_predicates=parsedPreds.value;
       else delete current.request.filter.property_predicates;
+      if(collapseByInput.value.trim()){
+        const parsedMax=parseBoundedInt(collapseMaxInput.value,1,100,1,"Max per group");
+        if(!parsedMax.ok){
+          current.queryFeedback=parsedMax.message;
+          queryFeedback.replaceChildren(el("p",current.queryFeedback));return;
+        }
+        current.request.collapse={collapse_by:collapseByInput.value.trim(),max_per_group:parsedMax.value};
+      }
     }
     if(!query.value.trim()){
       current.queryFeedback="Operation did not complete (invalid_range); enter query text. Previous results retain their original request.";
@@ -2102,6 +2283,12 @@ function renderLexical() {
     observationSummary(results,current.data);
     pinControls(results,current,current.data);
     results.append(el("h3",`Native results: ${current.data.scope.score_family} (${current.data.scope.score_direction})`));
+    const lexGrouping=current.data.query_context?.grouping;
+    if(lexGrouping&&typeof lexGrouping==="object"){
+      const gBox=el("section",null,{class:"grouping-summary","aria-label":"Grouping diagnostics","data-testid":"lexical-grouping"});
+      gBox.append(el("h4","Grouping diagnostics"),el("p",formatGroupingSummary(lexGrouping)));
+      results.append(gBox);
+    }
     if (!current.data.items.length)results.append(el("p","No permitted matches in this bounded native observation."));
     for (const hit of current.data.items) {
       const card=el("article",null,{class:"lexical-hit"});
@@ -2137,7 +2324,17 @@ async function openVectors(handle=null){
   const current=view,focus=document.activeElement,token=++navigation;
   const source=await api(handle?{op:"vectors",handle}:{op:"catalog"},true,()=>token===navigation);
   if(!handle)updateDiscoveredScopes(source);
-  remember(current,focus);view={kind:"vector",handle,source,data:source,nativeQuery:"",servingScope:activeScope,servingPredicatesDraft:"",servingUseGraphArm:false,servingFeedback:null};render();
+  remember(current,focus);
+  view={
+    kind:"vector",handle,source,data:source,nativeQuery:"",servingScope:activeScope,
+    servingPredicatesDraft:"",servingUseGraphArm:false,
+    servingCollapseByDraft:"",servingMaxPerGroupDraft:"1",
+    servingFilter:{},servingView:{},
+    servingGraphSeed:"graph_fts",servingGraphSeedK:"10",servingGraphEdgeKinds:"",servingGraphEdgePredicatesDraft:"",
+    servingIncludeSnippets:false,servingIncludeHints:false,
+    servingFeedback:null
+  };
+  render();
 }
 function vectorOrigins(parent,item){
   const targets=item.origin?.targets??[];
@@ -2155,6 +2352,15 @@ function renderVector(){
   if(current.source?.evicted)stored.append(el("p","Original source observation is no longer retained; the result below keeps its own original context."));
   const representations=current.handle&&!current.source?.evicted?current.source.items:[];
   if(!representations?.length)stored.append(el("p","No stored vector materialization observed in this read."));
+  if(current.source?.scope?.materialization_note==="absent_under_active_only_retention_policy"){
+    stored.append(
+      el(
+        "p",
+        "ActiveOnly retention note (absent_under_active_only_retention_policy): this superseded row has no stored vector under vector_retention = active_only. Schema 42 does not separately persist whether a superseded row was previously embedded and retired vs. superseded prior to embedding.",
+        {class:"materialization-note","data-testid":"vector-materialization-note",role:"note"},
+      ),
+    );
+  }
   async function execute(request){
     const token=++navigation,accept=()=>view===current&&navigation===token;
     const data=await api(request,true,accept);if(!accept())return;scrubDOM(current.workspace);current.returnFocus=null;current.data=data;current.lastRequest=request;current.workspace=null;render();
@@ -2185,11 +2391,81 @@ function renderVector(){
   servingPredInput.value=current.servingPredicatesDraft??"";
   servingPredInput.addEventListener("input",()=>{current.servingPredicatesDraft=servingPredInput.value;});
   servingPredLabel.append(servingPredInput);
+  const servingCollapseBox=el("div",null,{class:"collapse-controls"});
+  const [sCollapseByLabel,sCollapseByInput]=labelInput("Serving collapse by property",current.servingCollapseByDraft??"");
+  sCollapseByInput.addEventListener("input",()=>{current.servingCollapseByDraft=sCollapseByInput.value;});
+  const [sCollapseMaxLabel,sCollapseMaxInput]=labelInput("Serving max per group (1–100)",current.servingMaxPerGroupDraft??"1");
+  sCollapseMaxInput.type="number";sCollapseMaxInput.min="1";sCollapseMaxInput.max="100";
+  sCollapseMaxInput.addEventListener("input",()=>{current.servingMaxPerGroupDraft=sCollapseMaxInput.value;});
+  servingCollapseBox.append(sCollapseByLabel,sCollapseMaxLabel);
   const graphArmRow=el("label",null,{class:"checkbox-row"});
   const graphArmInput=el("input",null,{type:"checkbox","aria-label":"Use graph arm"});
   graphArmInput.checked=!!current.servingUseGraphArm;
   graphArmInput.addEventListener("change",()=>{current.servingUseGraphArm=graphArmInput.checked;});
   graphArmRow.append(graphArmInput,el("span","Use graph arm (populates graph_frontier when enabled)"));
+
+  const advanced=el("details",null,{class:"serving-advanced"});
+  advanced.append(el("summary","Serving view, filter, graph options & sidecars"));
+  current.servingFilter=current.servingFilter??{};
+  current.servingView=current.servingView??{};
+  const advInputs=[];
+  const srvViewBoxes={};
+  for(const [key,lbl] of [["include_superseded","Serving include superseded"],["include_inactive","Serving include inactive"],["include_out_of_window","Serving include out of window"]]){
+    const row=el("label",null,{class:"checkbox-row"});
+    const cb=el("input",null,{type:"checkbox","aria-label":lbl});
+    cb.checked=!!current.servingView[key];
+    cb.addEventListener("change",()=>{current.servingView[key]=cb.checked;});
+    row.append(cb,el("span",lbl));
+    advanced.append(row);
+    srvViewBoxes[key]=cb;advInputs.push(cb);
+  }
+  const [sValidLabel,sValidInput]=labelInput("Serving valid at epoch seconds",current.servingView.valid_as_of??"");
+  sValidInput.addEventListener("input",()=>{current.servingView.valid_as_of=sValidInput.value;});
+  advanced.append(sValidLabel);advInputs.push(sValidInput);
+  const srvFilterInputs={};
+  for(const [key,lbl] of [["kind","Serving kind filter"],["source_type","Serving source type filter"],["status","Serving status filter"],["created_after","Serving created after epoch seconds"]]){
+    const [n,inp]=labelInput(lbl,current.servingFilter[key]??"");
+    inp.addEventListener("input",()=>{current.servingFilter[key]=inp.value;});
+    advanced.append(n);srvFilterInputs[key]=inp;advInputs.push(inp);
+  }
+  const [sAttrKLabel,sAttrKInput]=labelInput("Serving filter attribute name",current.servingFilter.attr_name??"");
+  sAttrKInput.addEventListener("input",()=>{current.servingFilter.attr_name=sAttrKInput.value;});
+  const [sAttrVLabel,sAttrVInput]=labelInput("Serving filter attribute value",current.servingFilter.attr_value??"");
+  sAttrVInput.addEventListener("input",()=>{current.servingFilter.attr_value=sAttrVInput.value;});
+  advanced.append(sAttrKLabel,sAttrVLabel);advInputs.push(sAttrKInput,sAttrVInput);
+
+  const gSeedLabel=el("label","Graph seed mode");
+  const gSeedSelect=el("select",null,{"aria-label":"Graph seed mode"});
+  for(const [val,txt] of [["graph_fts","graph_fts"],["fused_top_k","fused_top_k"],["both","both"]])gSeedSelect.append(el("option",txt,{value:val}));
+  gSeedSelect.value=current.servingGraphSeed??"graph_fts";
+  gSeedSelect.addEventListener("change",()=>{current.servingGraphSeed=gSeedSelect.value;});
+  gSeedLabel.append(gSeedSelect);
+  const [gSeedKLabel,gSeedKInput]=labelInput("Graph seed K (1–100)",String(current.servingGraphSeedK??"10"));
+  gSeedKInput.type="number";gSeedKInput.min="1";gSeedKInput.max="100";
+  gSeedKInput.addEventListener("input",()=>{current.servingGraphSeedK=gSeedKInput.value;});
+  const [gKindsLabel,gKindsInput]=labelInput("Graph edge kinds (comma-separated)",current.servingGraphEdgeKinds??"");
+  gKindsInput.addEventListener("input",()=>{current.servingGraphEdgeKinds=gKindsInput.value;});
+  const gPredLabel=el("label","Graph edge predicates (JSON)");
+  const gPredInput=el("textarea",null,{class:"predicate-input","aria-label":"Graph edge predicates (JSON)",placeholder:'[{"key":"weight","op":"gte","value":1}]'});
+  gPredInput.value=current.servingGraphEdgePredicatesDraft??"";
+  gPredInput.addEventListener("input",()=>{current.servingGraphEdgePredicatesDraft=gPredInput.value;});
+  gPredLabel.append(gPredInput);
+  advanced.append(gSeedLabel,gSeedKLabel,gKindsLabel,gPredLabel);
+  advInputs.push(gSeedSelect,gSeedKInput,gKindsInput,gPredInput);
+
+  const snipRow=el("label",null,{class:"checkbox-row"});
+  const snipInput=el("input",null,{type:"checkbox","aria-label":"Include snippets"});
+  snipInput.checked=!!current.servingIncludeSnippets;
+  snipInput.addEventListener("change",()=>{current.servingIncludeSnippets=snipInput.checked;});
+  snipRow.append(snipInput,el("span","Include snippets"));
+  const hintsRow=el("label",null,{class:"checkbox-row"});
+  const hintsInput=el("input",null,{type:"checkbox","aria-label":"Include hints"});
+  hintsInput.checked=!!current.servingIncludeHints;
+  hintsInput.addEventListener("change",()=>{current.servingIncludeHints=hintsInput.checked;});
+  hintsRow.append(hintsInput,el("span","Include hints (inspects degradations, not soft_fallback)"));
+  advanced.append(snipRow,hintsRow);
+  advInputs.push(snipInput,hintsInput);
+
   const servingFeedback=el("div",null,{role:"status","aria-label":"Serving query feedback"});
   if(current.servingFeedback)servingFeedback.append(el("p",current.servingFeedback));
   async function executeServing(){
@@ -2198,7 +2474,47 @@ function renderVector(){
       current.servingFeedback=parsedPreds.message;
       servingFeedback.replaceChildren(el("p",current.servingFeedback));return;
     }
-    const req={op:"serving",query:input.value,limit:10,...(current.servingScope!==null?{scope:current.servingScope}:{}),...(parsedPreds.value.length?{property_predicates:parsedPreds.value}:{}),use_graph_arm:!!current.servingUseGraphArm};
+    const parsedGraphPreds=parsePredicateDraft(gPredInput.value);
+    if(!parsedGraphPreds.ok){
+      current.servingFeedback=`Graph edge predicates: ${parsedGraphPreds.message}`;
+      servingFeedback.replaceChildren(el("p",current.servingFeedback));return;
+    }
+    const filterObj={};
+    for(const [k,inp] of Object.entries(srvFilterInputs))if(inp.value)filterObj[k]=inp.value;
+    if(sAttrKInput.value||sAttrVInput.value)filterObj.attributes=[[sAttrKInput.value,sAttrVInput.value]];
+    const viewObj={};
+    for(const [k,cb] of Object.entries(srvViewBoxes))if(cb.checked)viewObj[k]=true;
+    if(sValidInput.value.trim())viewObj.valid_as_of=sValidInput.value.trim();
+    let collapseObj=null;
+    if(sCollapseByInput.value.trim()){
+      const parsedMax=parseBoundedInt(sCollapseMaxInput.value,1,100,1,"Serving max per group");
+      if(!parsedMax.ok){
+        current.servingFeedback=parsedMax.message;
+        servingFeedback.replaceChildren(el("p",current.servingFeedback));return;
+      }
+      collapseObj={collapse_by:sCollapseByInput.value.trim(),max_per_group:parsedMax.value};
+    }
+    const edgeKinds=gKindsInput.value.trim()?gKindsInput.value.split(",").map(s=>s.trim()).filter(Boolean):[];
+    const parsedSeedK=parseBoundedInt(gSeedKInput.value,1,100,10,"Graph seed K");
+    if(!parsedSeedK.ok){
+      current.servingFeedback=parsedSeedK.message;
+      servingFeedback.replaceChildren(el("p",current.servingFeedback));return;
+    }
+    const graphSeedKVal=parsedSeedK.value;
+    const hasGraphOpts=gSeedSelect.value!=="graph_fts"||graphSeedKVal!==10||edgeKinds.length>0||parsedGraphPreds.value.length>0;
+    const graphOptsObj=hasGraphOpts?{graph_seed:gSeedSelect.value,graph_seed_k:graphSeedKVal,graph_edge_kinds:edgeKinds,graph_edge_predicates:parsedGraphPreds.value}:null;
+    const req={
+      op:"serving",query:input.value,limit:10,
+      ...(current.servingScope!==null?{scope:current.servingScope}:{}),
+      ...(parsedPreds.value.length?{property_predicates:parsedPreds.value}:{}),
+      ...(Object.keys(filterObj).length?{filter:filterObj}:{}),
+      ...(Object.keys(viewObj).length?{view:viewObj}:{}),
+      ...(collapseObj?{collapse:collapseObj}:{}),
+      use_graph_arm:!!current.servingUseGraphArm,
+      ...(graphOptsObj?{graph_options:graphOptsObj}:{}),
+      ...(snipInput.checked?{include_snippets:true}:{}),
+      ...(hintsInput.checked?{include_hints:true}:{}),
+    };
     const token=++navigation,accept=()=>view===current&&navigation===token;
     let data;
     try{data=await api(req,true,accept,{localFailureCodes:["invalid_range","unsupported_constraint"]});}
@@ -2209,11 +2525,9 @@ function renderVector(){
   }
   const runQuery=button("Run native hybrid search",executeServing,{type:"button"});
   runQuery.disabled=runtime.dense_query!=="available";
-  input.disabled=runQuery.disabled;
-  servingPredInput.disabled=runQuery.disabled;
-  graphArmInput.disabled=runQuery.disabled;
+  for(const ctrl of [input,servingPredInput,sCollapseByInput,sCollapseMaxInput,graphArmInput,...advInputs])ctrl.disabled=runQuery.disabled;
   if(servingScopeSelect)servingScopeSelect.disabled=runQuery.disabled;
-  serving.append(label,servingPredLabel,graphArmRow,servingFeedback,runQuery);
+  serving.append(label,servingPredLabel,servingCollapseBox,graphArmRow,advanced,servingFeedback,runQuery);
   serving.addEventListener("submit",event=>{event.preventDefault();if(!runQuery.disabled)run(executeServing);});
   panel.append(serving);
   if(current.lastRequest)pinControls(panel,current,current.data);
@@ -2228,6 +2542,22 @@ function renderVector(){
   }else if(current.lastRequest?.op==="serving"){
     const data=current.data,results=el("section",null,{class:"serving-results","aria-label":"Native hybrid results"});results.append(el("h3","Native hybrid results"),el("p",`${data.scope.score_family} · native scores higher is better · dense stage distances ${data.scope.dense_stage_distances}`));
     const qc=data.query_context??{};
+    const sfSummary=formatSoftFallback(qc.soft_fallback);
+    if(sfSummary){
+      results.append(el("p",sfSummary,{class:"soft-fallback-banner","data-testid":"serving-soft-fallback",role:"status"}));
+    }
+    if(qc.grouping&&typeof qc.grouping==="object"){
+      const gBox=el("section",null,{class:"grouping-summary","aria-label":"Grouping diagnostics","data-testid":"serving-grouping"});
+      gBox.append(el("h4","Grouping diagnostics"),el("p",formatGroupingSummary(qc.grouping)));
+      results.append(gBox);
+    }
+    if(Array.isArray(qc.hints)){
+      const hBox=el("section",null,{class:"hints-summary","aria-label":"Search hints","data-testid":"serving-hints"});
+      hBox.append(el("h4","Search hints (derived from degradations, not soft_fallback)"));
+      if(!qc.hints.length)hBox.append(el("p","No hints emitted.",{class:"muted"}));
+      else for(const h of qc.hints)hBox.append(el("p",`${h.action} · ${h.reason}${h.arm?` · arm ${h.arm}`:""}${h.cause?` · cause ${h.cause}`:""}${h.mode?` · mode ${h.mode}`:""}${h.limit!=null?` · limit ${h.limit}`:""}`));
+      results.append(hBox);
+    }
     const timingsBox=el("section",null,{class:"timings-summary","aria-label":"Stage timings"});
     timingsBox.append(el("h4","Stage timings (ms)"));
     if(qc.timings_ms&&typeof qc.timings_ms==="object"){
@@ -2252,7 +2582,14 @@ function renderVector(){
       frontierBox.append(el("p",graphRequested?"unavailable (graph arm requested)":"not requested (use_graph_arm: false)",{class:"muted"}));
     }
     results.append(frontierBox);
-    for(const item of data.items){const card=el("article",null,{class:"serving-hit"});card.append(el("h4",item.native_id?.value??`${item.class} cursor ${item.write_cursor}`),el("p",`Native rank ${item.rank} · ${data.scope.score_family} score ${item.score}`),el("pre",JSON.stringify(item.evidence,null,2),{class:"serving-evidence"}),el("pre",item.payload.text));card.append(button("Copy observed result payload",()=>copyLexical(current,item.payload.text)));vectorOrigins(card,item);results.append(card);}
+    for(const item of data.items){
+      const card=el("article",null,{class:"serving-hit"});
+      card.append(el("h4",item.native_id?.value??`${item.class} cursor ${item.write_cursor}`),el("p",`Native rank ${item.rank} · ${data.scope.score_family} score ${item.score}`),el("pre",JSON.stringify(item.evidence,null,2),{class:"serving-evidence"}),el("pre",item.payload.text));
+      if(item.snippet?.state==="available"){
+        const snippet=el("pre",null,{class:"native-snippet"});highlightNative(snippet,item.snippet);card.append(snippet);
+      }
+      card.append(button("Copy observed result payload",()=>copyLexical(current,item.payload.text)));vectorOrigins(card,item);results.append(card);
+    }
     if(!data.items.length)results.append(el("p","No native result returned within this query's limits and disclosure policy."));
     results.append(el("pre",JSON.stringify({request:data.request,query_context:data.query_context,scope:data.scope,context:data.context},null,2),{class:"serving-context"}));panel.append(results);
   }
@@ -2686,13 +3023,353 @@ function renderInvestigation() {
   const current=view,{panel:host}=shell();
   if(current.workspace){current.workspace.firstElementChild.replaceWith(host.firstElementChild);host.replaceWith(current.workspace);return;}
   const panel=host,data=current.data;current.workspace=panel;
+  current.extraLinks=current.extraLinks??[];
   panel.append(el("h2","Provenance and retained history"),el("p","Recorded source attribution, registered dependency and retained revisions keep distinct meanings. Each navigation is a separate read; missing-result cause remains undetermined."),button("Refresh this view",refreshView),el("h3","Observed record"));metadata(panel,data.record);
   const revisions=el("section",null,{"aria-label":"Retained canonical revisions"});revisions.append(el("h3","Retained canonical revisions"),el("p",`${data.scope.history_complete?"Covered":"Partial/unknown"} · ordered by internal write cursor; no inferred causal successor.`));
   for(const record of data.revisions)revisions.append(button(`Open retained revision ${record.revision_id??`${record.class} cursor ${record.write_cursor}`}`,()=>openDetail(record.handle)),el("p",`${record.class} · ${graphName(record)} · superseded_at ${record.superseded_at??"NULL"}`));
   const links=el("section",null,{"aria-label":"Recorded investigation links"});links.append(el("h3","Recorded investigation links"));
-  for(const link of data.links){links.append(el("h4",link.kind.replaceAll("_"," ")),el("p",link.resolution));if(link.target)links.append(button(`Open ${link.kind.replaceAll("_"," ")} ${link.target.revision_id??graphName(link.target)}`,()=>openDetail(link.target.handle)));if(link.metadata)metadata(links,link.metadata);}
+  const linkList=el("div",null,{class:"investigation-links-list"});
+  const appendInvLink=(link)=>{
+    linkList.append(el("h4",link.kind.replaceAll("_"," ")),el("p",link.resolution));
+    if(link.target)linkList.append(button(`Open ${link.kind.replaceAll("_"," ")} ${link.target.revision_id??graphName(link.target)}`,()=>openDetail(link.target.handle)));
+    if(link.metadata)metadata(linkList,link.metadata);
+  };
+  for(const link of [...data.links,...current.extraLinks])appendInvLink(link);
+  links.append(linkList);
+
+  let derivedCont=current.derivedContinuation!==undefined?current.derivedContinuation:(data.scope?.derived_continuation??null);
+  let depCont=current.dependentsContinuation!==undefined?current.dependentsContinuation:(data.scope?.dependents_continuation??null);
+  let dependentsLoaded=current.dependentsLoaded??data.links.some(l=>l.kind==="registered_dependency_to_dependents");
+  let invReason=current.investigationReason!==undefined?current.investigationReason:(data.scope?.reason??null);
+  let inFlight=false;
+  const reasonBox=el("div",null,{class:"muted","data-testid":"investigate-pagination-reason"});
+  const pager=el("div",null,{class:"actions","aria-label":"Investigation link pagination"});
+  const pagerFeedback=el("div",null,{role:"status","aria-label":"Investigation pagination feedback"});
+  const renderPager=()=>{
+    pager.replaceChildren();
+    reasonBox.replaceChildren();
+    if(invReason)reasonBox.append(el("p",`Investigation pagination note: ${invReason}.`,{class:"muted"}));
+    const runPage=async(req,onSuccess)=>{
+      if(inFlight)return;
+      inFlight=true;
+      pagerFeedback.replaceChildren();
+      renderPager();
+      try{
+        const next=await api(req,false,()=>view===current&&current.data===data&&!data.evicted,{localFailureCodes:["invalid_range","reference_expired"]});
+        if(view!==current||current.data!==data||data.evicted)return;
+        onSuccess(next);
+        invReason=next.scope?.reason??null;
+        current.investigationReason=invReason;
+      }catch(error){
+        if(!error.silent&&view===current&&current.data===data&&!data.evicted){
+          pagerFeedback.replaceChildren(el("p",`Could not load investigation links (${error.message}${formatValidationSuffix(error)}).`,{class:"action-error"}));
+        }
+      }finally{
+        inFlight=false;
+        if(view===current&&current.data===data&&!data.evicted)renderPager();
+      }
+    };
+    if(derivedCont){
+      const b=button(inFlight?"Loading derived links…":"Load more derived links",()=>runPage(
+        {op:"investigate",handle:current.handle,section:"recorded_derived",derived_after:derivedCont},
+        (next)=>{
+          for(const link of next.links??[]){current.extraLinks.push(link);appendInvLink(link);}
+          derivedCont=next.scope?.derived_continuation??null;
+          current.derivedContinuation=derivedCont;
+        },
+      ),{"data-testid":"investigate-load-more-derived"});
+      b.disabled=inFlight;
+      pager.append(b);
+    }
+    if(depCont){
+      const b=button(inFlight?"Loading dependent links…":"Load more dependent links",()=>runPage(
+        {op:"investigate",handle:current.handle,section:"registered_dependency_to_dependents",dependents_after:depCont},
+        (next)=>{
+          for(const link of next.links??[]){current.extraLinks.push(link);appendInvLink(link);}
+          depCont=next.scope?.dependents_continuation??null;
+          current.dependentsContinuation=depCont;
+        },
+      ),{"data-testid":"investigate-load-more-dependents"});
+      b.disabled=inFlight;
+      pager.append(b);
+    }else if(!dependentsLoaded&&data.status==="partial"){
+      const b=button(inFlight?"Loading registered dependents…":"Load registered dependents",()=>runPage(
+        {op:"investigate",handle:current.handle,section:"registered_dependency_to_dependents"},
+        (next)=>{
+          dependentsLoaded=true;
+          current.dependentsLoaded=true;
+          for(const link of next.links??[]){current.extraLinks.push(link);appendInvLink(link);}
+          depCont=next.scope?.dependents_continuation??null;
+          current.dependentsContinuation=depCont;
+        },
+      ),{"data-testid":"investigate-load-dependents"});
+      b.disabled=inFlight;
+      pager.append(b);
+    }
+  };
+  renderPager();
+  links.append(reasonBox,pager,pagerFeedback);
+
   panel.append(revisions,links,el("pre",JSON.stringify(data.context,null,2),{class:"investigation-context"}));scope(panel,data);
-  bind(data,()=>{if(current.data!==data)return;scrubDOM(current.workspace);current.workspace=null;if(view===current)queueMicrotask(()=>{if(view===current)render();});});
+  bind(data,()=>{if(current.data!==data)return;scrubDOM(current.workspace);current.workspace=null;current.extraLinks=[];current.derivedContinuation=null;current.dependentsContinuation=null;current.dependentsLoaded=false;current.investigationReason=null;if(view===current)queueMicrotask(()=>{if(view===current)render();});});
+}
+
+async function openActuationReceipts(options = {}, pushHistory = true) {
+  const current = view, focus = document.activeElement, token = ++navigation;
+  const receiptsScope = options.scope !== undefined ? options.scope : activeScope;
+  const receiptsOutcome = options.outcome !== undefined ? options.outcome : null;
+  const receiptsLimit = options.limit ?? 50;
+  const after = options.after ?? null;
+  const request = {
+    op: "actuation_receipts",
+    limit: receiptsLimit,
+    ...(receiptsScope !== null && receiptsScope !== undefined ? { scope: receiptsScope } : {}),
+    ...(receiptsOutcome ? { outcome: receiptsOutcome } : {}),
+    ...(after ? { after } : {}),
+  };
+  let data;
+  try {
+    data = await api(request, true, () => token === navigation, {
+      localFailureCodes: ["invalid_range", "reference_expired"],
+    });
+  } catch (error) {
+    if (error.silent || token !== navigation) return;
+    if (
+      current &&
+      current.kind === "actuation_receipts" &&
+      ["invalid_range", "reference_expired"].includes(error.message)
+    ) {
+      current.feedback = `Operation did not complete (${error.message}${formatValidationSuffix(error)}).`;
+      render();
+      return;
+    }
+    throw error;
+  }
+  if (pushHistory && current && current.kind !== "actuation_receipts") remember(current, focus);
+  view = {
+    kind: "actuation_receipts",
+    data,
+    receiptsScope,
+    receiptsOutcome,
+    receiptsLimit,
+    receiptsLimitDraft: String(receiptsLimit),
+    after,
+    feedback: null,
+  };
+  render();
+}
+function renderActuationReceipts() {
+  const current = view, { panel } = shell();
+  const data = current.data;
+  panel.append(el("h2", "Actuation receipts"));
+  panel.append(
+    el(
+      "p",
+      "Read-only view of _fathomdb_actuation_receipts and source refs. Every receipt is evaluated against the active D01 disclosure policy; unpermitted, missing, or erasure-pending references are redacted fail-closed.",
+      { class: "muted" },
+    ),
+  );
+  const form = el("form", null, { class: "receipt-filters", "aria-label": "Actuation receipt filters" });
+  let scopeSelect = null;
+  if (isMultiScope() || current.receiptsScope !== null) {
+    const scopeField = el("label", "Receipts scope");
+    scopeSelect = buildScopeSelect("Receipts scope", current.receiptsScope ?? null, false);
+    scopeField.append(scopeSelect);
+    form.append(scopeField);
+  }
+  const outcomeField = el("label", "Outcome filter");
+  const outcomeSelect = el("select", null, { "aria-label": "Outcome filter" });
+  for (const [val, txt] of [
+    ["", "All outcomes"],
+    ["committed", "committed"],
+    ["committed_closure_pending", "committed_closure_pending"],
+    ["refused", "refused"],
+    ["erased", "erased (requires --show-erased)"],
+  ]) {
+    outcomeSelect.append(el("option", txt, { value: val }));
+  }
+  outcomeSelect.value = current.receiptsOutcome ?? "";
+  outcomeField.append(outcomeSelect);
+  const [limitField, limitInput] = labelInput(
+    "Receipts page size (1–200)",
+    current.receiptsLimitDraft ?? String(current.receiptsLimit ?? 50),
+  );
+  limitInput.type = "number";
+  limitInput.min = "1";
+  limitInput.max = "200";
+  limitInput.addEventListener("input", () => {
+    current.receiptsLimitDraft = limitInput.value;
+  });
+  const actionsBar = el("div", null, { class: "actions" });
+  actionsBar.append(
+    el("button", "Apply receipt filters", { type: "submit", class: "primary" }),
+    button(
+      "Refresh receipts",
+      () =>
+        openActuationReceipts(
+          {
+            scope: current.receiptsScope,
+            outcome: current.receiptsOutcome,
+            limit: current.receiptsLimit,
+            after: null,
+          },
+          false,
+        ),
+      { type: "button" },
+    ),
+  );
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    run(() => {
+      const chosenScope = scopeSelect ? decodeScopeOption(scopeSelect.value) : current.receiptsScope;
+      const chosenOutcome = outcomeSelect.value || null;
+      const parsedLimit = parseBoundedInt(limitInput.value, 1, 200, 50, "Receipts page size");
+      if (!parsedLimit.ok) {
+        current.receiptsScope = chosenScope;
+        current.receiptsOutcome = chosenOutcome;
+        current.receiptsLimitDraft = limitInput.value;
+        current.feedback = parsedLimit.message;
+        render();
+        return;
+      }
+      current.receiptsLimitDraft = String(parsedLimit.value);
+      current.feedback = null;
+      return openActuationReceipts(
+        { scope: chosenScope, outcome: chosenOutcome, limit: parsedLimit.value, after: null },
+        false,
+      );
+    });
+  });
+  form.append(outcomeField, limitField, actionsBar);
+  panel.append(form);
+  if (current.feedback) panel.append(el("p", current.feedback, { class: "action-error", role: "status" }));
+
+  if (!data || data.evicted) {
+    panel.append(
+      el(
+        "p",
+        "Actuation receipts observation was evicted or expired. Refresh explicitly or apply filters to read again.",
+        { class: "muted", role: "status", "data-testid": "receipts-evicted-notice" },
+      ),
+      button("Refresh receipts", () =>
+        openActuationReceipts(
+          {
+            scope: current.receiptsScope,
+            outcome: current.receiptsOutcome,
+            limit: current.receiptsLimit,
+            after: null,
+          },
+          false,
+        ),
+      ),
+    );
+    return;
+  }
+
+  const list = el("div", null, { class: "receipt-list", role: "list" });
+  if (!data.items.length) {
+    list.append(el("p", "No visible actuation receipts matched this filter."));
+  }
+  for (const receipt of data.items) {
+    const card = el("article", null, {
+      class: `receipt-card${receipt.redacted_by_policy ? " redacted" : ""}`,
+      role: "listitem",
+      "data-operation-id": receipt.operation_id,
+    });
+    const header = el("div", null, { class: "receipt-header" });
+    header.append(
+      el("h3", receipt.operation_id),
+      el("span", formatReceiptOutcome(receipt.outcome), { class: "badge" }),
+    );
+    if (receipt.redacted_by_policy) {
+      header.append(el("span", "redacted_by_policy", { class: "badge" }));
+    }
+    card.append(header);
+    if (receipt.redacted_by_policy) {
+      card.append(
+        el(
+          "p",
+          "Redacted by active D01 disclosure policy (referenced artifact or source is withheld, missing, inactive, or erasure-pending).",
+          { class: "muted" },
+        ),
+      );
+    }
+    metricsList(card, [
+      ["Scope", receipt.scope === null ? "Redacted (unscoped policy guard)" : scopeLabel(receipt.scope)],
+      ["Operations count", receipt.operations_count === null ? "null" : String(receipt.operations_count)],
+      ["Resulting write boundary", receipt.resulting_write_boundary ?? "null"],
+      ["Dependency generation", receipt.resulting_dependency_generation ?? "null"],
+      ["Projection generation", receipt.projection_generation_id ?? "null"],
+      ["Request SHA-256", receipt.request_sha256 ?? "null"],
+      ["Reason codes", JSON.stringify(receipt.reason_codes ?? [])],
+      ["Refused index / field", `${receipt.refused_operation_index ?? "null"} / ${receipt.refused_field_path ?? "null"}`],
+      ["Closure operation IDs", JSON.stringify(receipt.closure_operation_ids ?? [])],
+      ["Pending projection cursors", JSON.stringify(receipt.pending_projection_write_cursors ?? [])],
+    ]);
+    const targets = receipt.affected_targets ?? [];
+    if (targets.length) {
+      const targetBar = el("div", null, { class: "actions", "aria-label": `Affected targets for ${receipt.operation_id}` });
+      for (const t of targets) {
+        const labelName = t.record?.logical_id ?? t.revision_id ?? t.record?.write_cursor;
+        targetBar.append(
+          button(`Open affected target ${labelName}`, () => openDetail(t.handle), {
+            "data-revision-id": t.revision_id,
+          }),
+        );
+      }
+      card.append(targetBar);
+    }
+    if ((receipt.source_refs ?? []).length) {
+      const refDetails = el("details", null, { class: "exact-evidence" });
+      refDetails.append(
+        el(
+          "summary",
+          `Source refs (${receipt.source_refs.length}${receipt.source_refs_truncated ? ` of ${receipt.source_refs_total} — truncated at 256` : ""})`,
+        ),
+        el("pre", JSON.stringify(receipt.source_refs, null, 2)),
+      );
+      card.append(refDetails);
+    }
+    list.append(card);
+  }
+  panel.append(list);
+
+  const pager = el("div", null, { class: "actions" });
+  if (current.after) {
+    pager.append(
+      button("First receipts page", () =>
+        openActuationReceipts(
+          { scope: current.receiptsScope, outcome: current.receiptsOutcome, limit: current.receiptsLimit, after: null },
+          false,
+        ),
+      ),
+    );
+  }
+  if (data.scope?.continuation) {
+    pager.append(
+      button(
+        "Next receipts page",
+        () =>
+          openActuationReceipts(
+            {
+              scope: current.receiptsScope,
+              outcome: current.receiptsOutcome,
+              limit: current.receiptsLimit,
+              after: data.scope.continuation,
+            },
+            false,
+          ),
+        { "data-testid": "receipts-next-page" },
+      ),
+    );
+  }
+  if (pager.childElementCount) panel.append(pager);
+  scope(panel, data);
+  bind(data, () => {
+    if (current.data !== data) return;
+    current.data = null;
+    if (view === current) queueMicrotask(() => { if (view === current) render(); });
+  });
 }
 
 function collectComparisonHandles(item,content,metadataHandles) {
@@ -2751,6 +3428,7 @@ async function openComparison() {
 function sideContext(item) {
   const data=item.data;
   return {request:data.request??item.request,submitted_request:item.request,seed:data.seed??null,status:data.status,
+    grouping:data.query_context?.grouping??null,soft_fallback:data.query_context?.soft_fallback??null,
     scope:data.scope,admission:data.admission??null,metadata:data.metadata??null,original_query_context:data.query_context??null,later_policy_read_context:data.context,
     population:data.scope?.population??"unknown; inspect route-specific scope facts",
     meaning:"Separate actual observation. No shared snapshot or inferred omission cause."};
@@ -2820,14 +3498,44 @@ async function openPinned(side) {
   navigation++;remember(previous,focus);
   const restoredRequest=structuredClone(item.data.request??request);
   delete restoredRequest.cursor;
+  const srvCollapse=restoredRequest.collapse??request.collapse;
+  const srvFilter=restoredRequest.filter??request.filter;
+  const srvView=restoredRequest.view??request.view;
+  const srvGraph=restoredRequest.graph_options??request.graph_options;
+  const srvScope=restoredRequest.scope!==undefined?restoredRequest.scope:(request.scope!==undefined?request.scope:null);
   view={...descriptor,data:item.data,source:observations.get(descriptor.source)?.data??{evicted:true},declarations:observations.get(descriptor.declarations)?.data??null,
     request:restoredRequest,asOfDraft:descriptor.asOf?structuredClone(descriptor.asOf):asOfFromRequest(request),
     edgePredicatesDraft:Array.isArray(restoredRequest.edge_predicates)&&restoredRequest.edge_predicates.length?JSON.stringify(restoredRequest.edge_predicates):"",
     targetPredicatesDraft:Array.isArray(restoredRequest.target_predicates)&&restoredRequest.target_predicates.length?JSON.stringify(restoredRequest.target_predicates):"",
     resultLimitDraft:String(restoredRequest.result_limit??50),
     propertyPredicatesDraft:Array.isArray(restoredRequest.filter?.property_predicates)&&restoredRequest.filter.property_predicates.length?JSON.stringify(restoredRequest.filter.property_predicates):"",
-    servingPredicatesDraft:Array.isArray(request.property_predicates)&&request.property_predicates.length?JSON.stringify(request.property_predicates):"",
-    servingUseGraphArm:!!request.use_graph_arm,servingFeedback:null,
+    lexicalMaxPerGroupDraft:String(srvCollapse?.max_per_group??1),
+    servingPredicatesDraft:Array.isArray(restoredRequest.filter?.property_predicates)&&restoredRequest.filter.property_predicates.length?JSON.stringify(restoredRequest.filter.property_predicates):(Array.isArray(request.property_predicates)&&request.property_predicates.length?JSON.stringify(request.property_predicates):""),
+    servingUseGraphArm:!!(restoredRequest.use_graph_arm??request.use_graph_arm),
+    servingScope:srvScope,
+    servingCollapseByDraft:srvCollapse?.collapse_by??"",
+    servingMaxPerGroupDraft:String(srvCollapse?.max_per_group??1),
+    servingFilter:{
+      kind:srvFilter?.kind??"",
+      source_type:srvFilter?.source_type??"",
+      status:srvFilter?.status??"",
+      created_after:srvFilter?.created_after!=null?String(srvFilter.created_after):"",
+      attr_name:srvFilter?.attributes?.[0]?.[0]??"",
+      attr_value:srvFilter?.attributes?.[0]?.[1]??"",
+    },
+    servingView:{
+      include_superseded:!!srvView?.include_superseded,
+      include_inactive:!!srvView?.include_inactive,
+      include_out_of_window:!!srvView?.include_out_of_window,
+      valid_as_of:srvView?.valid_as_of!=null?String(srvView.valid_as_of):"",
+    },
+    servingGraphSeed:srvGraph?.graph_seed??"graph_fts",
+    servingGraphSeedK:String(srvGraph?.graph_seed_k??10),
+    servingGraphEdgeKinds:Array.isArray(srvGraph?.graph_edge_kinds)?srvGraph.graph_edge_kinds.join(", "):"",
+    servingGraphEdgePredicatesDraft:Array.isArray(srvGraph?.graph_edge_predicates)&&srvGraph.graph_edge_predicates.length?JSON.stringify(srvGraph.graph_edge_predicates):"",
+    servingIncludeSnippets:!!(restoredRequest.include_snippets??request.include_snippets),
+    servingIncludeHints:!!(restoredRequest.include_hints??request.include_hints),
+    servingFeedback:null,
     graphFeedback:null,
     className:request.class,filter:request.filter,after:request.after,sample:request.op==="sample",
     lastRequest:request.op==="serving"||request.op==="neighborhood"?request:null,

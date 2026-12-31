@@ -2013,3 +2013,417 @@ pub(crate) fn parity_0840(dir: &Path) -> PathBuf {
 
     path
 }
+
+#[allow(dead_code)]
+pub(crate) fn retrieval_lifecycle_0840(dir: &Path) -> PathBuf {
+    use fathomdb_embedder_api::{Embedder, EmbedderError, EmbedderIdentity, Vector};
+    use fathomdb_engine::{
+        ActivateStagedSourceV1, ActuationBatchV1, ActuationOperationV1, ActuationOutcomeV1,
+        ArtifactRevisionId, CanonicalHash, LifecycleState, PropertyMap, PropertyValue,
+        ProvenancedNodeV1, ScopePolicy, SourceDependencyRegistrationV1, SourceLocator,
+        SourceRevisionId, SourceVersionId, TestEmbedderChoice, VectorRetentionMode,
+    };
+    use sha2::{Digest, Sha256};
+    use std::sync::Arc;
+
+    struct DeterministicEmbedder {
+        dim: u32,
+    }
+    impl Embedder for DeterministicEmbedder {
+        fn identity(&self) -> EmbedderIdentity {
+            EmbedderIdentity::new(
+                env!("INSPECTOR_DEFAULT_NAME"),
+                env!("INSPECTOR_DEFAULT_REVISION"),
+                self.dim,
+            )
+        }
+        fn embed(&self, text: &str) -> Result<Vector, EmbedderError> {
+            let mut out = vec![0.0_f32; self.dim as usize];
+            let mut h: u64 = 0xcbf29ce484222325;
+            for b in text.as_bytes() {
+                h ^= u64::from(*b);
+                h = h.wrapping_mul(0x100000001b3);
+            }
+            for (i, slot) in out.iter_mut().enumerate() {
+                h ^= (i as u64).wrapping_add(0x9e3779b97f4a7c15);
+                h = h.wrapping_mul(0x100000001b3);
+                let unit = ((h >> 40) as f32) / ((1u32 << 24) as f32);
+                *slot = (unit * 2.0) - 1.0;
+            }
+            let norm = out.iter().map(|v| v * v).sum::<f32>().sqrt();
+            if norm > 0.0 {
+                for v in &mut out {
+                    *v /= norm;
+                }
+            }
+            Ok(out)
+        }
+    }
+
+    configure_runtime(RuntimeSqliteMode::Diagnostics).unwrap();
+    let path = dir.join("retrieval-lifecycle-0840.sqlite");
+    let default_dim: u32 = env!("INSPECTOR_DEFAULT_DIMENSION").parse().unwrap();
+    let emb: Arc<dyn Embedder> = Arc::new(DeterministicEmbedder { dim: default_dim });
+    let open_active_only = |scope_policy: ScopePolicy| {
+        let mut cfg =
+            EngineConfig::default().with_vector_retention(VectorRetentionMode::ActiveOnly);
+        cfg.scope_policy = scope_policy;
+        Engine::open_with_test_choice_and_config_for_test(
+            &path,
+            TestEmbedderChoice::Caller(Arc::clone(&emb)),
+            cfg,
+        )
+        .unwrap()
+    };
+
+    let opened = open_active_only(ScopePolicy::Unscoped);
+    opened.engine.configure_vector_kind_for_test("note").unwrap();
+    opened.engine.configure_vector_kind_for_test("chunk").unwrap();
+    opened
+        .engine
+        .configure_projections(
+            &[
+                projection_spec("parent_doc", &[ProjectionRole::Filterable], None, None, None),
+                projection_spec(
+                    "summary",
+                    &[ProjectionRole::Searchable, ProjectionRole::Filterable],
+                    Some(ProjectionFts { tokenizer: Some("unicode61".into()) }),
+                    None,
+                    None,
+                ),
+            ],
+            &[],
+        )
+        .unwrap();
+
+    // 1. Grouped / Collapse corpus (8 chunks across 3 `parent_doc` groups + filterable `summary`).
+    let mut group_writes = Vec::new();
+    for (group, count) in [("guide-alpha", 3_usize), ("guide-beta", 3), ("guide-gamma", 2)] {
+        for idx in 0..count {
+            let mut props = PropertyMap::new();
+            props.insert("parent_doc".into(), PropertyValue::String(group.into()));
+            props.insert("rank_order".into(), PropertyValue::Int(idx as i64));
+            let body = serde_json::json!({
+                "text": format!("beacon collapse {group} chunk {idx} retrieval signal"),
+                "summary": format!("beacon {group} summary {idx}"),
+                "status": if idx == 0 { "open" } else { "closed" }
+            })
+            .to_string();
+            group_writes.push(PreparedWrite::Node {
+                kind: "chunk".into(),
+                body,
+                source_id: SourceId::new(format!("fixture:is20:{group}")).unwrap(),
+                logical_id: Some(format!("collapse:{group}:{idx}")),
+                state: InitialState::Active,
+                reason: None,
+                valid_from: None,
+                valid_until: None,
+                properties: Some(props),
+            });
+        }
+    }
+    opened.engine.write(&group_writes).unwrap();
+
+    // 2. ActiveOnly superseded vector + non-eligible rows (`memo`, `Pending`, `Deleted`).
+    opened
+        .engine
+        .write(&[
+            node_with(
+                "note",
+                Some("vec-sup-note"),
+                "superseded vector note sentinel v1 historical",
+                "fixture:is20:vec",
+                InitialState::Active,
+                None,
+                None,
+                None,
+            ),
+            node_with(
+                "memo",
+                Some("vec-nonvec-memo"),
+                "non-vectorized memo v1",
+                "fixture:is20:vec",
+                InitialState::Active,
+                None,
+                None,
+                None,
+            ),
+            node_with(
+                "document",
+                Some("staged-pending-parent"),
+                "staged pending parent awaiting cutover",
+                "fixture:is20:pending",
+                InitialState::Pending,
+                Some("staged for review"),
+                None,
+                None,
+            ),
+            node_with(
+                "chunk",
+                Some("staged-pending-chunk-1"),
+                "staged pending chunk awaiting cutover",
+                "fixture:is20:pending",
+                InitialState::Pending,
+                Some("staged chunk"),
+                None,
+                None,
+            ),
+            node_with(
+                "note",
+                Some("retired-deleted-node"),
+                "deleted lifecycle note body",
+                "fixture:is20:deleted",
+                InitialState::Active,
+                None,
+                None,
+                None,
+            ),
+        ])
+        .unwrap();
+    opened.engine.drain(30_000).unwrap();
+    // Supersede vec-sup-note & vec-nonvec-memo, and transition retired-deleted-node to Deleted.
+    opened
+        .engine
+        .write(&[
+            node_with(
+                "note",
+                Some("vec-sup-note"),
+                "superseded vector note sentinel v2 current",
+                "fixture:is20:vec",
+                InitialState::Active,
+                None,
+                None,
+                None,
+            ),
+            node_with(
+                "memo",
+                Some("vec-nonvec-memo"),
+                "non-vectorized memo v2",
+                "fixture:is20:vec",
+                InitialState::Active,
+                None,
+                None,
+                None,
+            ),
+        ])
+        .unwrap();
+    opened.engine.transition("retired-deleted-node", LifecycleState::Deleted, None).unwrap();
+    opened.engine.drain(30_000).unwrap();
+
+    // 3. ActivateStagedSource actuation receipts (committed + refused + normal canonical put).
+    let v1_body = "is20 staged parent v1 canonical body";
+    let v1_digest: String =
+        Sha256::digest(v1_body.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+    let v2_body = "is20 staged parent v2 canonical body after cutover";
+    let v2_digest: String =
+        Sha256::digest(v2_body.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+    opened
+        .engine
+        .write(&[
+            PreparedWrite::ProvenancedNode(ProvenancedNodeV1 {
+                kind: "document".into(),
+                body: v1_body.into(),
+                source_id: SourceId::new("fixture:is20:cutover-v1").unwrap(),
+                logical_id: Some("doc:cutover-v1".into()),
+                state: InitialState::Active,
+                reason: None,
+                valid_from: None,
+                valid_until: None,
+                properties: None,
+                provenance: WriteProvenanceV1::canonical(
+                    ArtifactRevisionId::new("rev:cutover-v1").unwrap(),
+                    SourceVersionId::new("ver:cutover-v1").unwrap(),
+                ),
+            }),
+            PreparedWrite::ProvenancedNode(ProvenancedNodeV1 {
+                kind: "chunk".into(),
+                body: "is20 cutover v1 derived chunk".into(),
+                source_id: SourceId::new("fixture:is20:cutover-v1").unwrap(),
+                logical_id: Some("chunk:cutover-v1-0".into()),
+                state: InitialState::Active,
+                reason: None,
+                valid_from: None,
+                valid_until: None,
+                properties: None,
+                provenance: WriteProvenanceV1::derived(
+                    ArtifactRevisionId::new("rev:cutover-v1-0").unwrap(),
+                    SourceVersionId::new("ver:cutover-v1").unwrap(),
+                    SourceRevisionId::new("rev:cutover-v1").unwrap(),
+                    SourceLocator::whole_body(),
+                    CanonicalHash::sha256(v1_digest).unwrap(),
+                ),
+            }),
+            PreparedWrite::ProvenancedNode(ProvenancedNodeV1 {
+                kind: "document".into(),
+                body: v2_body.into(),
+                source_id: SourceId::new("fixture:is20:cutover-v2").unwrap(),
+                logical_id: Some("doc:cutover-v2".into()),
+                state: InitialState::Pending,
+                reason: None,
+                valid_from: None,
+                valid_until: None,
+                properties: None,
+                provenance: WriteProvenanceV1::canonical(
+                    ArtifactRevisionId::new("rev:cutover-v2").unwrap(),
+                    SourceVersionId::new("ver:cutover-v2").unwrap(),
+                ),
+            }),
+            PreparedWrite::ProvenancedNode(ProvenancedNodeV1 {
+                kind: "chunk".into(),
+                body: "is20 cutover v2 derived chunk zero".into(),
+                source_id: SourceId::new("fixture:is20:cutover-v2").unwrap(),
+                logical_id: Some("chunk:cutover-v2-0".into()),
+                state: InitialState::Pending,
+                reason: None,
+                valid_from: None,
+                valid_until: None,
+                properties: None,
+                provenance: WriteProvenanceV1::derived(
+                    ArtifactRevisionId::new("rev:cutover-v2-0").unwrap(),
+                    SourceVersionId::new("ver:cutover-v2").unwrap(),
+                    SourceRevisionId::new("rev:cutover-v2").unwrap(),
+                    SourceLocator::whole_body(),
+                    CanonicalHash::sha256(v2_digest.clone()).unwrap(),
+                ),
+            }),
+            PreparedWrite::ProvenancedNode(ProvenancedNodeV1 {
+                kind: "chunk".into(),
+                body: "is20 cutover v2 derived chunk one".into(),
+                source_id: SourceId::new("fixture:is20:cutover-v2").unwrap(),
+                logical_id: Some("chunk:cutover-v2-1".into()),
+                state: InitialState::Pending,
+                reason: None,
+                valid_from: None,
+                valid_until: None,
+                properties: None,
+                provenance: WriteProvenanceV1::derived(
+                    ArtifactRevisionId::new("rev:cutover-v2-1").unwrap(),
+                    SourceVersionId::new("ver:cutover-v2").unwrap(),
+                    SourceRevisionId::new("rev:cutover-v2").unwrap(),
+                    SourceLocator::whole_body(),
+                    CanonicalHash::sha256(v2_digest).unwrap(),
+                ),
+            }),
+        ])
+        .unwrap();
+    for dep in [
+        SourceDependencyRegistrationV1::new("dep:is20:v1:0", "rev:cutover-v1", "rev:cutover-v1-0")
+            .unwrap(),
+        SourceDependencyRegistrationV1::new("dep:is20:v2:0", "rev:cutover-v2", "rev:cutover-v2-0")
+            .unwrap(),
+        SourceDependencyRegistrationV1::new("dep:is20:v2:1", "rev:cutover-v2", "rev:cutover-v2-1")
+            .unwrap(),
+    ] {
+        opened.engine.register_source_dependency(dep).unwrap();
+    }
+    opened.engine.drain(30_000).unwrap();
+
+    let cutover = ActuationBatchV1::new(
+        "act:is20-01-cutover-v2",
+        vec![ActuationOperationV1::ActivateStagedSource(
+            ActivateStagedSourceV1::new("doc:cutover-v2", "rev:cutover-v2")
+                .unwrap()
+                .with_supersede("doc:cutover-v1", "rev:cutover-v1")
+                .unwrap()
+                .with_reason("is20 staged cutover")
+                .with_require_embedded(true),
+        )],
+    )
+    .unwrap();
+    let r1 = opened.engine.actuate(cutover).unwrap();
+    assert!(matches!(
+        r1.outcome,
+        ActuationOutcomeV1::Committed | ActuationOutcomeV1::CommittedClosurePending
+    ));
+
+    let refused_batch = ActuationBatchV1::new(
+        "act:is20-02-refused-mismatch",
+        vec![ActuationOperationV1::ActivateStagedSource(
+            ActivateStagedSourceV1::new("doc:cutover-v2", "rev:wrong-staged-rev").unwrap(),
+        )],
+    )
+    .unwrap();
+    let r2 = opened.engine.actuate(refused_batch).unwrap();
+    assert_eq!(r2.outcome, ActuationOutcomeV1::Refused);
+
+    let put_batch = ActuationBatchV1::new(
+        "act:is20-03-put-canonical",
+        vec![ActuationOperationV1::PutCanonicalNode(ProvenancedNodeV1 {
+            kind: "document".into(),
+            body: "is20 actuated canonical document".into(),
+            source_id: SourceId::new("fixture:is20:actuated").unwrap(),
+            logical_id: Some("doc:is20-actuated".into()),
+            state: InitialState::Active,
+            reason: None,
+            valid_from: None,
+            valid_until: None,
+            properties: None,
+            provenance: WriteProvenanceV1::canonical(
+                ArtifactRevisionId::new("rev:is20-actuated-r1").unwrap(),
+                SourceVersionId::new("ver:is20-actuated-v1").unwrap(),
+            ),
+        })],
+    )
+    .unwrap();
+    let r3 = opened.engine.actuate(put_batch).unwrap();
+    assert_eq!(r3.outcome, ActuationOutcomeV1::Committed);
+
+    // 4. High-fanout parent with 215 derived chunks (> 210) + 215 registered source dependencies.
+    let fanout_body = "is20 fanout parent canonical source with 215 derived children";
+    let fanout_digest: String =
+        Sha256::digest(fanout_body.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+    let mut fanout_writes = Vec::with_capacity(216);
+    fanout_writes.push(PreparedWrite::ProvenancedNode(ProvenancedNodeV1 {
+        kind: "document".into(),
+        body: fanout_body.into(),
+        source_id: SourceId::new("fixture:is20:fanout").unwrap(),
+        logical_id: Some("doc:fanout-parent".into()),
+        state: InitialState::Active,
+        reason: None,
+        valid_from: None,
+        valid_until: None,
+        properties: None,
+        provenance: WriteProvenanceV1::canonical(
+            ArtifactRevisionId::new("rev:fanout-parent-r1").unwrap(),
+            SourceVersionId::new("ver:fanout-parent-v1").unwrap(),
+        ),
+    }));
+    for i in 0..215_usize {
+        fanout_writes.push(PreparedWrite::ProvenancedNode(ProvenancedNodeV1 {
+            kind: "memo".into(),
+            body: format!("fanout derived chunk {i:03}"),
+            source_id: SourceId::new("fixture:is20:fanout").unwrap(),
+            logical_id: Some(format!("chunk:fanout-{i:03}")),
+            state: InitialState::Active,
+            reason: None,
+            valid_from: None,
+            valid_until: None,
+            properties: None,
+            provenance: WriteProvenanceV1::derived(
+                ArtifactRevisionId::new(format!("rev:fanout-chunk-{i:03}")).unwrap(),
+                SourceVersionId::new("ver:fanout-parent-v1").unwrap(),
+                SourceRevisionId::new("rev:fanout-parent-r1").unwrap(),
+                SourceLocator::whole_body(),
+                CanonicalHash::sha256(fanout_digest.clone()).unwrap(),
+            ),
+        }));
+    }
+    opened.engine.write(&fanout_writes).unwrap();
+    for i in 0..215_usize {
+        opened
+            .engine
+            .register_source_dependency(
+                SourceDependencyRegistrationV1::new(
+                    format!("dep:fanout:{i:03}"),
+                    "rev:fanout-parent-r1",
+                    format!("rev:fanout-chunk-{i:03}"),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+    }
+    opened.engine.drain(30_000).unwrap();
+    opened.engine.close().unwrap();
+
+    path
+}

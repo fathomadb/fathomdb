@@ -79,6 +79,12 @@ enum Request {
     },
     Investigate {
         handle: String,
+        #[serde(default)]
+        section: Option<String>,
+        #[serde(default)]
+        derived_after: Option<String>,
+        #[serde(default)]
+        dependents_after: Option<String>,
     },
     Graph {
         handle: String,
@@ -93,6 +99,20 @@ enum Request {
     },
     Associations {
         handle: String,
+        #[serde(default)]
+        derived_after: Option<String>,
+        #[serde(default)]
+        derived_limit: Option<usize>,
+    },
+    ActuationReceipts {
+        #[serde(default)]
+        after: Option<String>,
+        #[serde(default)]
+        limit: Option<usize>,
+        #[serde(default)]
+        scope: Option<String>,
+        #[serde(default)]
+        outcome: Option<String>,
     },
     Lexical {
         route: crate::storage::lexical::Route,
@@ -105,6 +125,8 @@ enum Request {
         #[serde(default)]
         scope: Option<String>,
         limit: usize,
+        #[serde(default)]
+        collapse: Option<crate::storage::lexical::CollapseWire>,
     },
     Neighborhood {
         handle: String,
@@ -121,6 +143,18 @@ enum Request {
         property_predicates: Vec<crate::storage::predicates::PredicateWire>,
         #[serde(default)]
         use_graph_arm: bool,
+        #[serde(default)]
+        filter: crate::storage::lexical::LexicalFilter,
+        #[serde(default)]
+        view: crate::storage::lexical::LexicalView,
+        #[serde(default)]
+        collapse: Option<crate::storage::lexical::CollapseWire>,
+        #[serde(default)]
+        graph_options: Option<crate::storage::vector::GraphArmWire>,
+        #[serde(default)]
+        include_snippets: bool,
+        #[serde(default)]
+        include_hints: bool,
     },
     Metrics {
         #[serde(default)]
@@ -306,9 +340,14 @@ pub(crate) fn dispatch_result(
                 )
                 .map_err(crate::failure::Failure::read)
         }
-        Request::Investigate { handle } => {
-            reader.investigate(&handle).map_err(crate::failure::Failure::read)
-        }
+        Request::Investigate { handle, section, derived_after, dependents_after } => reader
+            .investigate_with_options(
+                &handle,
+                section.as_deref(),
+                derived_after.as_deref(),
+                dependents_after.as_deref(),
+            )
+            .map_err(crate::failure::Failure::read),
         Request::Graph {
             handle,
             direction,
@@ -327,19 +366,25 @@ pub(crate) fn dispatch_result(
                 .graph_as_of(&handle, direction, kind, depth, expanded, as_of)
                 .map_err(crate::failure::Failure::read)
         }
-        Request::Associations { handle } => {
-            reader.associations(&handle).map_err(crate::failure::Failure::read)
-        }
-        Request::Lexical { route, query, property, filter, view, scope, limit } => reader
-            .lexical_result(crate::storage::lexical::Query {
-                route,
-                query,
-                property,
-                filter,
-                view,
-                scope,
-                limit,
-            }),
+        Request::Associations { handle, derived_after, derived_limit } => reader
+            .associations_with_options(&handle, derived_after.as_deref(), derived_limit)
+            .map_err(crate::failure::Failure::read),
+        Request::ActuationReceipts { after, limit, scope, outcome } => reader
+            .actuation_receipts(after.as_deref(), limit, scope.as_deref(), outcome.as_deref())
+            .map_err(crate::failure::Failure::read),
+        Request::Lexical { route, query, property, filter, view, scope, limit, collapse } => reader
+            .lexical_result_with_collapse(
+                crate::storage::lexical::Query {
+                    route,
+                    query,
+                    property,
+                    filter,
+                    view,
+                    scope,
+                    limit,
+                },
+                collapse,
+            ),
         Request::Neighborhood { handle, vector_rowid, after, limit } => reader
             .neighborhood(
                 &handle,
@@ -348,8 +393,31 @@ pub(crate) fn dispatch_result(
                 limit,
             )
             .map_err(crate::failure::Failure::read),
-        Request::Serving { query, limit, scope, property_predicates, use_graph_arm } => reader
-            .serving_result(&query, limit, scope.as_deref(), &property_predicates, use_graph_arm),
+        Request::Serving {
+            query,
+            limit,
+            scope,
+            property_predicates,
+            use_graph_arm,
+            filter,
+            view,
+            collapse,
+            graph_options,
+            include_snippets,
+            include_hints,
+        } => reader.serving_result(crate::storage::vector::ServingOptions {
+            query: &query,
+            limit,
+            scope: scope.as_deref(),
+            property_predicates: &property_predicates,
+            use_graph_arm,
+            filter,
+            view,
+            collapse,
+            graph_options,
+            include_snippets,
+            include_hints,
+        }),
         Request::Metrics { scope } => {
             reader.metrics(scope.as_deref()).map_err(crate::failure::Failure::read)
         }

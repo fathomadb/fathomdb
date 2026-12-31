@@ -85,10 +85,139 @@ impl Reader {
             let item = json!({"vector_rowid":rowid.to_string(),"source_cursor":locator.cursor.to_string(),"kind":row.get::<_,String>(1).map_err(|_|"storage")?,"profile":row.get::<_,Option<String>>(2).map_err(|_|"storage")?,"producer":{"name":row.get::<_,Option<String>>(3).map_err(|_|"storage")?,"revision":row.get::<_,Option<String>>(4).map_err(|_|"storage")?,"dimension":dimension,"source":"stored_embedder_profile"},"representation":"stored_uncentered_f32","values":values,"window":{"number":window,"byte_start":start.map(|v|v.to_string()),"byte_end":end.map(|v|v.to_string()),"body_length":length.map(|v|v.to_string()),"coverage":if end.is_some(){"recorded"}else{"unknown"},"text":window_text["text"],"text_bytes":window_text["text_bytes"],"text_complete":window_text["text_complete"]},"materialization":if blob.is_some(){"present"}else{"missing"},"origin":{"state":"exact","targets":[origin]},"retrieval_eligibility":"not_evaluated"});
             items.push(item);
         }
+        let vector_retention = Self::read_vector_retention(&c)?;
+        let materialization_note: Option<&'static str> = if items.is_empty()
+            && vector_retention == "active_only"
+        {
+            let terminal_up_to_date: bool = c
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM _fathomdb_projection_terminal WHERE write_cursor=?1 AND state='up_to_date')",
+                    [locator.cursor],
+                    |r| r.get(0),
+                )
+                .map_err(|_| "storage")?;
+            let row_eligible: bool = if terminal_up_to_date {
+                match locator.class {
+                    Class::Node => c
+                        .query_row(
+                            "SELECT EXISTS(\
+                                SELECT 1 FROM canonical_nodes n \
+                                WHERE n.rowid=?1 \
+                                  AND n.write_cursor=?2 \
+                                  AND n.superseded_at IS NOT NULL \
+                                  AND n.body IS NOT NULL \
+                                  AND trim(n.body, char(9, 10, 11, 12, 13, 32)) != '' \
+                                  AND n.state='active' \
+                                  AND n.row_kind!='graph' \
+                                  AND EXISTS(SELECT 1 FROM _fathomdb_vector_kinds vk WHERE vk.kind=n.kind)\
+                            )",
+                            params![locator.rowid, locator.cursor],
+                            |r| r.get(0),
+                        )
+                        .map_err(|_| "storage")?,
+                    Class::Edge => c
+                        .query_row(
+                            "SELECT EXISTS(\
+                                SELECT 1 FROM canonical_edges e \
+                                WHERE e.rowid=?1 \
+                                  AND e.write_cursor=?2 \
+                                  AND e.superseded_at IS NOT NULL \
+                                  AND e.body IS NOT NULL \
+                                  AND trim(e.body, char(9, 10, 11, 12, 13, 32)) != '' \
+                                  AND EXISTS(SELECT 1 FROM _fathomdb_vector_kinds vk WHERE vk.kind='edge_fact')\
+                            )",
+                            params![locator.rowid, locator.cursor],
+                            |r| r.get(0),
+                        )
+                        .map_err(|_| "storage")?,
+                    _ => false,
+                }
+            } else {
+                false
+            };
+            if row_eligible {
+                Some("absent_under_active_only_retention_policy")
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         Self::lexical_bounded(
-            json!({"status":if partial{"partial"}else{"complete"},"items":items,"context":Self::finished(context),"scope":{"origin":origin,"materialization":if items.is_empty(){"not_observed"}else{"observed"},"retrieval_eligibility":"not_evaluated","representation":"stored_uncentered_f32","policy":self.session.policy,"item_cap":200,"runtime":{"dense_query":if self.session.cached_cpu{"available"}else{"unavailable"},"device":if self.session.cached_cpu{Some("cpu")}else{None},"reason":if self.session.cached_cpu{"production_default_sealed_cache_cpu"}else{"no_qualified_cached_runtime"},"scope":"current_readonly_engine_session"},"response_byte_cap":RESPONSE}}),
+            json!({"status":if partial{"partial"}else{"complete"},"items":items,"context":Self::finished(context),"scope":{"origin":origin,"materialization":if items.is_empty(){"not_observed"}else{"observed"},"vector_retention":vector_retention,"materialization_note":materialization_note,"retrieval_eligibility":"not_evaluated","representation":"stored_uncentered_f32","policy":self.session.policy,"item_cap":200,"runtime":{"dense_query":if self.session.cached_cpu{"available"}else{"unavailable"},"device":if self.session.cached_cpu{Some("cpu")}else{None},"reason":if self.session.cached_cpu{"production_default_sealed_cache_cpu"}else{"no_qualified_cached_runtime"},"scope":"current_readonly_engine_session"},"response_byte_cap":RESPONSE}}),
         )
     }
+}
+
+fn default_graph_seed() -> String {
+    "graph_fts".to_string()
+}
+fn default_graph_seed_k() -> usize {
+    fathomdb_engine::DEFAULT_GRAPH_SEED_K
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct GraphArmWire {
+    #[serde(default = "default_graph_seed")]
+    pub(crate) graph_seed: String,
+    #[serde(default = "default_graph_seed_k")]
+    pub(crate) graph_seed_k: usize,
+    #[serde(default)]
+    pub(crate) graph_edge_kinds: Vec<String>,
+    #[serde(default)]
+    pub(crate) graph_edge_predicates: Vec<super::predicates::PredicateWire>,
+}
+
+impl GraphArmWire {
+    fn parse(&self) -> Result<(fathomdb_engine::GraphArmOptions, Value), crate::failure::Failure> {
+        let seed = fathomdb_engine::GraphSeedMode::from_str_opt(&self.graph_seed)
+            .ok_or_else(|| crate::failure::Failure::read("invalid_range"))?;
+        if !(1..=fathomdb_engine::MAX_GRAPH_SEED_K).contains(&self.graph_seed_k) {
+            return Err(crate::failure::Failure::read("invalid_range"));
+        }
+        if self.graph_edge_kinds.len() > 256
+            || self
+                .graph_edge_kinds
+                .iter()
+                .any(|k| k.is_empty() || k.len() > 4096 || k.contains(['\0', '\x1e']))
+        {
+            return Err(crate::failure::Failure::read("unsupported_constraint"));
+        }
+        if self.graph_edge_predicates.len() > fathomdb_engine::MAX_GRAPH_EDGE_PREDICATES {
+            return Err(crate::failure::Failure::read("unsupported_constraint"));
+        }
+        let parsed_preds = super::predicates::parse_predicates(&self.graph_edge_predicates)
+            .map_err(crate::failure::Failure::read)?;
+        let pred_wire = super::predicates::to_wire(&parsed_preds);
+        let mut opts = fathomdb_engine::GraphArmOptions::default();
+        opts.graph_seed = seed;
+        opts.graph_seed_k = self.graph_seed_k;
+        opts.graph_edge_kinds = self.graph_edge_kinds.clone();
+        opts.graph_edge_predicates = parsed_preds;
+        opts.validate().map_err(|e| map_serving_error(e, "storage"))?;
+        let echo = json!({
+            "graph_seed": seed.as_str(),
+            "graph_seed_k": self.graph_seed_k,
+            "graph_edge_kinds": self.graph_edge_kinds,
+            "graph_edge_predicates": pred_wire,
+        });
+        Ok((opts, echo))
+    }
+}
+
+pub(crate) struct ServingOptions<'a> {
+    pub(crate) query: &'a str,
+    pub(crate) limit: usize,
+    pub(crate) scope: Option<&'a str>,
+    pub(crate) property_predicates: &'a [super::predicates::PredicateWire],
+    pub(crate) use_graph_arm: bool,
+    pub(crate) filter: super::lexical::LexicalFilter,
+    pub(crate) view: super::lexical::LexicalView,
+    pub(crate) collapse: Option<super::lexical::CollapseWire>,
+    pub(crate) graph_options: Option<GraphArmWire>,
+    pub(crate) include_snippets: bool,
+    pub(crate) include_hints: bool,
 }
 
 fn map_serving_error(
@@ -117,65 +246,136 @@ impl Reader {
         limit: usize,
         scope: Option<&str>,
     ) -> Result<Value, &'static str> {
-        self.serving_result(query, limit, scope, &[], false).map_err(|f| f.error)
+        self.serving_result(ServingOptions {
+            query,
+            limit,
+            scope,
+            property_predicates: &[],
+            use_graph_arm: false,
+            filter: super::lexical::LexicalFilter::default(),
+            view: super::lexical::LexicalView::default(),
+            collapse: None,
+            graph_options: None,
+            include_snippets: false,
+            include_hints: false,
+        })
+        .map_err(|f| f.error)
     }
     pub(crate) fn serving_result(
         &mut self,
-        query: &str,
-        limit: usize,
-        scope: Option<&str>,
-        property_predicates: &[super::predicates::PredicateWire],
-        use_graph_arm: bool,
+        opts: ServingOptions<'_>,
     ) -> Result<Value, crate::failure::Failure> {
+        let ServingOptions {
+            query,
+            limit,
+            scope,
+            property_predicates,
+            use_graph_arm,
+            mut filter,
+            view,
+            collapse,
+            graph_options,
+            include_snippets,
+            include_hints,
+        } = opts;
         if query.trim().is_empty() || query.len() > 4096 || !(1..=100).contains(&limit) {
             return Err(crate::failure::Failure::read("invalid_range"));
         }
-        let parsed_preds = super::predicates::parse_predicates(property_predicates)
+        if !property_predicates.is_empty() && !filter.property_predicates.is_empty() {
+            return Err(crate::failure::Failure::read("unsupported_constraint"));
+        }
+        if !property_predicates.is_empty() {
+            filter.property_predicates = property_predicates.to_vec();
+        }
+        let (parsed_filter_opt, parsed_view) =
+            super::lexical::validate_filter_and_view(&filter, &view)
+                .map_err(crate::failure::Failure::read)?;
+        let search_filter = parsed_filter_opt.unwrap_or_default();
+        filter.property_predicates = super::predicates::to_wire(&search_filter.property_predicates);
+        let parsed_collapse = collapse
+            .as_ref()
+            .map(super::lexical::CollapseWire::parse)
+            .transpose()
             .map_err(crate::failure::Failure::read)?;
-        let pred_wire = super::predicates::to_wire(&parsed_preds);
+        if parsed_collapse.is_some()
+            && (use_graph_arm || parsed_view.include_superseded || parsed_view.include_inactive)
+        {
+            return Err(crate::failure::Failure::read("invalid_range"));
+        }
+        let (parsed_graph_options, graph_options_echo) = match graph_options {
+            Some(ref wire) => {
+                let (parsed, echo) = wire.parse()?;
+                (parsed, echo)
+            }
+            None => (fathomdb_engine::GraphArmOptions::default(), Value::Null),
+        };
         if !self.session.cached_cpu {
             return Err(crate::failure::Failure::read("model_unavailable"));
         }
         let target_scope = scope.unwrap_or("");
-        let mut adm_filter = super::lexical::LexicalFilter::default();
-        adm_filter.property_predicates = pred_wire.clone();
         let admission = self
             .lexical_admission(&super::lexical::Query {
                 route: super::lexical::Route::Body,
                 query: query.into(),
                 property: None,
-                filter: adm_filter,
-                view: Default::default(),
+                filter: filter.clone(),
+                view: view.clone(),
                 scope: scope.map(str::to_string),
                 limit,
             })
             .map_err(crate::failure::Failure::read)?;
         self.switch_engine_scope(target_scope)?;
-        let mut search_filter = fathomdb_engine::SearchFilter::default();
-        search_filter.property_predicates = parsed_preds;
-        let request = fathomdb_engine::ReadContextV1::new(
-            fathomdb_engine::ReadView::default(),
-            search_filter,
-        )
-        .map_err(|e| map_serving_error(e, "storage"))?;
+        let request = fathomdb_engine::ReadContextV1::new(parsed_view, search_filter)
+            .map_err(|e| map_serving_error(e, "storage"))?;
         let frozen = self
             .session
             .engine()
             .map_err(crate::failure::Failure::read)?
             .freeze_read_context(&request)
             .map_err(|e| map_serving_error(e, "storage"))?;
+        let snippet_opts = if include_snippets {
+            let mut s = fathomdb_engine::SnippetOptions::default();
+            s.max_bytes = 512;
+            s.highlights = true;
+            Some(s)
+        } else {
+            None
+        };
+        let ce_options = fathomdb_engine::CeSearchOptions::default();
         let started = crate::session::epoch_ms();
         let result = self
             .session
             .engine()
             .map_err(crate::failure::Failure::read)?
-            .search_frozen(query, &frozen, 0, use_graph_arm, 0.3, 0, true, limit)
+            .search_frozen_with_ce_options(
+                query,
+                &frozen,
+                0,
+                use_graph_arm,
+                0.3,
+                0,
+                true,
+                limit,
+                snippet_opts.as_ref(),
+                &parsed_graph_options,
+                include_hints,
+                &ce_options,
+                parsed_collapse.as_ref(),
+            )
             .map_err(|e| map_serving_error(e, "native_query_refused"))?;
         let ended = crate::session::epoch_ms();
         let explanation = result
             .explanation
             .as_ref()
             .ok_or_else(|| crate::failure::Failure::read("native_evidence_unavailable"))?;
+        if explanation.per_hit.len() != result.results.len() {
+            return Err(crate::failure::Failure::read("native_evidence_unavailable"));
+        }
+        if include_snippets
+            && result.snippets.as_ref().is_some_and(|s| s.len() != result.results.len())
+        {
+            return Err(crate::failure::Failure::read("native_evidence_unavailable"));
+        }
         let trace = &explanation.trace;
         let graph_frontier = trace.graph_frontier.map(|g| {
             json!({
@@ -186,7 +386,23 @@ impl Reader {
                 "bound_reached": g.bound_reached,
             })
         });
-        let query_context = json!({"route":"engine_frozen_hybrid","engine_scope":self.session.engine_scope,"read_started_epoch_ms":started.to_string(),"read_ended_epoch_ms":ended.to_string(),"snapshot":"native_frozen_search","projection_cursor":result.projection_cursor.to_string(),"frozen_token":frozen.token,"effective_valid_at":frozen.effective_valid_at.to_string(),"correlation_id":explanation.correlation_id,"vector_hits":trace.vector_hits,"text_hits":trace.text_hits,"graph_hits":trace.graph_hits,"embedder_id":trace.embedder_id,"ce_active":trace.ce_active,"alpha":trace.alpha,"pool_n":trace.pool_n,"rerank_depth":trace.rerank_depth,"graph_requested":trace.use_graph_arm,"stop_words_sha256":trace.stop_words_sha256,"timings_ms":trace.timings_ms,"graph_frontier":graph_frontier,"runtime":"production_default_sealed_cache_cpu","degradations":result.degradations.iter().map(|v|json!({"arm":format!("{:?}",v.arm),"reason":v.reason.as_str()})).collect::<Vec<_>>()});
+        let soft_fallback =
+            result.soft_fallback.map(|sf| json!({"branch": format!("{:?}", sf.branch)}));
+        let hints_json = result.hints.as_ref().map(|hs| {
+            hs.iter()
+                .map(|h| {
+                    json!({
+                        "action": h.action.as_str(),
+                        "reason": h.reason.as_str(),
+                        "mode": h.mode.map(|m| m.as_str()),
+                        "arm": h.arm.map(|a| a.as_str()),
+                        "cause": h.cause.map(|c| c.as_str()),
+                        "limit": h.limit,
+                    })
+                })
+                .collect::<Vec<_>>()
+        });
+        let query_context = json!({"route":"engine_frozen_hybrid","engine_scope":self.session.engine_scope,"read_started_epoch_ms":started.to_string(),"read_ended_epoch_ms":ended.to_string(),"snapshot":"native_frozen_search","projection_cursor":result.projection_cursor.to_string(),"frozen_token":frozen.token,"effective_valid_at":frozen.effective_valid_at.to_string(),"correlation_id":explanation.correlation_id,"vector_hits":trace.vector_hits,"text_hits":trace.text_hits,"graph_hits":trace.graph_hits,"embedder_id":trace.embedder_id,"ce_active":trace.ce_active,"alpha":trace.alpha,"pool_n":trace.pool_n,"rerank_depth":trace.rerank_depth,"graph_requested":trace.use_graph_arm,"stop_words_sha256":trace.stop_words_sha256,"timings_ms":trace.timings_ms,"graph_frontier":graph_frontier,"grouping":result.grouping,"soft_fallback":soft_fallback,"hints":hints_json,"runtime":"production_default_sealed_cache_cpu","degradations":result.degradations.iter().map(|v|json!({"arm":format!("{:?}",v.arm),"reason":v.reason.as_str()})).collect::<Vec<_>>()});
         let c = self.session.connection().map_err(crate::failure::Failure::read)?;
         let context = self.context(&c).map_err(crate::failure::Failure::read)?;
         let quant_mode: Option<String> = c
@@ -229,15 +445,56 @@ impl Reader {
             }
             let (text, n) =
                 utf8_prefix(hit.body.as_bytes(), 4096).map_err(crate::failure::Failure::read)?;
-            items.push(json!({"rank":(rank+1).to_string(),"score":hit.score.to_string(),"class":class,"native_id":{"space":hit.id.space.as_str(),"value":if hit.id.value.len()<=4096{Some(&hit.id.value)}else{None}},"write_cursor":hit.write_cursor.to_string(),"representative_branch":format!("{:?}",hit.branch),"payload":{"text":text,"total_bytes":hit.body.len().to_string(),"complete":n==hit.body.len(),"scope":"native_frozen_search"},"evidence":{"vector_rank":evidence.vector_rank,"text_rank":evidence.text_rank,"graph_rank":evidence.graph_rank,"rank_base":0,"fused_score":evidence.fused_score.to_string(),"blended_score":evidence.blended.to_string(),"ce_score":evidence.ce_score,"structural":{"inclusion_state":format!("{:?}",evidence.structural.inclusion_state),"projection_origin":format!("{:?}",evidence.structural.projection_origin),"dependency_state":format!("{:?}",evidence.structural.dependency_state),"lifecycle_state":format!("{:?}",evidence.structural.lifecycle_state),"degradation_codes":evidence.structural.degradation_codes.iter().map(|v|format!("{v:?}")).collect::<Vec<_>>() }},"origin":{"state":if origins.len()==1{"exact"}else{"choices"},"targets":origins,"scope":"separate_later_policy_exact_cursor_read"}}));
+            let mut item = json!({"rank":(rank+1).to_string(),"score":hit.score.to_string(),"class":class,"native_id":{"space":hit.id.space.as_str(),"value":if hit.id.value.len()<=4096{Some(&hit.id.value)}else{None}},"write_cursor":hit.write_cursor.to_string(),"representative_branch":format!("{:?}",hit.branch),"payload":{"text":text,"total_bytes":hit.body.len().to_string(),"complete":n==hit.body.len(),"scope":"native_frozen_search"},"evidence":{"vector_rank":evidence.vector_rank,"text_rank":evidence.text_rank,"graph_rank":evidence.graph_rank,"rank_base":0,"fused_score":evidence.fused_score.to_string(),"blended_score":evidence.blended.to_string(),"ce_score":evidence.ce_score,"structural":{"inclusion_state":format!("{:?}",evidence.structural.inclusion_state),"projection_origin":format!("{:?}",evidence.structural.projection_origin),"dependency_state":format!("{:?}",evidence.structural.dependency_state),"lifecycle_state":format!("{:?}",evidence.structural.lifecycle_state),"degradation_codes":evidence.structural.degradation_codes.iter().map(|v|format!("{v:?}")).collect::<Vec<_>>() }},"origin":{"state":if origins.len()==1{"exact"}else{"choices"},"targets":origins,"scope":"separate_later_policy_exact_cursor_read"}});
+            if include_snippets {
+                let snippet = result
+                    .snippets
+                    .as_ref()
+                    .and_then(|v| v.get(rank))
+                    .map(|v| {
+                        json!({
+                            "state": "available",
+                            "text": v.text,
+                            "anchor": v.anchor.as_str(),
+                            "windows": v.windows,
+                            "spans": v.spans,
+                            "highlights": v.highlights,
+                            "cut": v.cut,
+                            "scope": "engine_query_reader",
+                            "byte_ranges": "half_open_utf8",
+                            "point_query_budget": 20,
+                        })
+                    })
+                    .unwrap_or_else(|| {
+                        json!({"state": "unavailable", "reason": "native_route_has_no_snippet_output"})
+                    });
+                item["snippet"] = snippet;
+            }
+            items.push(item);
         }
-        let filter_echo = if pred_wire.is_empty() {
-            Value::Null
-        } else {
-            json!({"property_predicates": pred_wire})
-        };
+        let mut filter_map = serde_json::Map::new();
+        if let Some(ref v) = filter.kind {
+            filter_map.insert("kind".into(), json!(v));
+        }
+        if let Some(ref v) = filter.source_type {
+            filter_map.insert("source_type".into(), json!(v));
+        }
+        if let Some(ref v) = filter.status {
+            filter_map.insert("status".into(), json!(v));
+        }
+        if let Some(ref v) = filter.created_after {
+            filter_map.insert("created_after".into(), json!(v));
+        }
+        if !filter.attributes.is_empty() {
+            filter_map.insert("attributes".into(), json!(filter.attributes));
+        }
+        if !filter.property_predicates.is_empty() {
+            filter_map.insert("property_predicates".into(), json!(filter.property_predicates));
+        }
+        let filter_echo =
+            if filter_map.is_empty() { Value::Null } else { Value::Object(filter_map) };
         Self::lexical_bounded(
-            json!({"status":"complete","items":items,"request":{"query":query,"limit":limit,"scope":scope,"view":"engine_default_eligible","filter":filter_echo,"use_graph_arm":use_graph_arm},"admission":admission,"query_context":query_context,"context":Self::finished(context),"scope":{"score_family":"engine_rrf","score_direction":"higher_better","dense_stage_distances":"not_exposed","quant_mode":quant_mode,"binary_shortlist":binary_shortlist,"native_returned":result.results.len(),"returned":items.len(),"withheld":withheld,"rank_gaps":"original_native_ranks_preserved","policy":self.session.policy,"response_byte_cap":RESPONSE}}),
+            json!({"status":"complete","items":items,"request":{"query":query,"limit":limit,"scope":scope,"view":view,"filter":filter_echo,"collapse":collapse,"use_graph_arm":use_graph_arm,"graph_options":graph_options_echo,"include_snippets":include_snippets,"include_hints":include_hints},"admission":admission,"query_context":query_context,"context":Self::finished(context),"scope":{"score_family":"engine_rrf","score_direction":"higher_better","dense_stage_distances":"not_exposed","quant_mode":quant_mode,"binary_shortlist":binary_shortlist,"native_returned":result.results.len(),"returned":items.len(),"withheld":withheld,"rank_gaps":"original_native_ranks_preserved","policy":self.session.policy,"response_byte_cap":RESPONSE}}),
         )
         .map_err(crate::failure::Failure::read)
     }

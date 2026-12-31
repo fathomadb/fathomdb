@@ -137,3 +137,38 @@ export function formatVectorChunks(chunks) {
     deadSlots: String(dead),
   };
 }
+
+/** Format ADR #107 GroupingDiagnostics concisely without inventing global counts. */
+export function formatGroupingSummary(grouping) {
+  if (!grouping || typeof grouping !== 'object') return null;
+  const policy = grouping.policy_id ?? 'grouped';
+  const groups = grouping.returned_groups ?? 0;
+  const rows = grouping.returned_rows ?? 0;
+  const maxPerGroup = grouping.max_per_group ?? 'n/a';
+  const pruned =
+    grouping.selection_pruned === null || grouping.selection_pruned === undefined
+      ? 'unknown'
+      : String(grouping.selection_pruned);
+  const complete =
+    grouping.source_domains_complete === undefined
+      ? 'unknown'
+      : String(grouping.source_domains_complete);
+  return `${policy} · ${groups} groups / ${rows} rows (max ${maxPerGroup}/group) · pruned: ${pruned} · domains complete: ${complete}`;
+}
+
+/** Format Engine SoftFallback truthfully (branch only; never fabricate a reason). */
+export function formatSoftFallback(sf) {
+  if (!sf || typeof sf !== 'object' || typeof sf.branch !== 'string') return null;
+  return `Soft fallback on ${sf.branch} branch (Engine emits branch only; hints inspect degradations, not soft_fallback).`;
+}
+
+/** Format an actuation receipt outcome label. */
+export function formatReceiptOutcome(outcome) {
+  const labels = {
+    committed: 'committed',
+    committed_closure_pending: 'committed (closure pending)',
+    refused: 'refused',
+    erased: 'erased (tombstone)',
+  };
+  return labels[outcome] ?? String(outcome ?? 'unknown');
+}

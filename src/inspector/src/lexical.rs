@@ -140,7 +140,9 @@ impl Reader {
     }
 }
 
-use fathomdb_engine::{EngineError, ReadView, SearchFilter, SnippetOptions, SoftFallbackBranch};
+use fathomdb_engine::{
+    CollapseOptions, EngineError, ReadView, SearchFilter, SnippetOptions, SoftFallbackBranch,
+};
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -152,12 +154,12 @@ pub(crate) enum Route {
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct LexicalFilter {
-    kind: Option<String>,
-    source_type: Option<String>,
-    status: Option<String>,
-    created_after: Option<String>,
+    pub(crate) kind: Option<String>,
+    pub(crate) source_type: Option<String>,
+    pub(crate) status: Option<String>,
+    pub(crate) created_after: Option<String>,
     #[serde(default)]
-    attributes: Vec<(String, String)>,
+    pub(crate) attributes: Vec<(String, String)>,
     #[serde(default)]
     pub(crate) property_predicates: Vec<super::predicates::PredicateWire>,
 }
@@ -165,12 +167,29 @@ pub(crate) struct LexicalFilter {
 #[serde(deny_unknown_fields)]
 pub(crate) struct LexicalView {
     #[serde(default)]
-    include_superseded: bool,
+    pub(crate) include_superseded: bool,
     #[serde(default)]
-    include_inactive: bool,
+    pub(crate) include_inactive: bool,
     #[serde(default)]
-    include_out_of_window: bool,
-    valid_as_of: Option<String>,
+    pub(crate) include_out_of_window: bool,
+    pub(crate) valid_as_of: Option<String>,
+}
+fn default_collapse_max_per_group() -> u32 {
+    1
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CollapseWire {
+    pub(crate) collapse_by: String,
+    #[serde(default = "default_collapse_max_per_group")]
+    pub(crate) max_per_group: u32,
+}
+impl CollapseWire {
+    pub(crate) fn parse(&self) -> Result<CollapseOptions, &'static str> {
+        CollapseOptions::new(&self.collapse_by)
+            .and_then(|opts| opts.with_max_per_group(self.max_per_group))
+            .map_err(engine_error)
+    }
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -211,54 +230,64 @@ pub(crate) fn engine_failure(error: EngineError) -> crate::failure::Failure {
 // Matches `CONTEXT_MAX_ATTRIBUTES` in `fathomdb-engine/src/frozen_read.rs` under Path A.
 const MAX_FILTER_ATTRIBUTES: usize = 64;
 
+pub(crate) fn validate_filter_and_view(
+    raw_filter: &LexicalFilter,
+    raw_view: &LexicalView,
+) -> Result<(Option<SearchFilter>, ReadView), &'static str> {
+    let bounded = |v: &str| !v.is_empty() && v.len() <= 4096;
+    if raw_filter.attributes.len() > MAX_FILTER_ATTRIBUTES
+        || [
+            raw_filter.kind.as_deref(),
+            raw_filter.source_type.as_deref(),
+            raw_filter.status.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|v| !bounded(v))
+        || raw_filter.attributes.iter().any(|(a, b)| !bounded(a) || !bounded(b))
+    {
+        return Err("invalid_range");
+    }
+    let integer = |v: &Option<String>| {
+        v.as_ref().map(|v| v.parse::<i64>().map_err(|_| "invalid_range")).transpose()
+    };
+    let property_predicates = super::predicates::parse_predicates(&raw_filter.property_predicates)?;
+    let mut filter = SearchFilter::default();
+    filter.kind = raw_filter.kind.clone();
+    filter.source_type = raw_filter.source_type.clone();
+    filter.status = raw_filter.status.clone();
+    filter.created_after = integer(&raw_filter.created_after)?;
+    filter.attributes = raw_filter.attributes.clone();
+    filter.property_predicates = property_predicates;
+    let unfiltered = filter.kind.is_none()
+        && filter.source_type.is_none()
+        && filter.status.is_none()
+        && filter.created_after.is_none()
+        && filter.attributes.is_empty()
+        && filter.property_predicates.is_empty();
+    let view = ReadView {
+        include_superseded: raw_view.include_superseded,
+        include_inactive: raw_view.include_inactive,
+        include_out_of_window: raw_view.include_out_of_window,
+        valid_as_of: integer(&raw_view.valid_as_of)?,
+    };
+    Ok((if unfiltered { None } else { Some(filter) }, view))
+}
+
 impl Query {
     fn inputs(&self) -> Result<(Option<SearchFilter>, ReadView), &'static str> {
         let bounded = |v: &str| !v.is_empty() && v.len() <= 4096;
         if !bounded(&self.query)
             || self.query.trim().is_empty()
             || !(1..=100).contains(&self.limit)
-            || self.filter.attributes.len() > MAX_FILTER_ATTRIBUTES
-            || [
-                self.property.as_deref(),
-                self.filter.kind.as_deref(),
-                self.filter.source_type.as_deref(),
-                self.filter.status.as_deref(),
-            ]
-            .into_iter()
-            .flatten()
-            .any(|v| !bounded(v))
-            || self.filter.attributes.iter().any(|(a, b)| !bounded(a) || !bounded(b))
+            || self.property.as_deref().is_some_and(|v| !bounded(v))
         {
             return Err("invalid_range");
         }
         if (self.route == Route::Property) != self.property.is_some() {
             return Err("unsupported_constraint");
         }
-        let integer = |v: &Option<String>| {
-            v.as_ref().map(|v| v.parse::<i64>().map_err(|_| "invalid_range")).transpose()
-        };
-        let property_predicates =
-            super::predicates::parse_predicates(&self.filter.property_predicates)?;
-        let mut filter = SearchFilter::default();
-        filter.kind = self.filter.kind.clone();
-        filter.source_type = self.filter.source_type.clone();
-        filter.status = self.filter.status.clone();
-        filter.created_after = integer(&self.filter.created_after)?;
-        filter.attributes = self.filter.attributes.clone();
-        filter.property_predicates = property_predicates;
-        let unfiltered = filter.kind.is_none()
-            && filter.source_type.is_none()
-            && filter.status.is_none()
-            && filter.created_after.is_none()
-            && filter.attributes.is_empty()
-            && filter.property_predicates.is_empty();
-        let view = ReadView {
-            include_superseded: self.view.include_superseded,
-            include_inactive: self.view.include_inactive,
-            include_out_of_window: self.view.include_out_of_window,
-            valid_as_of: integer(&self.view.valid_as_of)?,
-        };
-        Ok((if unfiltered { None } else { Some(filter) }, view))
+        validate_filter_and_view(&self.filter, &self.view)
     }
 }
 impl Reader {
@@ -312,16 +341,35 @@ impl Reader {
     pub(crate) fn lexical(&mut self, query: Query) -> Result<Value, &'static str> {
         self.lexical_result(query).map_err(|f| f.error)
     }
+    #[allow(dead_code)]
     pub(crate) fn lexical_result(
         &mut self,
+        query: Query,
+    ) -> Result<Value, crate::failure::Failure> {
+        self.lexical_result_with_collapse(query, None)
+    }
+    pub(crate) fn lexical_result_with_collapse(
+        &mut self,
         mut query: Query,
+        collapse: Option<CollapseWire>,
     ) -> Result<Value, crate::failure::Failure> {
         let (filter, view) = query.inputs().map_err(crate::failure::Failure::read)?;
         if let Some(ref f) = filter {
             query.filter.property_predicates = super::predicates::to_wire(&f.property_predicates);
         }
         if query.route == Route::Bm25f {
+            if collapse.is_some() {
+                return Err(crate::failure::Failure::read("unsupported_constraint"));
+            }
             return self.lexical_bm25f(&query, filter, view);
+        }
+        let parsed_collapse = collapse
+            .as_ref()
+            .map(CollapseWire::parse)
+            .transpose()
+            .map_err(crate::failure::Failure::read)?;
+        if parsed_collapse.is_some() && (view.include_superseded || view.include_inactive) {
+            return Err(crate::failure::Failure::read("invalid_range"));
         }
         let target_scope = query.scope.as_deref().unwrap_or("");
         let admission = self.lexical_admission(&query).map_err(crate::failure::Failure::read)?;
@@ -341,7 +389,7 @@ impl Reader {
                     &view,
                     query.limit,
                     Some(&options),
-                    None,
+                    parsed_collapse.as_ref(),
                 ),
             Route::Property => {
                 self.session
@@ -355,7 +403,7 @@ impl Reader {
                         filter,
                         &view,
                         query.limit,
-                        None,
+                        parsed_collapse.as_ref(),
                     )
             }
             Route::Bm25f => unreachable!(),
@@ -366,7 +414,7 @@ impl Reader {
         let c = self.session.connection().map_err(crate::failure::Failure::read)?;
         let context = self.context(&c).map_err(crate::failure::Failure::read)?;
         let metadata = Self::lexical_metadata(&c, &query).map_err(crate::failure::Failure::read)?;
-        let query_context = json!({"route":query.route,"engine_scope":self.session.engine_scope,"read_started_epoch_ms":started.to_string(),"read_ended_epoch_ms":ended.to_string(),"projection_cursor":result.projection_cursor.to_string(),"snapshot":"engine_query_reader_only; no authenticated snapshot token","later_checks":"context is a separate policy/origin read"});
+        let query_context = json!({"route":query.route,"engine_scope":self.session.engine_scope,"read_started_epoch_ms":started.to_string(),"read_ended_epoch_ms":ended.to_string(),"projection_cursor":result.projection_cursor.to_string(),"grouping":result.grouping,"snapshot":"engine_query_reader_only; no authenticated snapshot token","later_checks":"context is a separate policy/origin read"});
         let mut items = vec![];
         let mut withheld = 0;
         let mut partial = false;
@@ -412,8 +460,11 @@ impl Reader {
             bytes += size;
             items.push(item);
         }
+        let mut request_echo =
+            serde_json::to_value(&query).map_err(|_| crate::failure::Failure::read("storage"))?;
+        request_echo["collapse"] = json!(collapse);
         Self::lexical_bounded(
-            json!({"status":if partial{"partial"}else{"complete"},"items":items,"request":query,"admission":admission,"metadata":metadata,"query_context":query_context,"context":Self::finished(context),"scope":{"score_family":if query.route==Route::Body{"rrf"}else{"negated_sqlite_bm25"},"score_direction":"higher_better","native_returned":native_count,"returned":items.len(),"withheld":withheld,"rank_gaps":"original_native_ranks_preserved","absence":"not_proven_by_bounded_or_policy_filtered_results","limit":query.limit,"native_limit":query.limit,"policy":self.session.policy,"response_byte_cap":RESPONSE,"partial":partial}}),
+            json!({"status":if partial{"partial"}else{"complete"},"items":items,"request":request_echo,"admission":admission,"metadata":metadata,"query_context":query_context,"context":Self::finished(context),"scope":{"score_family":if query.route==Route::Body{"rrf"}else{"negated_sqlite_bm25"},"score_direction":"higher_better","native_returned":native_count,"returned":items.len(),"withheld":withheld,"rank_gaps":"original_native_ranks_preserved","absence":"not_proven_by_bounded_or_policy_filtered_results","limit":query.limit,"native_limit":query.limit,"policy":self.session.policy,"response_byte_cap":RESPONSE,"partial":partial}}),
         )
         .map_err(crate::failure::Failure::read)
     }
@@ -497,8 +548,11 @@ impl Reader {
             bytes += size;
             items.push(item);
         }
+        let mut request_echo =
+            serde_json::to_value(query).map_err(|_| crate::failure::Failure::read("storage"))?;
+        request_echo["collapse"] = Value::Null;
         Self::lexical_bounded(
-            json!({"status":if partial{"partial"}else{"complete"},"items":items,"request":query,"admission":admission,"metadata":metadata,"query_context":{"route":"bm25f","engine_scope":self.session.engine_scope,"read_started_epoch_ms":started.to_string(),"read_ended_epoch_ms":ended.to_string(),"snapshot":"native_bm25f_no_snapshot_carrier","original_payload":"not_supplied","projection_cursor":null},"context":Self::finished(context),"scope":{"score_family":"native_bm25f","score_direction":"higher_better","native_returned":native_count,"returned":items.len(),"withheld":withheld,"rank_gaps":"original_native_ranks_preserved","limit":query.limit,"native_limit":null,"output_limit":"inspector_truncation_after_native_ranking","own_node_validity":"not_filtered_by_native_bm25f","eligibility":"native_active_current_and_dependency_source_eligibility","query_interpretation":"native_tokenizer_OR_terms","weights":{"kind":1,"body":1,"status":1},"b":"0.75","k1":"1.2","policy":self.session.policy,"response_byte_cap":RESPONSE,"partial":partial,"absence":"not_proven_by_bounded_or_policy_filtered_results"}}),
+            json!({"status":if partial{"partial"}else{"complete"},"items":items,"request":request_echo,"admission":admission,"metadata":metadata,"query_context":{"route":"bm25f","engine_scope":self.session.engine_scope,"read_started_epoch_ms":started.to_string(),"read_ended_epoch_ms":ended.to_string(),"snapshot":"native_bm25f_no_snapshot_carrier","original_payload":"not_supplied","projection_cursor":null,"grouping":null},"context":Self::finished(context),"scope":{"score_family":"native_bm25f","score_direction":"higher_better","native_returned":native_count,"returned":items.len(),"withheld":withheld,"rank_gaps":"original_native_ranks_preserved","limit":query.limit,"native_limit":null,"output_limit":"inspector_truncation_after_native_ranking","own_node_validity":"not_filtered_by_native_bm25f","eligibility":"native_active_current_and_dependency_source_eligibility","query_interpretation":"native_tokenizer_OR_terms","weights":{"kind":1,"body":1,"status":1},"b":"0.75","k1":"1.2","policy":self.session.policy,"response_byte_cap":RESPONSE,"partial":partial,"absence":"not_proven_by_bounded_or_policy_filtered_results"}}),
         )
         .map_err(crate::failure::Failure::read)
     }

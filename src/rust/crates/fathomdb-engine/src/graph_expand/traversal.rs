@@ -106,7 +106,7 @@ const GRAPH_BFS_CTE_CAP: usize = 2500;
 ///
 /// Parameters (positional):
 ///   `?1` — root `logical_id`
-///   `?2` — depth (`1`, retained for uniform positional indexing with `build_bfs_sql`)
+///   `?2` — depth (`1`, retained for uniform positional indexing with `build_bfs_step_edges_sql`)
 ///   `?3` — R-20-NV node-validity instant (`:now` seam)
 ///   `?4` — edge validity instant
 ///   `?5+` — scope values, optional `(after_id, after_scope)`, and `limit_plus_1`.

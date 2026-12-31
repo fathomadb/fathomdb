@@ -516,6 +516,10 @@ fn slice30_100k_nodes_1m_edges_100k_vectors_high_scale_qualification() {
             &opts_plain,
         )
         .expect("graph_arm plain repeat");
+    assert!(
+        ga1.results.iter().map(|h| h.id.value.as_str()).any(|id| id.starts_with("n-")),
+        "graph_arm plain on hub-25000 must return actual n-* neighbor hits"
+    );
     assert_eq!(
         ga1.results.iter().map(|h| h.write_cursor).collect::<Vec<_>>(),
         ga2.results.iter().map(|h| h.write_cursor).collect::<Vec<_>>(),
@@ -545,7 +549,24 @@ fn slice30_100k_nodes_1m_edges_100k_vectors_high_scale_qualification() {
         )
         .expect("graph_arm pred");
     let ga_pred_ms = t_ga_p.elapsed().as_secs_f64() * 1000.0;
-    assert!(!gap1.results.is_empty());
+    let pred_neighbors: Vec<&str> = gap1
+        .results
+        .iter()
+        .map(|h| h.id.value.as_str())
+        .filter(|id| id.starts_with("n-"))
+        .collect();
+    assert!(
+        !pred_neighbors.is_empty(),
+        "graph_arm pred on hub-25000 must return actual n-* neighbor hits"
+    );
+    for nid in &pred_neighbors {
+        let idx: usize =
+            nid.strip_prefix("n-").expect("n- prefix").parse().expect("numeric n- suffix");
+        assert!(
+            idx < 500,
+            "non-matching hub-25000 spoke {nid} (weight=None) leaked past graph_edge_predicates!"
+        );
+    }
     eprintln!(
         "[scale-qual] W30-3 graph_arm on hub-25000: plain={:.2}ms ({} hits), pred={:.2}ms ({} hits)",
         ga_plain_ms,

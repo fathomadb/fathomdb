@@ -2218,12 +2218,12 @@ pub(crate) fn collect_operator_provenance_integrity_findings(
     // Arm 1: `_fathomdb_source_dependencies` (exact 6-predicate parity with `registered_provenance_integrity_sql`).
     {
         const SQL_FIRST: &str = "SELECT d.rowid,
-                (derived.revision_id IS NULL
+                COALESCE(derived.revision_id IS NULL
                  OR derived.artifact_role!='derived_semantic'
                  OR link.artifact_revision_id IS NULL
                  OR source.revision_id IS NULL
                  OR source.artifact_role!='canonical_source'
-                 OR version.source_revision_id IS NULL) AS is_corrupt
+                 OR version.source_revision_id IS NULL, 1) AS is_corrupt
              FROM _fathomdb_source_dependencies d
              LEFT JOIN _fathomdb_artifact_revisions derived
                ON derived.scope=d.scope AND derived.revision_id=d.derived_revision_id
@@ -2238,12 +2238,12 @@ pub(crate) fn collect_operator_provenance_integrity_findings(
               AND version.source_revision_id=link.source_revision_id
              ORDER BY d.rowid LIMIT 4096";
         const SQL_NEXT: &str = "SELECT d.rowid,
-                (derived.revision_id IS NULL
+                COALESCE(derived.revision_id IS NULL
                  OR derived.artifact_role!='derived_semantic'
                  OR link.artifact_revision_id IS NULL
                  OR source.revision_id IS NULL
                  OR source.artifact_role!='canonical_source'
-                 OR version.source_revision_id IS NULL) AS is_corrupt
+                 OR version.source_revision_id IS NULL, 1) AS is_corrupt
              FROM _fathomdb_source_dependencies d
              LEFT JOIN _fathomdb_artifact_revisions derived
                ON derived.scope=d.scope AND derived.revision_id=d.derived_revision_id

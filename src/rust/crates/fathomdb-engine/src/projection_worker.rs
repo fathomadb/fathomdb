@@ -1355,17 +1355,23 @@ impl Engine {
         let _operation = self.ensure_open()?;
         let connection = self.connection.lock().map_err(|_| EngineError::Storage)?;
         let connection = connection.as_ref().ok_or(EngineError::Closing)?;
-        let explain = |sql: &str,
-                       params: &[rusqlite::types::Value]|
-         -> Result<Vec<String>, EngineError> {
-            let mut stmt = connection
-                .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
-                .map_err(|_| EngineError::Storage)?;
-            let rows = stmt
-                .query_map(rusqlite::params_from_iter(params.iter()), |row| row.get::<_, String>(3))
-                .map_err(|_| EngineError::Storage)?;
-            rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|_| EngineError::Storage)
-        };
+        let explain =
+            |sql: &str, params: &[rusqlite::types::Value]| -> Result<Vec<String>, EngineError> {
+                let mut stmt = connection
+                    .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                    .map_err(|_| EngineError::Storage)?;
+                let rows = stmt
+                    .query_map(rusqlite::params_from_iter(params.iter()), |row| {
+                        Ok(format!(
+                            "{}|{}|{}",
+                            row.get::<_, i64>(0)?,
+                            row.get::<_, i64>(1)?,
+                            row.get::<_, String>(3)?
+                        ))
+                    })
+                    .map_err(|_| EngineError::Storage)?;
+                rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|_| EngineError::Storage)
+            };
         let cand_plan = explain(
             &candidate_page_sql(),
             &[

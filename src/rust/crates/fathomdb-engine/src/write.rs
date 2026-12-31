@@ -279,6 +279,7 @@ impl Engine {
             params![importance, write_scope, write_cursor],
         )
         .map_err(|_| EngineError::Storage)?;
+        self.projection_generation_status_cache.invalidate_provenance_watermark();
         tx.commit().map_err(|_| EngineError::Storage)?;
         Ok(())
     }
@@ -736,6 +737,7 @@ impl Engine {
             )
             .map_err(|_| EngineError::Storage)?;
             advance_projection_cursor(&tx).map_err(|_| EngineError::Storage)?;
+            self.projection_generation_status_cache.invalidate_provenance_watermark();
             tx.commit().map_err(|_| EngineError::Storage)?;
             enqueued
         };

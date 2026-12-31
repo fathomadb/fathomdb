@@ -943,7 +943,7 @@ fn w30_3_graph_arm_hub_bounded_per_arm_limit_and_indexed_by_with_and_without_pre
         let tid = format!("spoke-{i:04}");
         writes.push(node_write(&tid, "entity", &format!("spoke body {i}")));
         let mut props = PropertyMap::new();
-        props.insert("weight".into(), PropertyValue::Int(if i < 50 { 10 } else { 1 }));
+        props.insert("weight".into(), PropertyValue::Int(if i < 80 { 10 } else { 1 }));
         writes.push(PreparedWrite::Edge {
             logical_id: Some(format!("edge-{i:04}")),
             kind: "rel".into(),
@@ -962,7 +962,7 @@ fn w30_3_graph_arm_hub_bounded_per_arm_limit_and_indexed_by_with_and_without_pre
     engine.write(&writes).unwrap();
     engine.drain(30_000).unwrap();
 
-    // 1. Without graph_edge_predicates: must use per-arm LIMIT 64 + INDEXED BY.
+    // 1. Without graph_edge_predicates: must use per-arm LIMIT 64 + INDEXED BY and return actual spoke-* neighbors.
     let view = ReadView::default();
     let opts_plain = GraphArmOptions::default();
     let trace = SqlTraceGuard::start();
@@ -998,6 +998,17 @@ fn w30_3_graph_arm_hub_bounded_per_arm_limit_and_indexed_by_with_and_without_pre
         )
         .unwrap();
     assert!(!res1.results.is_empty());
+    let plain_spokes: Vec<&str> = res1
+        .results
+        .iter()
+        .map(|h| h.id.value.as_str())
+        .filter(|id| id.starts_with("spoke-"))
+        .collect();
+    assert!(
+        !plain_spokes.is_empty(),
+        "plain GraphArm search must return actual spoke-* neighbor hits: {:#?}",
+        res1.results
+    );
     let ids1: Vec<u64> = res1.results.iter().map(|h| h.write_cursor).collect();
     let ids2: Vec<u64> = res2.results.iter().map(|h| h.write_cursor).collect();
     assert_eq!(ids1, ids2, "graph_arm output must be strictly deterministic");
@@ -1008,7 +1019,9 @@ fn w30_3_graph_arm_hub_bounded_per_arm_limit_and_indexed_by_with_and_without_pre
         "Phase-2 graph_arm without edge predicates must lock INDEXED BY + per-arm LIMIT 64"
     );
 
-    // 2. With graph_edge_predicates: must use per-arm LIMIT 256 + INDEXED BY.
+    // 2. With graph_edge_predicates (`weight >= 5`, 80 matching spokes > MAX_NEIGHBORS_PER_HOP = 64):
+    //    must use per-arm LIMIT 256 + INDEXED BY, return actual matching spoke-* hits, exclude all
+    //    non-matching `weight = 1` spokes (`>= 80`), and cap returned neighbors at `<= 64`.
     let mut opts_pred = GraphArmOptions::default();
     opts_pred.graph_edge_predicates = vec![PropertyPredicate::Compare {
         key: "weight".into(),
@@ -1023,10 +1036,10 @@ fn w30_3_graph_arm_hub_bounded_per_arm_limit_and_indexed_by_with_and_without_pre
             0,
             true,
             0.5,
-            20,
+            100,
             false,
             &view,
-            20,
+            100,
             None,
             &opts_pred,
         )
@@ -1039,15 +1052,41 @@ fn w30_3_graph_arm_hub_bounded_per_arm_limit_and_indexed_by_with_and_without_pre
             0,
             true,
             0.5,
-            20,
+            100,
             false,
             &view,
-            20,
+            100,
             None,
             &opts_pred,
         )
         .unwrap();
-    assert!(!res_p1.results.is_empty());
+    let pred_spokes: Vec<&str> = res_p1
+        .results
+        .iter()
+        .map(|h| h.id.value.as_str())
+        .filter(|id| id.starts_with("spoke-"))
+        .collect();
+    assert!(
+        !pred_spokes.is_empty(),
+        "predicate GraphArm search must return actual spoke-* neighbor hits: {:#?}",
+        res_p1.results
+    );
+    assert!(
+        pred_spokes.len() <= 64,
+        "MAX_NEIGHBORS_PER_HOP = 64 must cap 80 passing predicate edges, got {}",
+        pred_spokes.len()
+    );
+    for spoke_id in &pred_spokes {
+        let idx: usize = spoke_id
+            .strip_prefix("spoke-")
+            .expect("spoke prefix")
+            .parse()
+            .expect("numeric spoke suffix");
+        assert!(
+            idx < 80,
+            "non-matching weight=1 spoke {spoke_id} leaked past graph_edge_predicates!"
+        );
+    }
     assert_eq!(
         res_p1.results.iter().map(|h| h.write_cursor).collect::<Vec<_>>(),
         res_p2.results.iter().map(|h| h.write_cursor).collect::<Vec<_>>(),
@@ -1337,23 +1376,170 @@ fn w30_4a_pending_edge_projection_eqp_pre_and_post_analyze_uses_body_index_zero_
         for (label, plan) in [("candidate_page_sql", cand_plan), ("scheduler_scan_sql", sched_plan)]
         {
             let joined = plan.join("\n");
+            let parsed: Vec<(i64, i64, &str)> = plan
+                .iter()
+                .map(|line| {
+                    let mut parts = line.splitn(3, '|');
+                    (
+                        parts.next().unwrap().parse::<i64>().unwrap(),
+                        parts.next().unwrap().parse::<i64>().unwrap(),
+                        parts.next().unwrap(),
+                    )
+                })
+                .collect();
+            let edge_arm_parent = parsed
+                .iter()
+                .find(|(_, _, detail)| detail.contains("canonical_edges_write_cursor_body_idx"))
+                .map(|(_, parent, _)| *parent)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{phase} {label} must seek canonical_edges_write_cursor_body_idx:\n{joined}"
+                    )
+                });
             assert!(
-                plan.iter().any(|l| l.contains("canonical_edges_write_cursor_body_idx")),
-                "{phase} {label} must seek canonical_edges_write_cursor_body_idx:\n{joined}"
-            );
-            assert!(
-                !plan.iter().any(|l| l.contains("SCAN ce") || l.contains("SCAN canonical_edges")),
+                !parsed
+                    .iter()
+                    .any(|(_, _, d)| d.contains("SCAN ce") || d.contains("SCAN canonical_edges")),
                 "{phase} {label} must not SCAN canonical_edges:\n{joined}"
             );
+            // Collect `edge_arm_parent` and all its descendant EQP node IDs so we genuinely verify
+            // the inner edge arm has zero `USE TEMP B-TREE FOR ORDER BY` (outer UNION ALL merge
+            // sort at parent=0 is allowed).
+            let mut edge_subtree = std::collections::HashSet::from([edge_arm_parent]);
+            loop {
+                let before = edge_subtree.len();
+                for &(id, parent, _) in &parsed {
+                    if edge_subtree.contains(&parent) {
+                        edge_subtree.insert(id);
+                    }
+                }
+                if edge_subtree.len() == before {
+                    break;
+                }
+            }
             assert!(
-                !plan
-                    .iter()
-                    .any(|l| l.contains("USE TEMP B-TREE FOR ORDER BY") && l.contains("ce")),
-                "{phase} {label} edge arm must not use temp B-tree:\n{joined}"
+                !parsed.iter().any(|(_, parent, d)| {
+                    edge_subtree.contains(parent) && d.contains("USE TEMP B-TREE FOR ORDER BY")
+                }),
+                "{phase} {label} edge arm (parent={edge_arm_parent}) must not use temp B-tree:\n{joined}"
             );
         }
         engine.close().unwrap();
     }
+}
+
+#[test]
+fn w30_4a_dependency_chain_sp2_sp3_min_rowid_and_corrupt_dynamic_sqlite_types() {
+    let dir = TempDir::new().unwrap();
+    let path = db_path(&dir, "w30-4a-min-rowid-dynamic-types");
+    let engine = open_fast(&path);
+    seed_provenanced_fixture(&engine);
+
+    // 1. Insert missing-owner `_fathomdb_artifact_revisions` row at `rowid = i64::MIN` (`sp = 3`)
+    //    AND corrupt dynamic SQLite types in both `_fathomdb_source_links` (`sp = 2`) and
+    //    `_fathomdb_artifact_revisions` (`sp = 3`) via `PRAGMA ignore_check_constraints = ON`.
+    {
+        let ext = Connection::open(&path).unwrap();
+        ext.execute_batch(
+            "PRAGMA ignore_check_constraints = ON;\
+             INSERT INTO _fathomdb_artifact_revisions(\
+               rowid, schema_version, revision_id, artifact_class, write_cursor, artifact_role, completeness, scope\
+             ) VALUES (\
+               -9223372036854775808, 1, 'min-rowid-missing-edge', 'edge', 999999, 'derived_semantic', 'complete', ''\
+             );\
+             INSERT INTO _fathomdb_artifact_revisions(\
+               schema_version, revision_id, artifact_class, write_cursor, artifact_role, completeness, scope\
+             ) VALUES (\
+               1, X'deadbeef', 12345, 'not-an-int', 'derived_semantic', 'complete', ''\
+             );\
+             INSERT INTO _fathomdb_source_links(\
+               schema_version, scope, artifact_revision_id, source_id, source_version_id,\
+               source_revision_id, locator_kind, start_byte, end_byte, hash_algorithm, hash_digest\
+             ) VALUES (\
+               1, '', X'cafe', 'src:w30-4a', 'sv-sr-1', 987654, 'whole_body', NULL, NULL, 'sha256',\
+               '0000000000000000000000000000000000000000000000000000000000000000'\
+             );\
+             UPDATE _fathomdb_artifact_revisions SET artifact_role = 'corrupt_role' WHERE revision_id = 'dr-node-1';",
+        )
+        .unwrap();
+    }
+
+    // Unbounded DependencyChain must detect:
+    // - `sp = 3` at `rowid = i64::MIN` (`min-rowid-missing-edge`)
+    // - `sp = 3` corrupt dynamic types row (no Storage error / panic!)
+    // - `sp = 2` corrupt dynamic types row (`DependencySourceLinkMismatch`)
+    let unbounded = engine
+        .check_data_plane_integrity(
+            DataPlaneIntegrityRequestV1::new(
+                vec![DataPlaneIntegrityCheckV1::DependencyChain],
+                10_000,
+                100,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    assert!(unbounded.complete);
+    assert!(
+        unbounded.findings.iter().any(|f| {
+            f.code == DataPlaneIntegrityFindingCodeV1::DependencyDerivedOwnerMissing
+                && f.artifact_revision_ids.iter().any(|r| r == "min-rowid-missing-edge")
+        }),
+        "sp = 3 must detect missing owner at rowid = i64::MIN: {unbounded:#?}"
+    );
+    assert!(
+        unbounded.findings.iter().any(|f| {
+            f.code == DataPlaneIntegrityFindingCodeV1::DependencySourceLinkMismatch
+        }),
+        "sp = 2 must classify corrupt dynamic types as DependencySourceLinkMismatch: {unbounded:#?}"
+    );
+
+    // Resumable `max_work_units = 1` across sp = 0 -> 1 -> 2 -> 3 MUST match unbounded!
+    let mut stepped = Vec::new();
+    let mut cursor = None;
+    let mut total_checked = 0u32;
+    loop {
+        let mut req = DataPlaneIntegrityRequestV1::new(
+            vec![DataPlaneIntegrityCheckV1::DependencyChain],
+            1,
+            100,
+        )
+        .unwrap();
+        req.resume_cursor = cursor;
+        let step = engine.check_data_plane_integrity(req).unwrap();
+        total_checked += step.checked_count;
+        stepped.extend(step.findings);
+        if step.complete {
+            break;
+        }
+        cursor = step.next_cursor;
+        assert!(cursor.is_some());
+    }
+    assert_eq!(total_checked, unbounded.checked_count);
+    assert_eq!(
+        stepped.iter().map(|f| f.code).collect::<Vec<_>>(),
+        unbounded.findings.iter().map(|f| f.code).collect::<Vec<_>>()
+    );
+
+    // P2-3: `check_integrity(full = true)` MUST classify schema-bypassed `NULL` `artifact_role`
+    // in Arm 1 via `COALESCE(..., 1)` as `E_CORRUPT_PROVENANCE_INTEGRITY` (never SQL NULL error!).
+    let ci = engine.check_integrity(CheckIntegrityOpts { full: true }).unwrap();
+    let Section::Findings(sem) = &ci.semantic else {
+        panic!("check_integrity(full=true) must report findings for NULL artifact_role & missing owners");
+    };
+    assert!(
+        sem.iter().any(|f| {
+            f.code == "E_CORRUPT_PROVENANCE_INTEGRITY"
+                && matches!(
+                    f.locator,
+                    fathomdb_engine::CorruptionLocator::TableRow {
+                        table: "_fathomdb_source_dependencies",
+                        ..
+                    }
+                )
+        }),
+        "Arm 1 COALESCE(..., 1) must flag NULL artifact_role in _fathomdb_source_dependencies: {sem:#?}"
+    );
+    engine.close().unwrap();
 }
 
 // ===========================================================================
@@ -2237,31 +2423,106 @@ fn w30_4b_fm12_crash_rollback_mid_write_and_subcase_a1_error_never_reseed_waterm
 
     let s0 = engine.read_projection_generation_status().unwrap();
     assert_eq!(engine.provenance_full_scan_count(), 1);
+    assert_eq!(engine.provenance_incremental_scan_count(), 0);
 
-    engine.force_next_commit_failure_for_test();
-    let write_err = engine.write(&[node_write("rolled-back", "doc", "should rollback")]);
-    assert!(write_err.is_err(), "forced commit failure must return Err");
-
+    // Part A1: Genuine in-transaction `Engine::write` abort AFTER `prepare_trusted_commit` and
+    // domain INSERT via SQLite `commit_hook` (`_fathomdb_test_abort_next_write_commit`).
+    engine
+        .execute_for_test("CREATE TEMP TABLE _fathomdb_test_abort_next_write_commit(x INT);")
+        .unwrap();
+    let write_err = engine.write(&[node_write("rolled-back-write", "doc", "abort in commit hook")]);
+    assert!(write_err.is_err(), "in-tx commit_hook abort on write() must return Err");
+    {
+        let verify_conn = Connection::open(&path).unwrap();
+        let count: i64 = verify_conn
+            .query_row(
+                "SELECT COUNT(*) FROM canonical_nodes WHERE logical_id = 'rolled-back-write'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 0, "aborted write() row must have rolled back");
+    }
     let s1 = engine.read_projection_generation_status().unwrap();
     assert_eq!(s1.observed_boundary, s0.observed_boundary);
+    assert_eq!(
+        engine.provenance_full_scan_count(),
+        2,
+        "post-abort status() must NOT falsely advance or trust rolled-back watermark"
+    );
+    assert_eq!(engine.provenance_incremental_scan_count(), 0);
 
+    // Part A2: Genuine in-transaction `Engine::actuate` abort AFTER `prepare_trusted_commit` and
+    // operation 0's canonical write (`force_actuation_failure_after_operation_for_test(0)`).
+    engine.force_actuation_failure_after_operation_for_test(0);
+    let act_err = engine.actuate(
+        ActuationBatchV1::new(
+            "fm12-aborted-actuate",
+            vec![ActuationOperationV1::PutCanonicalNode(canonical_prov_node(
+                "rolled-back-act",
+                "sr-rolled-back-act",
+                "should roll back mid-actuate",
+                "src:w30-4b",
+            ))],
+        )
+        .unwrap(),
+    );
+    assert!(act_err.is_err(), "in-tx mid-actuate failure must return Err");
+    {
+        let verify_conn = Connection::open(&path).unwrap();
+        let count: i64 = verify_conn
+            .query_row(
+                "SELECT COUNT(*) FROM canonical_nodes WHERE logical_id = 'rolled-back-act'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 0, "aborted actuate() row must have rolled back");
+    }
+    let s2 = engine.read_projection_generation_status().unwrap();
+    assert_eq!(s2.observed_boundary, s0.observed_boundary);
+    assert_eq!(
+        engine.provenance_full_scan_count(),
+        3,
+        "post-actuate-abort status() must fall back to full scan and stay truthful"
+    );
+    assert_eq!(engine.provenance_incremental_scan_count(), 0);
+
+    // Part B: Genuine Subcase A1 trigger (`coalescing = 1` keeps `(visibility_generation, state_nonce)`
+    // equal to `slots[Primary]` while bumping `PRAGMA main.data_version`!).
     {
         let ext = Connection::open(&path).unwrap();
-        ext.execute_batch("DELETE FROM canonical_edges WHERE logical_id = 'der-edge-1';").unwrap();
+        ext.execute_batch(
+            "UPDATE _fathomdb_read_visibility_state SET coalescing = 1 WHERE singleton = 1;\
+             DELETE FROM canonical_edges WHERE logical_id = 'der-edge-1';\
+             UPDATE _fathomdb_read_visibility_state SET coalescing = 0 WHERE singleton = 1;",
+        )
+        .unwrap();
     }
     let incr_before = engine.provenance_incremental_scan_count();
+    let full_before = engine.provenance_full_scan_count();
     assert_projection_gen_corrupt(
         engine.read_projection_generation_status(),
-        "FM12: first status() after corruption",
+        "FM12 Part B: first status() after Subcase A1 corruption",
+    );
+    assert_eq!(
+        engine.provenance_full_scan_count(),
+        full_before + 1,
+        "FM12 Part B: first status() must run full scan via Subcase A1"
     );
     assert_projection_gen_corrupt(
         engine.read_projection_generation_status(),
-        "FM12: second status() must remain unseeded and fail closed",
+        "FM12 Part B: second status() must remain unseeded and fail closed",
+    );
+    assert_eq!(
+        engine.provenance_full_scan_count(),
+        full_before + 2,
+        "FM12 Part B: second status() must run full scan (wm stayed None)"
     );
     assert_eq!(
         engine.provenance_incremental_scan_count(),
         incr_before,
-        "FM12: watermark must stay None after Err(corruption())"
+        "FM12 Part B: watermark must stay None after Subcase A1 Err(corruption())"
     );
     engine.close().unwrap();
 }

@@ -10,7 +10,8 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use fathomdb_sdk::{
-    ScopePolicy, SyncMode, WalReplicationMode, MAX_READ_SCOPES, MAX_SCOPE_TOKEN_BYTES,
+    ScopePolicy, SyncMode, VectorRetentionMode, WalReplicationMode, MAX_READ_SCOPES,
+    MAX_SCOPE_TOKEN_BYTES,
 };
 use serde_json::{Map, Value};
 
@@ -52,6 +53,10 @@ pub struct HostedStorePolicy {
     /// `unwrap_or_default()` must match `engine.config().wal_replication_mode.unwrap_or_default()`;
     /// when `allow_writes: false`, `None` accepts any host mode while `Some(_)` fails `SC-03`.
     pub wal_replication_mode: Option<WalReplicationMode>,
+    /// Optional vector retention mode (`SC-10`): when `Some(mode)` (with `allow_writes: true`),
+    /// must match `engine.vector_retention()`; when `None`, accepts any persisted mode;
+    /// when `allow_writes: false`, `Some(_)` fails `SC-03`.
+    pub vector_retention: Option<VectorRetentionMode>,
     /// Optional write-only allowlist of canonical node & edge kinds.
     pub allowed_kinds: Option<Vec<String>>,
     /// Optional write-only allowlist of canonical node kinds.
@@ -76,6 +81,13 @@ impl HostedStorePolicy {
         self.wal_replication_mode = Some(mode);
         self
     }
+
+    /// Builder helper setting [`Self::vector_retention`].
+    #[must_use]
+    pub fn with_vector_retention(mut self, mode: VectorRetentionMode) -> Self {
+        self.vector_retention = Some(mode);
+        self
+    }
 }
 
 /// One explicit `stores` entry. `path` is absolute after parsing.
@@ -95,6 +107,8 @@ pub struct StoreEntry {
     pub sync_mode: Option<SyncMode>,
     /// Optional WAL replication coordination mode (write-enabled stores only; `None` defaults to `Standard`).
     pub wal_replication_mode: Option<WalReplicationMode>,
+    /// Optional vector retention mode (write-enabled stores only; `None` honors the persisted mode on reopen).
+    pub vector_retention: Option<VectorRetentionMode>,
     /// Optional write-only allowlist of canonical node & edge kinds.
     pub allowed_kinds: Option<Vec<String>>,
     /// Optional write-only allowlist of canonical node kinds.
@@ -133,6 +147,8 @@ pub struct Resolution {
     pub sync_mode: SyncMode,
     /// Effective WAL replication coordination mode (`WalReplicationMode::Standard` when omitted).
     pub wal_replication_mode: WalReplicationMode,
+    /// Optional vector retention mode (`None` honors the persisted store mode on reopen).
+    pub vector_retention: Option<VectorRetentionMode>,
     /// Optional write-only allowlist of canonical node & edge kinds.
     pub allowed_kinds: Option<Vec<String>>,
     /// Optional write-only allowlist of canonical node kinds.
@@ -264,6 +280,7 @@ const STORE_ENTRY_KEYS: &[&str] = &[
     "scope",
     "sync_mode",
     "wal_replication_mode",
+    "vector_retention",
     "allowed_kinds",
     "allowed_node_kinds",
     "allowed_edge_kinds",
@@ -471,6 +488,7 @@ impl Config {
                 entry.scope.as_ref(),
                 entry.sync_mode,
                 entry.wal_replication_mode,
+                entry.vector_retention,
                 entry.allowed_kinds.as_deref(),
                 entry.allowed_node_kinds.as_deref(),
                 entry.allowed_edge_kinds.as_deref(),
@@ -512,6 +530,7 @@ impl Config {
             eager: bool,
             sync_mode: SyncMode,
             wal_replication_mode: WalReplicationMode,
+            vector_retention: Option<VectorRetentionMode>,
             scope_key: String,
         }
 
@@ -523,6 +542,7 @@ impl Config {
                          eager: bool,
                          sync_mode: SyncMode,
                          wal_replication_mode: WalReplicationMode,
+                         vector_retention: Option<VectorRetentionMode>,
                          scope: Option<&ScopePolicy>|
          -> Result<(), ConfigError> {
             let canon = canonical_target_path(path)?;
@@ -533,6 +553,7 @@ impl Config {
                 eager,
                 sync_mode,
                 wal_replication_mode,
+                vector_retention,
                 scope_key: canonical_scope_key(scope),
             };
             if let Some(existing) = by_canon.get(&canon) {
@@ -548,10 +569,11 @@ impl Config {
                     || existing.create != current.create
                     || existing.sync_mode != current.sync_mode
                     || existing.wal_replication_mode != current.wal_replication_mode
+                    || existing.vector_retention != current.vector_retention
                 {
                     return Err(ConfigError::new(format!(
                         "stores: {:?} and {:?} resolve to the same database file with \
-                         incompatible policy settings (scope/eager/create/sync_mode/wal_replication_mode)",
+                         incompatible policy settings (scope/eager/create/sync_mode/wal_replication_mode/vector_retention)",
                         existing.name, current.name
                     )));
                 }
@@ -570,6 +592,7 @@ impl Config {
                 entry.eager,
                 entry.sync_mode.unwrap_or_default(),
                 entry.wal_replication_mode.unwrap_or_default(),
+                entry.vector_retention,
                 entry.scope.as_ref(),
             )?;
         }
@@ -597,6 +620,7 @@ impl Config {
                         SyncMode::Normal,
                         WalReplicationMode::Standard,
                         None,
+                        None,
                     )?;
                 }
             }
@@ -607,7 +631,7 @@ impl Config {
     /// Dynamic `SC-06` check: returns `true` if a `roots`-discovered candidate
     /// `candidate` under name `name` resolves to the same canonical file as any
     /// differently-named explicit `self.stores` entry carrying `allow_writes: true`
-    /// or incompatible `scope`/`eager`/`create`/`sync_mode`/`wal_replication_mode`.
+    /// or incompatible `scope`/`eager`/`create`/`sync_mode`/`wal_replication_mode`/`vector_retention`.
     pub(crate) fn is_root_candidate_conflicting(&self, name: &str, candidate: &Path) -> bool {
         let Ok(canon) = canonical_target_path(candidate) else {
             return true;
@@ -630,6 +654,7 @@ impl Config {
                 || entry.create
                 || entry.sync_mode.unwrap_or_default() != SyncMode::Normal
                 || entry.wal_replication_mode.unwrap_or_default() != WalReplicationMode::Standard
+                || entry.vector_retention.is_some()
             {
                 return true;
             }
@@ -655,6 +680,7 @@ impl Config {
                 scope: entry.scope.clone(),
                 sync_mode: entry.sync_mode.unwrap_or_default(),
                 wal_replication_mode: entry.wal_replication_mode.unwrap_or_default(),
+                vector_retention: entry.vector_retention,
                 allowed_kinds: entry.allowed_kinds.clone(),
                 allowed_node_kinds: entry.allowed_node_kinds.clone(),
                 allowed_edge_kinds: entry.allowed_edge_kinds.clone(),
@@ -679,6 +705,7 @@ impl Config {
                     scope: None,
                     sync_mode: SyncMode::Normal,
                     wal_replication_mode: WalReplicationMode::Standard,
+                    vector_retention: None,
                     allowed_kinds: None,
                     allowed_node_kinds: None,
                     allowed_edge_kinds: None,
@@ -735,13 +762,16 @@ impl Config {
 /// `SC-10` (comparing against `host_scope` from `engine.config().scope_policy`,
 /// `host_sync_mode` from `engine.config().sync_mode.unwrap_or_default()`,
 /// `host_wal_replication_mode` from `engine.config().wal_replication_mode.unwrap_or_default()`,
+/// `host_vector_retention` from `engine.vector_retention()`,
 /// and `host_is_readonly` from `engine.is_readonly()`).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn validate_hosted_policy(
     name: &str,
     policy: &HostedStorePolicy,
     host_scope: &ScopePolicy,
     host_sync_mode: SyncMode,
     host_wal_replication_mode: WalReplicationMode,
+    host_vector_retention: VectorRetentionMode,
     host_is_readonly: bool,
 ) -> Result<ScopePolicy, String> {
     let prefix = format!("hosted.{name}");
@@ -759,6 +789,7 @@ pub(crate) fn validate_hosted_policy(
         policy.scope.as_ref(),
         requested_sync,
         policy.wal_replication_mode,
+        policy.vector_retention,
         policy.allowed_kinds.as_deref(),
         policy.allowed_node_kinds.as_deref(),
         policy.allowed_edge_kinds.as_deref(),
@@ -784,6 +815,16 @@ pub(crate) fn validate_hosted_policy(
                 effective_policy_wal.as_str(),
                 host_wal_replication_mode.as_str()
             ));
+        }
+        if let Some(requested_retention) = policy.vector_retention {
+            if requested_retention != host_vector_retention {
+                return Err(format!(
+                    "{prefix}.vector_retention: hosted store vector_retention ({:?}) does not \
+                     match host engine's persisted VectorRetentionMode ({:?}) (SC-10)",
+                    requested_retention.as_str(),
+                    host_vector_retention.as_str()
+                ));
+            }
         }
     }
 
@@ -839,6 +880,7 @@ fn validate_store_policy(
     scope: Option<&ScopePolicy>,
     sync_mode: Option<SyncMode>,
     wal_replication_mode: Option<WalReplicationMode>,
+    vector_retention: Option<VectorRetentionMode>,
     allowed_kinds: Option<&[String]>,
     allowed_node_kinds: Option<&[String]>,
     allowed_edge_kinds: Option<&[String]>,
@@ -910,6 +952,11 @@ fn validate_store_policy(
         if wal_replication_mode.is_some() {
             return Err(ConfigError::new(format!(
                 "{prefix}.wal_replication_mode: wal_replication_mode requires allow_writes: true"
+            )));
+        }
+        if vector_retention.is_some() {
+            return Err(ConfigError::new(format!(
+                "{prefix}.vector_retention: vector_retention requires allow_writes: true"
             )));
         }
         if let Some(policy) = scope {
@@ -1346,6 +1393,21 @@ fn parse_store_wal_replication_mode(
     }
 }
 
+fn parse_store_vector_retention(
+    value: Option<&Value>,
+    field: &str,
+) -> Result<Option<VectorRetentionMode>, ConfigError> {
+    match value {
+        None => Ok(None),
+        Some(Value::String(mode)) => VectorRetentionMode::parse(mode).map(Some).ok_or_else(|| {
+            ConfigError::new(format!("{field}: must be \"all_revisions\" or \"active_only\""))
+        }),
+        Some(_) => {
+            Err(ConfigError::new(format!("{field}: must be \"all_revisions\" or \"active_only\"")))
+        }
+    }
+}
+
 fn parse_stores(
     value: Option<&Value>,
     base_dir: &Path,
@@ -1397,6 +1459,10 @@ fn parse_stores(
             entry.get("wal_replication_mode"),
             &format!("stores.{name}.wal_replication_mode"),
         )?;
+        let vector_retention = parse_store_vector_retention(
+            entry.get("vector_retention"),
+            &format!("stores.{name}.vector_retention"),
+        )?;
         let allowed_kinds = optional_string_vec(entry, "allowed_kinds", &prefix)?;
         let allowed_node_kinds = optional_string_vec(entry, "allowed_node_kinds", &prefix)?;
         let allowed_edge_kinds = optional_string_vec(entry, "allowed_edge_kinds", &prefix)?;
@@ -1412,6 +1478,7 @@ fn parse_stores(
                 scope,
                 sync_mode,
                 wal_replication_mode,
+                vector_retention,
                 allowed_kinds,
                 allowed_node_kinds,
                 allowed_edge_kinds,
@@ -1433,9 +1500,15 @@ fn parse_roots(value: Option<&Value>, base_dir: &Path) -> Result<Vec<Root>, Conf
             return Err(ConfigError::new(format!("roots[{index}]: must be an object")));
         };
         // SC-05: explicit fail-fast message when write keys are placed on roots
-        for forbidden in
-            ["allow_writes", "write", "create", "scope", "sync_mode", "wal_replication_mode"]
-        {
+        for forbidden in [
+            "allow_writes",
+            "write",
+            "create",
+            "scope",
+            "sync_mode",
+            "wal_replication_mode",
+            "vector_retention",
+        ] {
             if entry.contains_key(forbidden) {
                 return Err(ConfigError::new(format!(
                     "roots[{index}].{forbidden}: auto-discovered roots are strictly read-only"

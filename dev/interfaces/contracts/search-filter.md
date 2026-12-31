@@ -1,8 +1,8 @@
 ---
 title: Search, Filtering, Read Namespace & Context Contract
-date: 2026-12-23
-target_release: 0.8.39
-desc: Cross-language contract for search, search_text_only, Filter/Predicate (including F3 in and bounded AND/OR), read.* (including read.catalog), ReadView, limits, snippets, stop words, pack_context, stored-head coverage, and hints
+date: 2026-12-31
+target_release: 0.8.40
+desc: Cross-language contract for search, search_text_only, Filter/Predicate (including F3 in and bounded AND/OR), read.* (including read.catalog), ReadView, ActiveOnly SoftFallback, CollapseOptions, limits, snippets, stop words, pack_context, stored-head coverage, and hints
 blast_radius: fathomdb-query; fathomdb-engine; fathomdb-sdk; fathomdb-py; fathomdb-napi; fathomdb-mcp
 status: locked
 ---
@@ -70,7 +70,12 @@ and [`ADR-0.8.39 #112`](../../adr/ADR-0.8.39-governed-read-catalog.md).
   `include_superseded` (default `false`), `include_inactive` (default `false`),
   and `include_out_of_window` (default `false`). Independent flags widen only
   their own predicate and never bypass mandatory edge expiry or source-closure
-  barriers. Default `ReadView` is strict active/valid/current.
+  barriers. Default `ReadView` is strict active/valid/current (and scans Path A
+  chunks via Schema `42` `WHERE active_head_count > 0`). On stores persisted
+  with `VectorRetentionMode::ActiveOnly`, standard hybrid search with
+  `include_superseded = true` returns **`SoftFallback { branch: Vector }`**
+  (degrading to lexical search rather than silently returning empty dense hits;
+  [`open-config.md` §7](open-config.md#7-configuration--behavior-reference-settings---behavior)).
 
 ## 3. `SearchResult`, explanations, degradations & hints
 
@@ -228,13 +233,19 @@ not imply input-permutation or layout invariance.
 
 One shared arena owns at most 1024 thin descriptors and 1024 live keys, with
 four 256 source reservations, at most 1 MiB owned key capacity, 4096 encoded
-bytes/key, 64 KiB new grouped scratch and 16 MiB shared owned text/result/staging.
+bytes/key, 64 KiB new grouped scratch and 16 MiB shared owned text/result/staging
+(in `0.8.40`, `collapse/hydrate.rs` `TextLedger` tunes reservation factors to
+`10×` properties / `12×` metadata with `source_body` deduplication keyed by
+`(ar.scope, sl.source_revision_id)`, and PyO3/NAPI `grouped_output.rs` reserves
+`512 B`/key on property map slots while preserving `EVIDENCE_REF_TOKEN_MAX_BYTES = 2_048`;
+[`ADR-0.8.40 #118`](../../adr/ADR-0.8.40-1e-staged-parent-chunk-cutover.md)).
 Exceeding a required key/text/work envelope fails content-free
 `InvalidArgument`; results are not silently shortened. Vector enumeration
-charges at most 100000 physical slots; each lexical source charges at most 100000
-eligible rows. Exact-cap termination is conservatively incomplete without
-lookahead. SQLite/model/chunk allocations are excluded from these logical
-bounds, which are not an RSS or latency guarantee.
+charges at most 100000 eligible active slots (`0.8.40` P0 fix: masked/superseded
+slots never consume the 100000 budget, with exact-100000 boundary); each lexical
+source charges at most 100000 eligible rows. Exact-cap termination is
+conservatively incomplete without lookahead. SQLite/model/chunk allocations are
+excluded from these logical bounds, which are not an RSS or latency guarantee.
 
 Positive-depth CE fixes a diverse population once, refuses effective admission
 above 160, preserves original fused scores, and reserves every actual sampled
@@ -395,7 +406,7 @@ canonical records under `ReadView::default()` with zero DDL (`SCHEMA_VERSION = 4
     `time_capped = true`, interrupted section `*_complete = false`,
     `exact = false`).
 - **`CatalogV1` payload & `D01` `ScopePolicy` nondisclosure:** Returns `CatalogV1`
-  (`schema_version = 1`, `db_schema_version = 41`, `exact`, `time_capped`,
+  (`schema_version = 1`, `db_schema_version = 42`, `exact`, `time_capped`,
   `collections_complete`, `projections_complete`, `kinds_complete`,
   `edge_kinds_complete`, `property_keys_complete`,
   `operational_groups_complete`, `bounds: CatalogBoundsV1`,

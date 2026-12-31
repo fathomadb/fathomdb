@@ -1,7 +1,7 @@
 ---
 title: Rust Facade Interface (fathomdb)
-date: 2026-12-23
-target_release: 0.8.39
+date: 2026-12-31
+target_release: 0.8.40
 desc: Public contract of the lower-level fathomdb Rust facade crate (governed allowlist, operator/legacy-vec0-migrate feature gates, and Rust-specific deltas)
 blast_radius: src/rust/crates/fathomdb/**; dev/design/bindings.md; dev/design/lifecycle.md; dev/design/retrieval.md
 status: locked
@@ -31,10 +31,10 @@ Python/TypeScript verb set. Three load-bearing properties hold (enforced by
 `src/rust/crates/fathomdb/tests/governed_surface.rs`, `tests/reexports.rs`, and
 byte-frozen `tests/no_recovery_surface.rs`):
 
-1. **Positive allowlist (`GOVERNED_SURFACE_ALLOWLIST`, `78` types):** The facade
-   re-exports the 78 compile-time-pinned governed types (`Engine`,
+1. **Positive allowlist (`GOVERNED_SURFACE_ALLOWLIST`, `79` types):** The facade
+   re-exports the 79 compile-time-pinned governed types (`Engine`,
    `OpenedEngine`, `OpenReport`, `BackupReport`, `CompactReport`,
-   `EngineStatus`, `WalReplicationMode`, `MetricsSnapshot`, `HistogramSnapshot`,
+   `EngineStatus`, `WalReplicationMode`, `VectorRetentionMode`, `MetricsSnapshot`, `HistogramSnapshot`,
    `QueryTimings`, `GraphFrontierStats`, `ModelDeviceState`, `CatalogV1`,
    `CatalogBoundsV1`, `CatalogKindCountV1`, `CatalogPropertyKeyV1`,
    `CatalogCollectionEntryV1`, `CatalogProjectionEntryV1`,
@@ -59,7 +59,7 @@ byte-frozen `tests/no_recovery_surface.rs`):
    (`EngineConfig`, `OpenOptions`, `SyncMode`, `DEFAULT_WAL_WARNING_THRESHOLD_BYTES`,
    `ScopePolicy`, `WriteOptions`,
    `EndpointValidationMode`, `ProjectionSpec`, `ProjectionRole`,
-   `ProjectionDelta`, `DenseReadiness`, and V1 request/response structs).
+   `ProjectionDelta`, `DenseReadiness`, `ActivateStagedSourceV1`, and V1 request/response structs).
 2. **Recovery-denylist absence (`recovery_denylist`):** No default governed type
    or `Engine` method has a name in `{recover, restore, repair, fix, rebuild}`
    (exact, case-insensitive) and no raw-SQL method is exposed. Enforced at the
@@ -111,8 +111,8 @@ byte-frozen `tests/no_recovery_surface.rs`):
 
 - **Engine-attached instrumentation/control:** `drain(timeout)`,
   `enable_telemetry(sink_path)`, `last_telemetry_query_id()`,
-  `record_feedback(...)`, `counters()`, `status()`, `metrics_snapshot()`,
-  `set_profiling(bool)`, `set_slow_threshold_ms(u64)`,
+  `record_feedback(...)`, `counters()`, `status()`, `vector_retention()`,
+  `metrics_snapshot()`, `set_profiling(bool)`, `set_slow_threshold_ms(u64)`,
   `attach_subscriber(Arc<dyn Subscriber>)`.
 - **Facade Cargo features (`src/rust/crates/fathomdb/Cargo.toml`):** `default = []`,
   `operator`, `legacy-vec0-migrate` (CLI-only `sqlite-vec` bridge for pre-`41`

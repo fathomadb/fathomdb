@@ -141,6 +141,18 @@ impl Engine {
         self.core.is_readonly()
     }
 
+    /// Return the persisted vector retention mode honored by this open store (`ADR-0.8.40 #116`).
+    ///
+    /// Fresh stores default to [`fathomdb_engine::VectorRetentionMode::AllRevisions`] unless
+    /// created with [`OpenOptions::with_vector_retention`] set to
+    /// [`fathomdb_engine::VectorRetentionMode::ActiveOnly`]. Reopening with an explicit
+    /// mismatched mode fails closed at open with `ErrorKind::InvalidArgument`
+    /// (`EngineConfigurationError::VectorRetentionMismatch`).
+    #[must_use]
+    pub fn vector_retention(&self) -> fathomdb_engine::VectorRetentionMode {
+        self.core.vector_retention()
+    }
+
     /// Return a deterministic, non-SQLite `lstat("-wal")` health snapshot
     /// (`ADR-0.8.38 #109`). Never blocks during an active `ErasureMaintenance`
     /// window; returns `ErrorKind::Closing` after `close()`.

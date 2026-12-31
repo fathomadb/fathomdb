@@ -380,6 +380,16 @@ impl ToolError {
         )
     }
 
+    pub(crate) fn staged_not_embedded() -> Self {
+        Self::new(
+            ErrorClass::Conflict,
+            "lifecycle_conflict",
+            "staged vector-enrolled chunks are not yet embedded; cutover refused because require_embedded is true"
+                .to_string(),
+            "drain pending embeddings so all staged chunks finish embedding before activating, or set require_embedded: false to allow async post-cutover catch-up",
+        )
+    }
+
     pub(crate) fn evidence_incomplete() -> Self {
         Self::new(
             ErrorClass::Unavailable,

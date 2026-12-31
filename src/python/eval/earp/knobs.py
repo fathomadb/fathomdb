@@ -144,6 +144,18 @@ CATALOG: tuple[KnobEntry, ...] = (
         ),
     ),
     KnobEntry(
+        name="vector_retention",
+        classification=KnobClass.HELD_CONSTANT,
+        call_path=None,
+        witness=None,
+        reason=(
+            "Persisted vector retention mode (0.8.40 Slice 50, ADR-0.8.40 #116). "
+            "Selects all_revisions (default) vs opt-in active_only inline retirement "
+            "of superseded vector slots; active-head retrieval results are identical, "
+            "so EARP holds it constant at the library default."
+        ),
+    ),
+    KnobEntry(
         name="rerank_depth",
         classification=KnobClass.SEMANTIC,
         call_path="Engine.search(rerank_depth=)",

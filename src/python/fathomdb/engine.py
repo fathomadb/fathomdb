@@ -14,7 +14,7 @@ import json
 import logging
 import os
 from collections.abc import Sequence
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from fathomdb import (
     _sdk_evidence,
@@ -256,6 +256,10 @@ class Engine:
         """Whether this handle was opened via :meth:`Engine.open_readonly`."""
         return self._native.is_readonly
 
+    def vector_retention(self) -> Literal["all_revisions", "active_only"]:
+        """Return the persisted vector retention mode honored by this open store (ADR-0.8.40 #116)."""
+        return cast(Literal["all_revisions", "active_only"], self._native.vector_retention())
+
     @property
     def path(self) -> str:
         return self._path
@@ -472,6 +476,7 @@ class Engine:
             wal_busy=raw.wal_busy,
             wal_log=raw.wal_log,
             wal_checkpointed=raw.wal_checkpointed,
+            vector_chunks_compacted=raw.vector_chunks_compacted,
         )
 
     def search(

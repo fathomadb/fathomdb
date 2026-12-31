@@ -12,7 +12,9 @@ use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
-use fathomdb_sdk::{read, Engine, OpenOptions, ScopePolicy, SyncMode, WalReplicationMode};
+use fathomdb_sdk::{
+    read, Engine, OpenOptions, ScopePolicy, SyncMode, VectorRetentionMode, WalReplicationMode,
+};
 use tokio::sync::{watch, Notify, OwnedSemaphorePermit, Semaphore};
 
 use crate::config::{
@@ -164,6 +166,7 @@ enum Source {
         create: bool,
         sync_mode: SyncMode,
         wal_replication_mode: WalReplicationMode,
+        vector_retention: Option<VectorRetentionMode>,
     },
     Hosted,
 }
@@ -530,6 +533,7 @@ impl Registry {
             &engine.config().scope_policy,
             engine.config().sync_mode.unwrap_or_default(),
             engine.config().wal_replication_mode.unwrap_or_default(),
+            engine.vector_retention(),
             engine.is_readonly(),
         )
         .map_err(RegisterError::PolicyConflict)?;
@@ -638,12 +642,14 @@ impl Registry {
                                 create,
                                 sync_mode,
                                 wal_replication_mode,
+                                vector_retention,
                             } = &mut slot.source
                             {
                                 *path = resolution.path;
                                 *create = resolution.create;
                                 *sync_mode = resolution.sync_mode;
                                 *wal_replication_mode = resolution.wal_replication_mode;
+                                *vector_retention = resolution.vector_retention;
                             }
                             slot.last_error = None;
                             if slot.phase == Phase::Ready {
@@ -685,6 +691,7 @@ impl Registry {
                             create: resolution.create,
                             sync_mode: resolution.sync_mode,
                             wal_replication_mode: resolution.wal_replication_mode,
+                            vector_retention: resolution.vector_retention,
                         },
                         policy,
                         cap,
@@ -1056,11 +1063,13 @@ impl Registry {
         }
         let registry = self.this();
         let slot = inner.slots.get_mut(name).expect("slot exists");
-        let Source::Managed { path, create, sync_mode, wal_replication_mode } = &slot.source else {
+        let Source::Managed { path, create, sync_mode, wal_replication_mode, vector_retention } =
+            &slot.source
+        else {
             unreachable!("hosted slots are always ready");
         };
-        let (path, create, sync_mode, wal_replication_mode) =
-            (path.clone(), *create, *sync_mode, *wal_replication_mode);
+        let (path, create, sync_mode, wal_replication_mode, vector_retention) =
+            (path.clone(), *create, *sync_mode, *wal_replication_mode, *vector_retention);
         let allow_writes = slot.policy.allow_writes;
         let scope = slot.policy.scope.clone();
         slot.phase = if slot.epoch > 0 { Phase::Reopening } else { Phase::Opening };
@@ -1096,6 +1105,7 @@ impl Registry {
                     scope,
                     sync_mode,
                     wal_replication_mode,
+                    vector_retention,
                     next_epoch,
                     &config,
                     &hooks,
@@ -1132,14 +1142,20 @@ impl Registry {
 
         if let Some(Ok(resolution)) = current_root.as_ref() {
             if !same_canonical_target_path(resolution.path.as_path(), opened_path) {
-                if let Source::Managed { path, create, sync_mode, wal_replication_mode } =
-                    &mut slot.source
+                if let Source::Managed {
+                    path,
+                    create,
+                    sync_mode,
+                    wal_replication_mode,
+                    vector_retention,
+                } = &mut slot.source
                 {
                     if same_canonical_target_path(path.as_path(), opened_path) {
                         *path = resolution.path.clone();
                         *create = resolution.create;
                         *sync_mode = resolution.sync_mode;
                         *wal_replication_mode = resolution.wal_replication_mode;
+                        *vector_retention = resolution.vector_retention;
                     }
                 }
             }
@@ -1375,6 +1391,7 @@ fn open_store(
     scope: ScopePolicy,
     sync_mode: SyncMode,
     wal_replication_mode: WalReplicationMode,
+    vector_retention: Option<VectorRetentionMode>,
     epoch: u64,
     config: &Config,
     hooks: &Hooks,
@@ -1400,6 +1417,9 @@ fn open_store(
             .with_scope_policy(scope)
             .with_sync_mode(sync_mode)
             .with_wal_replication_mode(wal_replication_mode);
+        if let Some(mode) = vector_retention {
+            options = options.with_vector_retention(mode);
+        }
         options.use_default_embedder = config.use_default_embedder;
         Engine::open(path, options)
     } else {

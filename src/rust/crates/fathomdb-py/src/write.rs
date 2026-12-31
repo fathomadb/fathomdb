@@ -394,6 +394,102 @@ pub(super) fn translate_actuation_operation(
                     )
                 })
         }
+        "activate_staged_source" => {
+            strict_actuation_dict(
+                value,
+                &[
+                    "type",
+                    "staged_logical_id",
+                    "expected_staged_revision_id",
+                    "supersede_logical_id",
+                    "expected_superseded_revision_id",
+                    "reason",
+                    "require_embedded",
+                ],
+                &root,
+            )?;
+            let staged_logical_id = actuation_required_string(
+                dict,
+                "staged_logical_id",
+                &format!("{root}/stagedLogicalId"),
+            )?;
+            let expected_staged_revision_id = actuation_required_string(
+                dict,
+                "expected_staged_revision_id",
+                &format!("{root}/expectedStagedRevisionId"),
+            )?;
+            let mut op =
+                ActivateStagedSourceV1::new(staged_logical_id, expected_staged_revision_id)
+                    .map_err(|error| {
+                        actuation_input_error(
+                            error.reason.as_str(),
+                            format!("{root}{}", error.field_path),
+                        )
+                    })?;
+            let supersede_logical_id = match dict_get(dict, "supersede_logical_id")? {
+                Some(v) if !v.is_none() => Some(extract_validated_str(&v).map_err(|_| {
+                    actuation_input_error(
+                        "field_type_invalid",
+                        format!("{root}/supersedeLogicalId"),
+                    )
+                })?),
+                _ => None,
+            };
+            let expected_superseded_revision_id =
+                match dict_get(dict, "expected_superseded_revision_id")? {
+                    Some(v) if !v.is_none() => Some(extract_validated_str(&v).map_err(|_| {
+                        actuation_input_error(
+                            "field_type_invalid",
+                            format!("{root}/expectedSupersededRevisionId"),
+                        )
+                    })?),
+                    _ => None,
+                };
+            match (supersede_logical_id, expected_superseded_revision_id) {
+                (Some(sup_lid), Some(sup_rev)) => {
+                    op = op.with_supersede(sup_lid, sup_rev).map_err(|error| {
+                        actuation_input_error(
+                            error.reason.as_str(),
+                            format!("{root}{}", error.field_path),
+                        )
+                    })?;
+                }
+                (Some(_), None) => {
+                    return Err(actuation_input_error(
+                        "field_missing",
+                        format!("{root}/expectedSupersededRevisionId"),
+                    ));
+                }
+                (None, Some(_)) => {
+                    return Err(actuation_input_error(
+                        "field_missing",
+                        format!("{root}/supersedeLogicalId"),
+                    ));
+                }
+                (None, None) => {}
+            }
+            if let Some(v) = dict_get(dict, "reason")? {
+                if !v.is_none() {
+                    let reason = extract_validated_str(&v).map_err(|_| {
+                        actuation_input_error("field_type_invalid", format!("{root}/reason"))
+                    })?;
+                    op = op.with_reason(reason);
+                }
+            }
+            if let Some(v) = dict_get(dict, "require_embedded")? {
+                if !v.is_instance_of::<PyBool>() {
+                    return Err(actuation_input_error(
+                        "field_type_invalid",
+                        format!("{root}/requireEmbedded"),
+                    ));
+                }
+                let flag = v.extract::<bool>().map_err(|_| {
+                    actuation_input_error("field_type_invalid", format!("{root}/requireEmbedded"))
+                })?;
+                op = op.with_require_embedded(flag);
+            }
+            Ok(ActuationOperationV1::ActivateStagedSource(op))
+        }
         _ => Err(actuation_input_error("unknown_operation_variant", format!("{root}/type"))),
     }
 }

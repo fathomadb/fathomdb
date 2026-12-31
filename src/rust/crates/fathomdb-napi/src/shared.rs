@@ -18,9 +18,9 @@ pub(crate) use fathomdb_embedder_api::EmbedderIdentity as RustEmbedderIdentity;
 pub(crate) use fathomdb_engine::{
     decode_graph_expand_request_v1, encode_dependency_trace_result_v1,
     encode_graph_expand_result_v1, encode_resolved_graph_evidence_v1,
-    rerank_passages as rust_rerank_passages, ActuationBatchV1, ActuationOperationV1,
-    ActuationOutcomeV1, ActuationReceiptV1 as RustActuationReceiptV1, ArtifactRevisionId,
-    BoundaryCrossing as RustBoundaryCrossing, CanonicalHash,
+    rerank_passages as rust_rerank_passages, ActivateStagedSourceV1, ActuationBatchV1,
+    ActuationOperationV1, ActuationOutcomeV1, ActuationReceiptV1 as RustActuationReceiptV1,
+    ArtifactRevisionId, BoundaryCrossing as RustBoundaryCrossing, CanonicalHash,
     CatalogBoundsV1 as RustCatalogBoundsV1,
     CatalogCollectionEntryV1 as RustCatalogCollectionEntryV1,
     CatalogEmbedderSummaryV1 as RustCatalogEmbedderSummaryV1,

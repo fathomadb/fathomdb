@@ -5,6 +5,7 @@
 //! Pure accounting and hashing: no I/O, no clock, and no `rmcp` dependency
 //! (enforced by `tests/manifest.rs`).
 
+use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::mem::size_of;
 
@@ -332,6 +333,53 @@ fn property_map_owned_bytes(props: &PropertyMap) -> usize {
     bytes
 }
 
+const BTREE_JSON_NODE_BYTES: usize = 736;
+const BTREE_MIN_ENTRIES_PER_NODE: usize = 5;
+
+fn json_value_owned_bytes(value: &serde_json::Value) -> usize {
+    match value {
+        serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => 0,
+        serde_json::Value::String(s) => s.capacity(),
+        serde_json::Value::Array(items) => {
+            let mut bytes = items.capacity().saturating_mul(size_of::<serde_json::Value>());
+            for item in items {
+                bytes = bytes.saturating_add(json_value_owned_bytes(item));
+            }
+            bytes
+        }
+        serde_json::Value::Object(map) => {
+            if map.is_empty() {
+                return 0;
+            }
+            let mut bytes = map
+                .len()
+                .div_ceil(BTREE_MIN_ENTRIES_PER_NODE)
+                .saturating_mul(BTREE_JSON_NODE_BYTES);
+            for (k, v) in map {
+                bytes =
+                    bytes.saturating_add(k.capacity()).saturating_add(json_value_owned_bytes(v));
+            }
+            bytes
+        }
+    }
+}
+
+/// Conservative owned-byte count for a bounded MCP JSON `properties` map,
+/// accounting for stdlib `BTreeMap` `LeafNode`/`InternalNode` allocations
+/// (`ceil(len / 5) * 736 B`) plus key and nested value heap capacities.
+#[must_use]
+pub(crate) fn json_properties_owned_bytes(props: &BTreeMap<String, serde_json::Value>) -> usize {
+    if props.is_empty() {
+        return 0;
+    }
+    let mut bytes =
+        props.len().div_ceil(BTREE_MIN_ENTRIES_PER_NODE).saturating_mul(BTREE_JSON_NODE_BYTES);
+    for (k, v) in props {
+        bytes = bytes.saturating_add(k.capacity()).saturating_add(json_value_owned_bytes(v));
+    }
+    bytes
+}
+
 fn search_hit_owned_bytes(hit: &SearchHit) -> usize {
     let mut bytes = hit
         .id
@@ -458,6 +506,7 @@ pub(crate) fn planned_original_evidence_refs_bytes(
 /// (when `explanation.is_some()`), and cloned/copied `evidence_ref` strings.
 /// Moved fields (`kind`, `source_id`, `snippet.text`, `snippet.highlights`,
 /// `artifact_revision_id`) are already charged in `retained_run_bytes`.
+#[allow(clippy::too_many_arguments)]
 #[must_use]
 pub(crate) fn planned_grouped_page_bytes(
     hits: &[SearchHit],
@@ -467,9 +516,13 @@ pub(crate) fn planned_grouped_page_bytes(
     replay_original_refs: Option<&[String]>,
     offset: usize,
     page_end: usize,
+    include_properties: bool,
 ) -> Option<usize> {
     let count = page_end.saturating_sub(offset);
     let mut bytes = count.checked_mul(size_of::<PageHit>())?;
+    let max_props_per_hit = crate::shape::MAX_MCP_PROPERTIES_KEYS
+        .saturating_mul(size_of::<(String, serde_json::Value)>() + 64)
+        .saturating_add(crate::shape::MAX_MCP_PROPERTIES_BYTES);
     for idx in offset..page_end {
         let hit = hits.get(idx)?;
         let snippet = snippets.get(idx)?;
@@ -479,6 +532,9 @@ pub(crate) fn planned_grouped_page_bytes(
             .checked_add(ref_len)?
             .checked_add(snippet.anchor.as_str().len())?
             .checked_add(branch_wire_len(hit.branch))?;
+        if include_properties && hit.properties.as_ref().is_some_and(|p| !p.is_empty()) {
+            bytes = bytes.checked_add(max_props_per_hit)?;
+        }
         if let Some(ex) = explanation.and_then(|e| e.per_hit.get(idx)) {
             bytes = bytes.checked_add(ref_len)?.checked_add(branch_wire_len(ex.arm))?;
         }
@@ -1288,6 +1344,7 @@ mod tests {
             None,
             0,
             1,
+            false,
         )
         .unwrap();
         // Must accurately charge Hit.reference (>8 KiB) + PerHitOut.reference (>8 KiB)
@@ -1329,6 +1386,7 @@ mod tests {
             collapse: None,
             query_vector: None,
             property_predicates: Vec::new(),
+            include_properties: false,
         };
         let without_qv = canonical_search_owned_bytes(&base);
 
@@ -1376,6 +1434,7 @@ mod tests {
             collapse: None,
             query_vector: None,
             property_predicates: Vec::new(),
+            include_properties: false,
         };
         // Exact pre-Slice-64 serialized JSON string pinned by `tests/hints_baseline.rs:114`.
         assert_eq!(
@@ -1406,6 +1465,40 @@ mod tests {
             after - before >= 4096 + 4096 + 8192,
             "nested predicate string/vec capacities must be fully charged: delta={}",
             after - before
+        );
+    }
+
+    #[test]
+    fn json_properties_owned_bytes_charges_btreemap_nodes_and_nested_heap() {
+        let empty: BTreeMap<String, serde_json::Value> = BTreeMap::new();
+        assert_eq!(json_properties_owned_bytes(&empty), 0);
+
+        let mut single = BTreeMap::new();
+        single.insert("k".to_string(), serde_json::json!(1));
+        assert!(
+            json_properties_owned_bytes(&single) >= 736,
+            "1-key BTreeMap must charge at least one 736 B node allocation, got {}",
+            json_properties_owned_bytes(&single)
+        );
+
+        let mut thirty_two = BTreeMap::new();
+        for i in 0..32_usize {
+            thirty_two.insert(format!("k{i:02}"), serde_json::json!(i));
+        }
+        assert!(
+            json_properties_owned_bytes(&thirty_two) >= 7 * 736,
+            "32-key BTreeMap must charge at least ceil(32/5)*736 = 5152 B, got {}",
+            json_properties_owned_bytes(&thirty_two)
+        );
+
+        let mut nested = BTreeMap::new();
+        let big_str = "x".repeat(512);
+        nested
+            .insert("nested".to_string(), serde_json::json!({"inner": [big_str.clone(), big_str]}));
+        assert!(
+            json_properties_owned_bytes(&nested) >= 2 * 736 + 1024,
+            "nested JSON object/array strings must be conservatively charged, got {}",
+            json_properties_owned_bytes(&nested)
         );
     }
 }

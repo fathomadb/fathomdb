@@ -443,6 +443,107 @@ pub(crate) fn translate_actuation_operation(
                     )
                 })
         }
+        "activate_staged_source" => {
+            strict_actuation_object(
+                value,
+                &[
+                    "type",
+                    "stagedLogicalId",
+                    "expectedStagedRevisionId",
+                    "supersedeLogicalId",
+                    "expectedSupersededRevisionId",
+                    "reason",
+                    "requireEmbedded",
+                ],
+                &root,
+            )?;
+            let staged_logical_id = actuation_required_string(
+                object,
+                "stagedLogicalId",
+                &format!("{root}/stagedLogicalId"),
+            )?;
+            let expected_staged_revision_id = actuation_required_string(
+                object,
+                "expectedStagedRevisionId",
+                &format!("{root}/expectedStagedRevisionId"),
+            )?;
+            let mut op =
+                ActivateStagedSourceV1::new(staged_logical_id, expected_staged_revision_id)
+                    .map_err(|error| {
+                        actuation_napi_error(
+                            error.reason.as_str(),
+                            format!("{root}{}", error.field_path),
+                        )
+                    })?;
+            let supersede_logical_id = match object.get("supersedeLogicalId") {
+                None | Some(JsonValue::Null) => None,
+                Some(JsonValue::String(s)) if !s.contains('\0') => Some(s.clone()),
+                _ => {
+                    return Err(actuation_napi_error(
+                        "field_type_invalid",
+                        format!("{root}/supersedeLogicalId"),
+                    ));
+                }
+            };
+            let expected_superseded_revision_id = match object.get("expectedSupersededRevisionId") {
+                None | Some(JsonValue::Null) => None,
+                Some(JsonValue::String(s)) if !s.contains('\0') => Some(s.clone()),
+                _ => {
+                    return Err(actuation_napi_error(
+                        "field_type_invalid",
+                        format!("{root}/expectedSupersededRevisionId"),
+                    ));
+                }
+            };
+            match (supersede_logical_id, expected_superseded_revision_id) {
+                (Some(sup_lid), Some(sup_rev)) => {
+                    op = op.with_supersede(sup_lid, sup_rev).map_err(|error| {
+                        actuation_napi_error(
+                            error.reason.as_str(),
+                            format!("{root}{}", error.field_path),
+                        )
+                    })?;
+                }
+                (Some(_), None) => {
+                    return Err(actuation_napi_error(
+                        "field_missing",
+                        format!("{root}/expectedSupersededRevisionId"),
+                    ));
+                }
+                (None, Some(_)) => {
+                    return Err(actuation_napi_error(
+                        "field_missing",
+                        format!("{root}/supersedeLogicalId"),
+                    ));
+                }
+                (None, None) => {}
+            }
+            match object.get("reason") {
+                None | Some(JsonValue::Null) => {}
+                Some(JsonValue::String(s)) if !s.contains('\0') => {
+                    op = op.with_reason(s.clone());
+                }
+                _ => {
+                    return Err(actuation_napi_error(
+                        "field_type_invalid",
+                        format!("{root}/reason"),
+                    ));
+                }
+            }
+            match object.get("requireEmbedded") {
+                None => {}
+                Some(JsonValue::Bool(flag)) => {
+                    op = op.with_require_embedded(*flag);
+                }
+                Some(_) => {
+                    return Err(actuation_napi_error(
+                        "field_type_invalid",
+                        format!("{root}/requireEmbedded"),
+                    ));
+                }
+            }
+            Ok(ActuationOperationV1::ActivateStagedSource(op))
+        }
         _ => Err(actuation_napi_error("unknown_operation_variant", format!("{root}/type"))),
     }
 }

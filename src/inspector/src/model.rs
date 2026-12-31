@@ -130,7 +130,20 @@ pub(crate) fn ready(path: &Path, immutable: bool) -> bool {
     if probes != 45 {
         return false;
     }
-    let debt:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM canonical_nodes n JOIN _fathomdb_vector_kinds k ON k.kind=n.kind WHERE octet_length(n.body)>0 AND (NOT EXISTS(SELECT 1 FROM _fathomdb_projection_terminal t WHERE t.write_cursor=n.write_cursor AND t.state='up_to_date') OR NOT EXISTS(SELECT 1 FROM _fathomdb_vector_rows r JOIN _fathomdb_vector_spans s ON s.vector_rowid=r.rowid JOIN _fathomdb_vector_row_loc v ON v.rowid=r.rowid JOIN _fathomdb_vector_f32 f ON f.rowid=r.rowid WHERE r.write_cursor=n.write_cursor)))",[],|r|r.get(0)).unwrap_or(true);
+    let active_only = c
+        .query_row(
+            "SELECT vector_retention FROM _fathomdb_embedder_profiles WHERE profile='default'",
+            [],
+            |r| r.get::<_, String>(0),
+        )
+        .ok()
+        .is_some_and(|mode| mode == "active_only");
+    let debt_sql = if active_only {
+        "SELECT EXISTS(SELECT 1 FROM canonical_nodes n JOIN _fathomdb_vector_kinds k ON k.kind=n.kind WHERE octet_length(n.body)>0 AND (NOT EXISTS(SELECT 1 FROM _fathomdb_projection_terminal t WHERE t.write_cursor=n.write_cursor AND t.state='up_to_date') OR (n.superseded_at IS NULL AND NOT EXISTS(SELECT 1 FROM _fathomdb_vector_rows r JOIN _fathomdb_vector_spans s ON s.vector_rowid=r.rowid JOIN _fathomdb_vector_row_loc v ON v.rowid=r.rowid JOIN _fathomdb_vector_f32 f ON f.rowid=r.rowid WHERE r.write_cursor=n.write_cursor))))"
+    } else {
+        "SELECT EXISTS(SELECT 1 FROM canonical_nodes n JOIN _fathomdb_vector_kinds k ON k.kind=n.kind WHERE octet_length(n.body)>0 AND (NOT EXISTS(SELECT 1 FROM _fathomdb_projection_terminal t WHERE t.write_cursor=n.write_cursor AND t.state='up_to_date') OR NOT EXISTS(SELECT 1 FROM _fathomdb_vector_rows r JOIN _fathomdb_vector_spans s ON s.vector_rowid=r.rowid JOIN _fathomdb_vector_row_loc v ON v.rowid=r.rowid JOIN _fathomdb_vector_f32 f ON f.rowid=r.rowid WHERE r.write_cursor=n.write_cursor)))"
+    };
+    let debt: bool = c.query_row(debt_sql, [], |r| r.get(0)).unwrap_or(true);
     if debt {
         return false;
     }

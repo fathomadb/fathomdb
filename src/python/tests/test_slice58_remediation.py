@@ -37,25 +37,32 @@ from fathomdb.errors import ClosingError, EvidenceError, FrozenReadError
 
 
 def test_p2_03_engine_config_preserves_0837_positional_compatibility() -> None:
-    """P2-03: `wal_replication_mode` must trail `scope_policy` so 0.8.37
+    """P2-03: `wal_replication_mode` and `vector_retention` must trail `scope_policy` so 0.8.37
     positional `EngineConfig(...)` calls map to the exact same fields."""
     field_names = [f.name for f in fields(EngineConfig)]
-    assert field_names[-1] == "wal_replication_mode", (
-        f"wal_replication_mode must be last for positional compatibility; got {field_names}"
+    assert field_names[-1] == "vector_retention", (
+        f"vector_retention must be last for positional compatibility; got {field_names}"
     )
-    assert field_names.index("scope_policy") < field_names.index("wal_replication_mode")
+    assert (
+        field_names.index("scope_policy")
+        < field_names.index("wal_replication_mode")
+        < field_names.index("vector_retention")
+    )
 
     cfg_pool = EngineConfig(None, "full", 4)
     assert cfg_pool.sync_mode == "full"
     assert cfg_pool.embedder_pool_size == 4
     assert cfg_pool.wal_replication_mode is None
+    assert cfg_pool.vector_retention is None
 
     cfg_sched = EngineConfig(None, None, None, 4)
     assert cfg_sched.scheduler_runtime_threads == 4
     assert cfg_sched.wal_replication_mode is None
+    assert cfg_sched.vector_retention is None
 
-    cfg_kw = EngineConfig(wal_replication_mode="external_litestream")
+    cfg_kw = EngineConfig(wal_replication_mode="external_litestream", vector_retention="active_only")
     assert cfg_kw.wal_replication_mode == "external_litestream"
+    assert cfg_kw.vector_retention == "active_only"
 
 
 def _make_out_of_range_frozen(

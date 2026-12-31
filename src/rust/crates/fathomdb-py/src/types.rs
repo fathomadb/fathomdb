@@ -1753,6 +1753,7 @@ pub(super) struct PyCompactReport {
     pub(super) wal_busy: u32,
     pub(super) wal_log: u32,
     pub(super) wal_checkpointed: u32,
+    pub(super) vector_chunks_compacted: u64,
 }
 
 impl PyCompactReport {
@@ -1767,6 +1768,7 @@ impl PyCompactReport {
             wal_busy: r.wal_busy,
             wal_log: r.wal_log,
             wal_checkpointed: r.wal_checkpointed,
+            vector_chunks_compacted: r.vector_chunks_compacted,
         }
     }
 }

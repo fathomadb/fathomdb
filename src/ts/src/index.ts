@@ -83,6 +83,7 @@ export {
   type BackupReport,
   type CompactReport,
   type EngineStatus,
+  type VectorRetentionMode,
   type WalReplicationMode,
   DEFAULT_STOP_WORDS_SHA256,
   EngineConfig,

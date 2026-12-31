@@ -1,8 +1,8 @@
 ---
 title: Erasure, Purge & Maintenance Contract
-date: 2026-12-19
-target_release: 0.8.38
-desc: Cross-language contract for purge, erase_source, explicit physical-erasure maintenance, Day-2 backup/compact, Stage 1 replication GDPR reconciliation, and recovery-denylist exclusion
+date: 2026-12-31
+target_release: 0.8.40
+desc: Cross-language contract for purge, erase_source, explicit physical-erasure maintenance, Day-2 backup/compact (including vector_chunks_compacted), Stage 1 replication GDPR reconciliation, and recovery-denylist exclusion
 blast_radius: fathomdb-engine; fathomdb-sdk; fathomdb-py; fathomdb-napi; fathomdb-cli
 status: locked
 ---
@@ -136,13 +136,20 @@ Python, TypeScript) and are excluded from `fathomdb-mcp` (`ADR-0.6.0-mcp-scope`)
   the streaming `64 KiB` SHA-256 sidecar (`<out_path>.sha256`).
   `BackupReport` carries `path` (canonicalized target path), `sha256`, `bytes`,
   and `schema_version` (`schemaVersion` in TS).
-- **`engine.compact(max_pages?) -> CompactReport`:** Reclaims up to `max_pages`
-  freelist pages (default `4096`) via bounded `PRAGMA incremental_vacuum(N)` in
-  `<= 256`-page chunks followed by `PRAGMA wal_checkpoint(PASSIVE)` (never full
-  live `VACUUM`), preserving `PRAGMA secure_delete = ON`. Legacy `auto_vacuum =
-  NONE` stores report `auto_vacuum_mode = "none"` and `pages_reclaimed = 0`.
+- **`engine.compact(max_pages?) -> CompactReport`:** Reclaims sparse Path A
+  vector chunks (`>= 25%` dead slots, lifting the pre-`0.8.40` hardcoded `64`-chunk
+  cap to bounded reclamation governed by `max_pages` per
+  [`ADR-0.8.40 #116`](../../adr/ADR-0.8.40-superseded-vector-hygiene-and-active-only-retention.md),
+  including superseded slots retired inline under `VectorRetentionMode::ActiveOnly`)
+  and reclaims up to `max_pages` freelist pages (default `4096`) via bounded
+  `PRAGMA incremental_vacuum(N)` in `<= 256`-page chunks followed by
+  `PRAGMA wal_checkpoint(PASSIVE)` (never full live `VACUUM`), preserving
+  `PRAGMA secure_delete = ON`. Legacy `auto_vacuum = NONE` stores report
+  `auto_vacuum_mode = "none"` and `pages_reclaimed = 0`.
   `CompactReport` carries `auto_vacuum_mode`, `page_count_before`,
   `page_count_after`, `freelist_before`, `freelist_after`, `pages_reclaimed`
   (total pages reclaimed across `incremental_vacuum` chunks; may differ from
   `page_count_before - page_count_after` under concurrent writes),
+  `vector_chunks_compacted` (`vectorChunksCompacted` in TS — count of sparse
+  `_fathomdb_vector_chunks` repacked/reclaimed during the call),
   `wal_busy`, `wal_log`, and `wal_checkpointed` (`camelCase` in TS).

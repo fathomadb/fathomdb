@@ -1,8 +1,8 @@
 ---
 title: Write, Actuation, Provenance & Dependencies Contract
-date: 2026-12-14
-target_release: 0.8.37
-desc: Cross-language contract for write, write_with_options, actuate, put_latest_state, inline properties, validity windows, provenance, dependencies, closure, and BYO-LLM ingest/consolidate
+date: 2026-12-31
+target_release: 0.8.40
+desc: Cross-language contract for write, write_with_options, actuate (including ActivateStagedSource), put_latest_state, inline properties, validity windows, provenance, dependencies, closure, and BYO-LLM ingest/consolidate
 blast_radius: fathomdb-engine; fathomdb-sdk; fathomdb-py; fathomdb-napi; fathomdb-mcp
 status: locked
 ---
@@ -99,6 +99,27 @@ Cross-language contract for all governed mutation paths (`engine.write`,
   - `RegisterSourceDependency`, `TransitionLifecycle`
   - `PutLatestState` (atomic `latest_state` operational checkpoint, also exposed
     as an ergonomic MCP tool on write-enabled stores).
+  - `ActivateStagedSource` (`0.8.40`, [`ADR-0.8.40 #118`](../../adr/ADR-0.8.40-1e-staged-parent-chunk-cutover.md)):
+    `O(1)`-op atomic cutover (`+0` top-level governed ops, unbounded derived
+    chunks) promoting a staged `Pending` canonical parent (`staged_logical_id`,
+    `expected_staged_revision_id`) and all registered `Pending` derived chunks
+    (batched `lifecycle_blob 1 -> 0` + `active_head_count` updates), optionally
+    retiring a prior active parent (`supersede_logical_id` +
+    `expected_superseded_revision_id`, paired — supplying only one fails closed
+    with `ActuationError` `field_missing`), with optional `reason` and
+    `require_embedded: bool` (default **`true`**; explicit `null`/`None`
+    rejected). When `require_embedded == true`, fails closed with
+    `LifecycleRefused` at `/operations/{i}/requireEmbedded` if any staged
+    vector-enrolled chunk is unembedded or `failed` (`0 ms` post-cutover vector
+    lag); `require_embedded == false` activates immediately with async
+    post-cutover catch-up. Records only parent revisions in
+    `_fathomdb_actuation_receipts.affected_revision_ids` (within the existing
+    `256`-entry `CHECK` bound), preserves strict `Pending`-only child staging
+    (`write_commit.rs`), keeps `Pending` staged batches invisible to default
+    active reads/search, and supports abandoned-staging GC via `Deleted`
+    transition or `erase_source` (`apply_soft_effects` covers
+    `state IN ('active', 'pending')`). See
+    [`open-config.md` §7](open-config.md#7-configuration--behavior-reference-settings---behavior).
 - Reusing an `operation_id` with an identical canonical payload and scope
   replays the recorded `ActuationReceiptV1`; reusing it with a differing payload
   or scope fails with `ActuationError` (`operation_id_conflict`). Stale

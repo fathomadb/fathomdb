@@ -579,4 +579,4 @@ mod lexical_tests;
 mod vector_tests;
 
 #[path = "model.rs"]
-mod model;
+pub(crate) mod model;

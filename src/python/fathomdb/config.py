@@ -127,6 +127,12 @@ class EngineConfig:
     #: ``"standard"``; ``"external_litestream"`` requires persisted
     #: ``physical_erasure_policy="explicit_maintenance"``.
     wal_replication_mode: Literal["standard", "external_litestream"] | None = None
+    #: Persisted vector retention mode (ADR-0.8.40 #116); ``None`` resolves to
+    #: ``"all_revisions"`` on fresh creation and honors the persisted mode on reopen.
+    #: ``"active_only"`` retires superseded vector slots inline under
+    #: ``PRAGMA secure_delete = ON`` and degrades ``include_superseded`` dense searches
+    #: via ``SoftFallback(branch="vector")``. Explicit mismatch fails closed at open.
+    vector_retention: Literal["all_revisions", "active_only"] | None = None
 
 
 __all__ = ["EngineConfig", "QueryStopWords", "ScopePolicy"]

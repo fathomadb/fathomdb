@@ -42,7 +42,7 @@ pub struct OpenOptions {
     /// Under the 0.8.36 `H2` carve-out (ADR-0.8.36 #105), default SDK builds do
     /// not link `sqlite-vec`, so `< 41` legacy `vec0` stores fail closed with
     /// `ErrorKind::IncompatibleSchemaVersion` and must be upgraded once via
-    /// `fathomdb migrate`; already-current Schema `41` stores succeed as a no-op.
+    /// `fathomdb migrate`; already-current Schema `42` stores succeed as a no-op.
     pub migrate: bool,
     /// Explicit backup directory required when [`Self::migrate`] is `true`.
     /// Must not equal the live database's parent directory. Rejected by
@@ -125,6 +125,21 @@ impl OpenOptions {
     #[must_use]
     pub fn with_wal_replication_mode(mut self, mode: WalReplicationMode) -> Self {
         self.config.wal_replication_mode = Some(mode);
+        self
+    }
+
+    /// Set the persisted vector retention mode on [`Self::config`] (`ADR-0.8.40 #116`).
+    ///
+    /// On fresh store creation, `None` persists [`fathomdb_engine::VectorRetentionMode::AllRevisions`];
+    /// passing [`fathomdb_engine::VectorRetentionMode::ActiveOnly`] opts into inline superseded
+    /// vector slot retirement under `PRAGMA secure_delete = ON` (degrading `include_superseded`
+    /// dense searches via `SoftFallback { branch: Vector }`). On reopen, `None` honors the
+    /// persisted store mode, whereas an explicit mismatch fails closed before CUDA pool claims
+    /// or embedder initialization with `ErrorKind::InvalidArgument`
+    /// (`EngineConfigurationError::VectorRetentionMismatch`).
+    #[must_use]
+    pub fn with_vector_retention(mut self, mode: fathomdb_engine::VectorRetentionMode) -> Self {
+        self.config.vector_retention = Some(mode);
         self
     }
 

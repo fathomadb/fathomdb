@@ -236,6 +236,12 @@ async function verifyDay2Ops(engine, Engine, read, IncompatibleSchemaVersionErro
     assert.equal(compactReport.autoVacuumMode, "incremental");
     assert.ok(compactReport.pageCountAfter <= compactReport.pageCountBefore);
     assert.ok(compactReport.pagesReclaimed >= 0);
+    assert.ok(
+      typeof compactReport.vectorChunksCompacted === "number" &&
+        Number.isInteger(compactReport.vectorChunksCompacted) &&
+        compactReport.vectorChunksCompacted >= 0,
+      `invalid vectorChunksCompacted: ${compactReport.vectorChunksCompacted}`,
+    );
 
     // 0.8.36 ADR-0.8.36 #105 (H2 carve-out): migrate: true refuses legacy < 41
     // fixtures fail-closed with IncompatibleSchemaVersionError, leaving copies
@@ -481,6 +487,7 @@ async function main() {
   } = await import(pathToFileURL(resolved).href);
   const engine = await Engine.open(store, { useDefaultEmbedder: false });
   try {
+    assert.equal(engine.vectorRetention(), "all_revisions");
     assert.ok(mainRequire.cache[nativePath], `the expected native module was not loaded: ${nativePath}`);
     if (phase === "reopen") {
       const reopenMetrics = await engine.metricsSnapshot();
@@ -512,6 +519,7 @@ async function main() {
       const ro = await Engine.openReadonly(store, { useDefaultEmbedder: false });
       try {
         assert.equal(ro.isReadonly, true);
+        assert.equal(ro.vectorRetention(), "all_revisions");
         assert.equal((await read.get(ro, "source"))?.body, sourceBody);
         const roCat = await read.catalog(ro);
         assert.equal(roCat.dbSchemaVersion, 42);

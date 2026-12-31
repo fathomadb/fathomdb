@@ -394,12 +394,58 @@ async fn expand_from_a_seed_with_1500_edges_returns_the_limit() {
 async fn expand_past_the_engine_work_bound_is_bound_exceeded() {
     let fixture = Fixture::new();
     let harness = harness_with_long_deadline(&fixture, hub_with_leaves(10_001)).await;
-    let error = harness.err("expand", json!({"refs": ["l:hub"], "limit": 5})).await;
+    let error = harness
+        .err("expand", json!({"refs": ["l:hub"], "limit": 5, "target_kinds": ["no_such_kind"]}))
+        .await;
     assert_eq!(error["class"], "invalid_request", "{error}");
     assert_eq!(error["code"], "bound_exceeded");
     let remedy = error["remedy"].as_str().unwrap();
     assert!(!remedy.contains("edge_kinds"), "kinds are filtered after counting: {remedy}");
     assert!(error["message"].as_str().unwrap().contains("10000"), "{error}");
+    harness.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn expand_depth1_streaming_10001_leaves_paginates_cleanly() {
+    let fixture = Fixture::new();
+    let harness = harness_with_long_deadline(&fixture, hub_with_leaves(10_001)).await;
+    let page1 = harness.ok("expand", json!({"refs": ["l:hub"], "limit": 5})).await;
+    let targets1 = page1["targets"].as_array().unwrap();
+    assert_eq!(targets1.len(), 5, "{page1}");
+    assert_eq!(page1["complete"], false, "{page1}");
+    assert_eq!(page1["bound"], "result_limit", "{page1}");
+    assert_eq!(page1["truncation_reason"], "result_limit", "{page1}");
+    let next_cursor =
+        page1["next_cursor"].as_str().expect("page 1 must return an opaque next_cursor handle");
+    assert!(next_cursor.starts_with('g'), "expected opaque g-handle: {next_cursor}");
+    assert!(!next_cursor.contains("fdbgc1."), "raw cursor must never leak: {next_cursor}");
+
+    let page2 =
+        harness.ok("expand", json!({"refs": ["l:hub"], "limit": 5, "cursor": next_cursor})).await;
+    let targets2 = page2["targets"].as_array().unwrap();
+    assert_eq!(targets2.len(), 5, "{page2}");
+    assert_eq!(page2["complete"], false, "{page2}");
+    assert_eq!(page2["bound"], "result_limit", "{page2}");
+    assert_eq!(page2["truncation_reason"], "result_limit", "{page2}");
+    let next_cursor2 =
+        page2["next_cursor"].as_str().expect("page 2 must return an opaque next_cursor handle");
+    assert!(next_cursor2.starts_with('g'), "expected opaque g-handle: {next_cursor2}");
+    assert!(!next_cursor2.contains("fdbgc1."), "raw cursor must never leak: {next_cursor2}");
+    assert_ne!(
+        page2["next_cursor"], page1["next_cursor"],
+        "page 2 next_cursor must advance past page 1 next_cursor: {page2}"
+    );
+
+    let refs1: std::collections::BTreeSet<&str> =
+        targets1.iter().map(|t| t["ref"].as_str().unwrap()).collect();
+    let refs2: std::collections::BTreeSet<&str> =
+        targets2.iter().map(|t| t["ref"].as_str().unwrap()).collect();
+    assert_eq!(refs1.len(), 5);
+    assert_eq!(refs2.len(), 5);
+    assert!(
+        refs1.is_disjoint(&refs2),
+        "page 2 targets must be disjoint from page 1: refs1={refs1:?}, refs2={refs2:?}"
+    );
     harness.shutdown().await;
 }
 

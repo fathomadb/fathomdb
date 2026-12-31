@@ -1042,4 +1042,132 @@ mod tests {
         assert_eq!(mapped[1].path, None);
         assert!(PyCudaDeviceInfo::from_rust(&base).cuda_libraries.is_empty());
     }
+
+    #[test]
+    fn slice50_vector_retention_and_activate_staged_source_translation() {
+        Python::initialize();
+        Python::attach(|py| {
+            // 1. vector_retention parsing: valid values and invalid PyValueError.
+            let cfg = PyDict::new(py);
+            cfg.set_item("vector_retention", "active_only").unwrap();
+            assert_eq!(
+                engine_config_from_py(Some(&cfg)).unwrap().vector_retention,
+                Some(fathomdb_engine::VectorRetentionMode::ActiveOnly)
+            );
+            let cfg_all = PyDict::new(py);
+            cfg_all.set_item("vector_retention", "all_revisions").unwrap();
+            assert_eq!(
+                engine_config_from_py(Some(&cfg_all)).unwrap().vector_retention,
+                Some(fathomdb_engine::VectorRetentionMode::AllRevisions)
+            );
+            for bad in ["ACTIVE_ONLY", "none"] {
+                let bad_cfg = PyDict::new(py);
+                bad_cfg.set_item("vector_retention", bad).unwrap();
+                let err = engine_config_from_py(Some(&bad_cfg)).unwrap_err();
+                assert!(err.is_instance_of::<PyValueError>(py));
+            }
+            let bad_int = PyDict::new(py);
+            bad_int.set_item("vector_retention", 1).unwrap();
+            assert!(engine_config_from_py(Some(&bad_int))
+                .unwrap_err()
+                .is_instance_of::<PyValueError>(py));
+
+            // 2. activate_staged_source translation: defaults, supersede, strict bool/key validation.
+            let json = PyModule::import(py, "json").unwrap();
+            let valid_default = json
+                .call_method1(
+                    "loads",
+                    (r#"{
+                      "schema_version": 1,
+                      "operation_id": "s50-py-act-1",
+                      "operations": [{
+                        "type": "activate_staged_source",
+                        "staged_logical_id": "doc:v2",
+                        "expected_staged_revision_id": "rev:v2"
+                      }]
+                    }"#,),
+                )
+                .unwrap();
+            let translated = translate_actuation_request(&valid_default).unwrap();
+            let ActuationOperationV1::ActivateStagedSource(op) = &translated.operations[0] else {
+                panic!("expected ActivateStagedSource");
+            };
+            assert_eq!(op.staged_logical_id, "doc:v2");
+            assert_eq!(op.expected_staged_revision_id, "rev:v2");
+            assert_eq!(op.supersede_logical_id, None);
+            assert_eq!(op.expected_superseded_revision_id, None);
+            assert_eq!(op.reason, None);
+            assert!(op.require_embedded);
+
+            let valid_full = json
+                .call_method1(
+                    "loads",
+                    (r#"{
+                      "schema_version": 1,
+                      "operation_id": "s50-py-act-2",
+                      "operations": [{
+                        "type": "activate_staged_source",
+                        "staged_logical_id": "doc:v2",
+                        "expected_staged_revision_id": "rev:v2",
+                        "supersede_logical_id": "doc:v1",
+                        "expected_superseded_revision_id": "rev:v1",
+                        "reason": "cutover",
+                        "require_embedded": false
+                      }]
+                    }"#,),
+                )
+                .unwrap();
+            let translated_full = translate_actuation_request(&valid_full).unwrap();
+            let ActuationOperationV1::ActivateStagedSource(op2) = &translated_full.operations[0]
+            else {
+                panic!("expected ActivateStagedSource");
+            };
+            assert_eq!(op2.supersede_logical_id.as_deref(), Some("doc:v1"));
+            assert_eq!(op2.expected_superseded_revision_id.as_deref(), Some("rev:v1"));
+            assert_eq!(op2.reason.as_deref(), Some("cutover"));
+            assert!(!op2.require_embedded);
+
+            let assert_act_err = |payload: &str, reason: &str, path: &str| {
+                let req = json.call_method1("loads", (payload,)).unwrap();
+                let err = translate_actuation_request(&req).unwrap_err();
+                assert!(err.is_instance_of::<ActuationError>(py));
+                assert_eq!(
+                    err.value(py).getattr("reason").unwrap().extract::<String>().unwrap(),
+                    reason
+                );
+                assert_eq!(
+                    err.value(py).getattr("field_path").unwrap().extract::<String>().unwrap(),
+                    path
+                );
+            };
+            // Explicit null / non-bool int on require_embedded -> ActuationError
+            assert_act_err(
+                r#"{"schema_version":1,"operation_id":"op-1","operations":[{"type":"activate_staged_source","staged_logical_id":"doc:v2","expected_staged_revision_id":"rev:v2","require_embedded":null}]}"#,
+                "field_type_invalid",
+                "/operations/0/requireEmbedded",
+            );
+            assert_act_err(
+                r#"{"schema_version":1,"operation_id":"op-2","operations":[{"type":"activate_staged_source","staged_logical_id":"doc:v2","expected_staged_revision_id":"rev:v2","require_embedded":1}]}"#,
+                "field_type_invalid",
+                "/operations/0/requireEmbedded",
+            );
+            // Unpaired supersede fields -> field_missing on missing partner
+            assert_act_err(
+                r#"{"schema_version":1,"operation_id":"op-3","operations":[{"type":"activate_staged_source","staged_logical_id":"doc:v2","expected_staged_revision_id":"rev:v2","supersede_logical_id":"doc:v1"}]}"#,
+                "field_missing",
+                "/operations/0/expectedSupersededRevisionId",
+            );
+            assert_act_err(
+                r#"{"schema_version":1,"operation_id":"op-4","operations":[{"type":"activate_staged_source","staged_logical_id":"doc:v2","expected_staged_revision_id":"rev:v2","expected_superseded_revision_id":"rev:v1"}]}"#,
+                "field_missing",
+                "/operations/0/supersedeLogicalId",
+            );
+            // Unknown key -> unknown_field
+            assert_act_err(
+                r#"{"schema_version":1,"operation_id":"op-5","operations":[{"type":"activate_staged_source","staged_logical_id":"doc:v2","expected_staged_revision_id":"rev:v2","bogus_key":true}]}"#,
+                "unknown_field",
+                "/operations/0/bogusKey",
+            );
+        });
+    }
 }

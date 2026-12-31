@@ -60,6 +60,9 @@ export type CompactReport = NativeCompactReport;
 /** WAL replication coordination mode (`ADR-0.8.38 #109`). */
 export type WalReplicationMode = "standard" | "external_litestream";
 
+/** Persisted vector retention mode (`ADR-0.8.40 #116`). */
+export type VectorRetentionMode = "all_revisions" | "active_only";
+
 /** Point-in-time non-SQLite `stat("-wal")` health snapshot returned by {@link Engine.status}. */
 export type EngineStatus = NativeEngineStatus;
 
@@ -121,6 +124,12 @@ import { SearchExpandResult, GraphEvidenceResolveRequestV1, ResolvedGraphEvidenc
 export interface EngineConfig {
   /** Persisted scheduling. Unset honors reopen policy; new stores default autonomous. */
   readonly physicalErasurePolicy?: "autonomous" | "explicit_maintenance";
+  /**
+   * Persisted vector retention mode (`ADR-0.8.40 #116`). `undefined` resolves
+   * to `"all_revisions"` on fresh creation and honors the persisted mode on
+   * reopen. Explicit mismatch fails closed with `InvalidArgumentError`.
+   */
+  readonly vectorRetention?: VectorRetentionMode;
   /**
    * WAL durability sync mode (`ADR-0.8.32`). `undefined` resolves to `"normal"`
    * (`PRAGMA synchronous = NORMAL`); `"full"` sets `PRAGMA synchronous = FULL`.
@@ -329,6 +338,7 @@ export const ENGINE_CONFIG_LIMITS = {
 
 const ENGINE_CONFIG_STRINGS = {
   physicalErasurePolicy: ["autonomous", "explicit_maintenance"],
+  vectorRetention: ["all_revisions", "active_only"],
   syncMode: ["normal", "full"],
   walReplicationMode: ["standard", "external_litestream"],
   cudaPool: ["auto", "on", "off"],
@@ -392,7 +402,7 @@ export interface EngineOpenOptions {
    * Under the 0.8.36 `H2` carve-out (ADR-0.8.36 #105), default SDK builds do
    * not link `sqlite-vec`, so `< 41` legacy stores fail closed with
    * `IncompatibleSchemaVersionError` and must be upgraded once via
-   * `fathomdb migrate`; already-current Schema `41` stores succeed as a no-op.
+   * `fathomdb migrate`; already-current Schema `42` stores succeed as a no-op.
    */
   migrate?: boolean;
   /**
@@ -572,6 +582,11 @@ export class Engine {
   /** Return persisted scheduling honored by this open incarnation. */
   physicalErasurePolicy(): PhysicalErasurePolicy {
     return interceptSync(() => this.#native.physicalErasurePolicy()) as PhysicalErasurePolicy;
+  }
+
+  /** Return persisted vector retention mode honored by this open store (`ADR-0.8.40 #116`). */
+  vectorRetention(): VectorRetentionMode {
+    return interceptSync(() => this.#native.vectorRetention()) as VectorRetentionMode;
   }
 
   /** Acquire exclusive service admission; wait does not limit active SQLite commands. */

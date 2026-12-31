@@ -716,6 +716,7 @@ mod tests {
             collapse: Some(CanonicalCollapse { collapse_by: "doc_id".into(), max_per_group: 1 }),
             query_vector: None,
             property_predicates: Vec::new(),
+            include_properties: false,
         }
     }
 

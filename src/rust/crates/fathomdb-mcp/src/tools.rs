@@ -290,6 +290,11 @@ pub struct SearchArgs {
     #[serde(default, deserialize_with = "deserialize_search_view_flag")]
     #[schemars(with = "bool", default = "bool::default")]
     pub include_timings: Option<bool>,
+    /// Include bounded per-record inline typed `properties` on each hit.
+    /// Defaults to false. Null is invalid.
+    #[serde(default, deserialize_with = "deserialize_search_view_flag")]
+    #[schemars(with = "bool", default = "bool::default")]
+    pub include_properties: Option<bool>,
 }
 
 /// `fetch` arguments.
@@ -319,6 +324,11 @@ pub struct FetchArgs {
     /// Response budget in estimated tokens (bytes / 4), at least 256.
     #[schemars(range(min = 256))]
     pub max_tokens: Option<u64>,
+    /// Include bounded per-record inline typed `properties` on each returned record
+    /// (`refs` and `evidence_refs`; omitted for `graph_evidence_refs`). Defaults to false. Null is invalid.
+    #[serde(default, deserialize_with = "deserialize_search_view_flag")]
+    #[schemars(with = "bool", default = "bool::default")]
+    pub include_properties: Option<bool>,
     /// Include the `hints` sidecar of suggested next calls; defaults to the
     /// operator's `hints` setting.
     pub hints: Option<bool>,
@@ -370,6 +380,11 @@ pub struct ExpandArgs {
     pub cursor: Option<String>,
     /// Attach exact `graph_evidence_ref` and `terminal_edge_evidence_ref` handles per target.
     pub include_evidence_refs: Option<bool>,
+    /// Include bounded per-record inline typed `properties` on each target.
+    /// Defaults to false. Null is invalid.
+    #[serde(default, deserialize_with = "deserialize_search_view_flag")]
+    #[schemars(with = "bool", default = "bool::default")]
+    pub include_properties: Option<bool>,
     /// Response budget in estimated tokens (bytes / 4), at least 256.
     #[schemars(range(min = 256))]
     pub max_tokens: Option<u64>,
@@ -1188,6 +1203,15 @@ fn render_search(output: &SearchOutput) -> String {
         if let Some(ev) = &hit.evidence_ref {
             text.push_str(&format!(" ev={}", shape::quote(ev)));
         }
+        if let Some(props) = &hit.properties {
+            text.push_str(&format!(
+                " props={}",
+                serde_json::to_string(props).expect("properties serialize")
+            ));
+        }
+        if hit.properties_cut == Some(true) {
+            text.push_str(" props_cut");
+        }
         text.push_str(" | ");
         text.push_str(&hit.snippet.replace(['\r', '\n'], " "));
         if let Some(explain) = per_hit.and_then(|per_hit| per_hit.get(index)) {
@@ -1382,6 +1406,7 @@ fn search_page(
     per_hit: &[Option<&PerHitExplain>],
     offset: usize,
     highlights: bool,
+    include_properties: bool,
 ) -> Result<Vec<(Hit, u64, Option<PerHitOut>)>, ToolError> {
     // The engine returns one snippet per hit when asked; anything else is an
     // engine/adapter mismatch, not a page to shorten.
@@ -1412,6 +1437,8 @@ fn search_page(
                     )
                 })
                 .unwrap_or((None, None));
+            let (properties, properties_cut) =
+                shape::bound_properties(hit.properties.as_ref(), include_properties);
             (
                 Hit {
                     scored_bytes: snippet.scored_bytes,
@@ -1427,6 +1454,8 @@ fn search_page(
                     ce_score: hit.ce_score,
                     evidence_ref,
                     artifact_revision_id,
+                    properties,
+                    properties_cut,
                 },
                 hit.write_cursor,
                 per_hit,
@@ -1908,6 +1937,7 @@ async fn search_grouped(
         replay_orig_refs,
         offset,
         page_end,
+        canonical.include_properties,
     ) else {
         return Err(ToolError::bad_argument(
             "the grouped search response exceeds the 16 MiB request envelope",
@@ -1956,6 +1986,8 @@ async fn search_grouped(
             }
             None => (None, None),
         };
+        let (properties, properties_cut) =
+            shape::bound_properties(hit.properties.as_ref(), canonical.include_properties);
         page.push((
             Hit {
                 scored_bytes: snippet.scored_bytes,
@@ -1971,6 +2003,8 @@ async fn search_grouped(
                 ce_score: hit.ce_score,
                 evidence_ref,
                 artifact_revision_id,
+                properties,
+                properties_cut,
             },
             hit.write_cursor,
             per_hit,
@@ -2144,13 +2178,15 @@ pub(crate) async fn search(ctx: &Ctx<'_>, arguments: Map<String, Value>) -> Outc
                 && args.query_vector.is_none()
                 && args.property_predicates.is_none()
                 && args.include_timings.is_none()
+                && args.include_properties.is_none()
                 && args.explain.is_none()
                 && args.freeze.is_none()
                 && args.frozen_context.is_none();
             if !only_paging {
                 return Err(ToolError::bad_argument(
                     "a continuation call takes only store, continuation, max_tokens, hints \
-                     and highlights",
+                     and highlights; query, view, filter, include_properties, and include_timings \
+                     come from the initial search",
                 ));
             }
             let entry = ctx
@@ -2268,6 +2304,7 @@ pub(crate) async fn search(ctx: &Ctx<'_>, arguments: Map<String, Value>) -> Outc
                 }),
                 query_vector: canonical_qv,
                 property_predicates: canonical_predicates,
+                include_properties: args.include_properties.unwrap_or(false),
             };
             let instant = reused_frozen
                 .as_ref()
@@ -2481,6 +2518,7 @@ pub(crate) async fn search(ctx: &Ctx<'_>, arguments: Map<String, Value>) -> Outc
         &per_hit,
         offset,
         args.highlights.unwrap_or(false),
+        canonical.include_properties,
     )?;
     let canonical_json = serde_json::to_string(&canonical).expect("serializes");
     let trace = run.explanation.as_ref().map(|ex| trace_out(ex, include_timings));
@@ -2578,6 +2616,15 @@ fn render_fetch(output: &FetchOutput) -> String {
                 if let Some(rev) = &record.artifact_revision_id {
                     text.push_str(&format!(" rev={}", shape::quote(rev)));
                 }
+                if let Some(props) = &record.properties {
+                    text.push_str(&format!(
+                        " props={}",
+                        serde_json::to_string(props).expect("properties serialize")
+                    ));
+                }
+                if record.properties_cut == Some(true) {
+                    text.push_str(" props_cut");
+                }
                 text.push('\n');
                 text.push_str(&record.body);
                 text.push('\n');
@@ -2607,7 +2654,13 @@ enum FetchEvidenceExec {
     Ok { visibility: VisibilityStateV1, slots: Vec<ResolvedFetchSlot> },
 }
 
-fn plain_record(kind: String, body: String, body_cut: bool) -> RecordOut {
+fn plain_record(
+    kind: String,
+    body: String,
+    body_cut: bool,
+    properties: Option<BTreeMap<String, Value>>,
+    properties_cut: Option<bool>,
+) -> RecordOut {
     RecordOut {
         kind,
         body,
@@ -2620,6 +2673,8 @@ fn plain_record(kind: String, body: String, body_cut: bool) -> RecordOut {
         canonical_source_hash: None,
         artifact_class: None,
         source_lifecycle_state: None,
+        properties,
+        properties_cut,
     }
 }
 
@@ -2666,6 +2721,7 @@ async fn fetch_evidence(ctx: &Ctx<'_>, store: &str, args: FetchArgs, max_tokens:
 
     let guard = ctx.acquire(store, ctx.deadline()).await?;
     let frozen_ctx = entry.context;
+    let include_properties = args.include_properties.unwrap_or(false);
     let resolver_hooks = ctx.shared.hooks.clone();
     let (answered, exec) = bridge::call(
         guard,
@@ -2715,29 +2771,44 @@ async fn fetch_evidence(ctx: &Ctx<'_>, store: &str, args: FetchArgs, max_tokens:
                     for (idx, item) in valid_indices.into_iter().zip(items) {
                         let reference = ev_refs[idx].clone();
                         let slot = match item {
-                            EvidenceResolveManyItemV1::Resolved(ev) => ResolvedFetchSlot {
-                                reference,
-                                record: Some(RecordOut {
-                                    kind: ev.projection_origin.artifact_class.as_str().to_string(),
-                                    body: ev.canonical_source_body,
-                                    body_cut: false,
-                                    artifact_revision_id: Some(ev.artifact_revision_id),
-                                    source_id: Some(ev.source_id),
-                                    source_version_id: Some(ev.source_version_id),
-                                    source_revision_id: Some(ev.source_revision_id),
-                                    evidence_text: Some(ev.evidence_text),
-                                    canonical_source_hash: Some(
-                                        ev.canonical_source_hash.digest_hex().to_string(),
-                                    ),
-                                    artifact_class: Some(
-                                        ev.projection_origin.artifact_class.as_str().to_string(),
-                                    ),
-                                    source_lifecycle_state: Some(
-                                        ev.source_lifecycle_state.as_str().to_string(),
-                                    ),
-                                }),
-                                error: None,
-                            },
+                            EvidenceResolveManyItemV1::Resolved(ev) => {
+                                let (properties, properties_cut) = shape::bound_properties(
+                                    ev.properties.as_ref(),
+                                    include_properties,
+                                );
+                                ResolvedFetchSlot {
+                                    reference,
+                                    record: Some(RecordOut {
+                                        kind: ev
+                                            .projection_origin
+                                            .artifact_class
+                                            .as_str()
+                                            .to_string(),
+                                        body: ev.canonical_source_body,
+                                        body_cut: false,
+                                        artifact_revision_id: Some(ev.artifact_revision_id),
+                                        source_id: Some(ev.source_id),
+                                        source_version_id: Some(ev.source_version_id),
+                                        source_revision_id: Some(ev.source_revision_id),
+                                        evidence_text: Some(ev.evidence_text),
+                                        canonical_source_hash: Some(
+                                            ev.canonical_source_hash.digest_hex().to_string(),
+                                        ),
+                                        artifact_class: Some(
+                                            ev.projection_origin
+                                                .artifact_class
+                                                .as_str()
+                                                .to_string(),
+                                        ),
+                                        source_lifecycle_state: Some(
+                                            ev.source_lifecycle_state.as_str().to_string(),
+                                        ),
+                                        properties,
+                                        properties_cut,
+                                    }),
+                                    error: None,
+                                }
+                            }
                             EvidenceResolveManyItemV1::Refused(err) => ResolvedFetchSlot {
                                 reference,
                                 record: None,
@@ -2810,6 +2881,8 @@ async fn fetch_evidence(ctx: &Ctx<'_>, store: &str, args: FetchArgs, max_tokens:
                                 source_lifecycle_state: Some(
                                     ev.source_lifecycle_state.as_str().to_string(),
                                 ),
+                                properties: None,
+                                properties_cut: None,
                             }),
                             error: None,
                         });
@@ -2968,19 +3041,46 @@ pub(crate) async fn fetch(ctx: &Ctx<'_>, arguments: Map<String, Value>) -> Outco
         })
         .await?;
     let state = state_for(ctx, &answered, &visibility);
+    let include_properties = args.include_properties.unwrap_or(false);
     let mut records = records.into_iter();
-    // (reference, kind, body, error) in request order.
-    let mut resolved: Vec<(String, Option<String>, Option<ToolError>)> = Vec::new();
+    struct ResolvedPlainSlot {
+        reference: String,
+        kind: Option<String>,
+        properties: Option<BTreeMap<String, Value>>,
+        properties_cut: Option<bool>,
+        error: Option<ToolError>,
+    }
+    let mut resolved: Vec<ResolvedPlainSlot> = Vec::new();
     let mut bodies: Vec<(String, bool)> = Vec::new();
     for (reference, slot) in args.refs.iter().zip(slots) {
         match slot {
-            Slot::Error(error) => resolved.push((reference.clone(), None, Some(error))),
+            Slot::Error(error) => resolved.push(ResolvedPlainSlot {
+                reference: reference.clone(),
+                kind: None,
+                properties: None,
+                properties_cut: None,
+                error: Some(error),
+            }),
             Slot::Record(_) => match records.next().flatten() {
                 Some(record) => {
-                    resolved.push((reference.clone(), Some(record.kind), None));
+                    let (properties, properties_cut) =
+                        shape::bound_properties(record.properties.as_ref(), include_properties);
+                    resolved.push(ResolvedPlainSlot {
+                        reference: reference.clone(),
+                        kind: Some(record.kind),
+                        properties,
+                        properties_cut,
+                        error: None,
+                    });
                     bodies.push((record.body, false));
                 }
-                None => resolved.push((reference.clone(), None, Some(ToolError::not_found()))),
+                None => resolved.push(ResolvedPlainSlot {
+                    reference: reference.clone(),
+                    kind: None,
+                    properties: None,
+                    properties_cut: None,
+                    error: Some(ToolError::not_found()),
+                }),
             },
         }
     }
@@ -2991,8 +3091,8 @@ pub(crate) async fn fetch(ctx: &Ctx<'_>, arguments: Map<String, Value>) -> Outco
             let mut cut = bodies.iter().map(|(_, cut)| *cut);
             let refs = resolved
                 .iter()
-                .filter(|(_, kind, _)| kind.is_some())
-                .map(|(reference, _, _)| reference.as_str())
+                .filter(|slot| slot.kind.is_some())
+                .map(|slot| slot.reference.as_str())
                 .filter(|_| cut.next().unwrap_or(false));
             hints::body_cut(refs, uncut_whole.get()).into_iter().collect()
         } else {
@@ -3001,16 +3101,22 @@ pub(crate) async fn fetch(ctx: &Ctx<'_>, arguments: Map<String, Value>) -> Outco
         let mut bodies = bodies.iter();
         let items = resolved
             .iter()
-            .map(|(reference, kind, error)| match (kind, error) {
+            .map(|slot| match (&slot.kind, &slot.error) {
                 (Some(kind), _) => {
                     let (body, body_cut) = bodies.next().cloned().unwrap_or_default();
                     FetchItem::Record {
-                        reference: reference.clone(),
-                        record: plain_record(kind.clone(), body, body_cut),
+                        reference: slot.reference.clone(),
+                        record: plain_record(
+                            kind.clone(),
+                            body,
+                            body_cut,
+                            slot.properties.clone(),
+                            slot.properties_cut,
+                        ),
                     }
                 }
                 (None, error) => FetchItem::Error {
-                    reference: reference.clone(),
+                    reference: slot.reference.clone(),
                     error: error.clone().unwrap_or_else(ToolError::internal),
                 },
             })
@@ -3119,6 +3225,15 @@ fn render_expand(output: &ExpandOutput) -> String {
         if let Some(ev) = &target.graph_evidence_ref {
             text.push_str(&format!(" ev={}", shape::quote(ev)));
         }
+        if let Some(props) = &target.properties {
+            text.push_str(&format!(
+                " props={}",
+                serde_json::to_string(props).expect("properties serialize")
+            ));
+        }
+        if target.properties_cut == Some(true) {
+            text.push_str(" props_cut");
+        }
         text.push_str(" | ");
         text.push_str(&target.body.replace(['\r', '\n'], " "));
     }
@@ -3165,6 +3280,7 @@ pub(crate) async fn expand(ctx: &Ctx<'_>, arguments: Map<String, Value>) -> Outc
         DirectionArg::Both => TraversalDirection::Both,
     };
     let include_evidence = args.include_evidence_refs.unwrap_or(false);
+    let include_properties = args.include_properties.unwrap_or(false);
     let edge_preds = match &args.edge_predicates {
         Some(raw) => validate_property_predicate_list(raw)?,
         None => Vec::new(),
@@ -3375,6 +3491,11 @@ pub(crate) async fn expand(ctx: &Ctx<'_>, arguments: Map<String, Value>) -> Outc
         .iter()
         .map(|target| IdSpace::logical(target.logical_id.clone()).to_prefixed())
         .collect();
+    let target_properties: Vec<_> = result
+        .targets
+        .iter()
+        .map(|target| shape::bound_properties(target.properties.as_ref(), include_properties))
+        .collect();
     let build = |bodies: &[(String, bool)], kept: usize| -> ExpandOutput {
         let hints = if with_hints {
             let refs = references[..kept]
@@ -3423,6 +3544,7 @@ pub(crate) async fn expand(ctx: &Ctx<'_>, arguments: Map<String, Value>) -> Outc
                 .zip(&references)
                 .map(|(((index, target), (body, body_cut)), reference)| {
                     let ev = evidence_by_idx.get(&index).copied();
+                    let (properties, properties_cut) = target_properties[index].clone();
                     Target {
                         reference: reference.clone(),
                         kind: target.kind.clone(),
@@ -3437,6 +3559,8 @@ pub(crate) async fn expand(ctx: &Ctx<'_>, arguments: Map<String, Value>) -> Outc
                             .map(|e| e.terminal_edge_artifact_revision_id.as_str().to_string()),
                         terminal_edge_evidence_ref: ev
                             .map(|e| e.terminal_edge_evidence_ref.as_str().to_string()),
+                        properties,
+                        properties_cut,
                     }
                 })
                 .collect(),
@@ -3457,7 +3581,7 @@ pub(crate) async fn expand(ctx: &Ctx<'_>, arguments: Map<String, Value>) -> Outc
             .zip(&references)
             .map(|(target, reference)| FetchItem::Record {
                 reference: reference.clone(),
-                record: plain_record(target.kind.clone(), target.body.clone(), false),
+                record: plain_record(target.kind.clone(), target.body.clone(), false, None, None),
             })
             .collect(),
         hints: vec![],
@@ -3694,7 +3818,7 @@ mod degradation_tests {
         assert!(result.snippets.is_none(), "precondition: no snippets were requested");
         let run = SearchRun::from_result(result);
         let per_hit = vec![None; run.hits.len()];
-        let page = search_page(&run, None, &per_hit, 0, false);
+        let page = search_page(&run, None, &per_hit, 0, false, false);
         assert!(
             matches!(&page, Err(error) if error.code == "internal"),
             "{:?}",
@@ -3803,6 +3927,8 @@ mod compact_render_tests {
                 ce_score: Some(0.987654),
                 evidence_ref: None,
                 artifact_revision_id: None,
+                properties: None,
+                properties_cut: None,
             }],
             completeness: crate::output::Completeness::Complete,
             verdict: None,
@@ -4046,7 +4172,7 @@ mod compact_render_tests {
         ) {
             let body = chars.into_iter().collect::<String>();
             let output = FetchOutput { envelope:envelope("s",1,0,None,Vec::new(),100000),
-                items:vec![FetchItem::Record {reference:"l:a".into(),record:plain_record("note".into(),body.clone(),body.trim().is_empty())}],hints:Vec::new() };
+                items:vec![FetchItem::Record {reference:"l:a".into(),record:plain_record("note".into(),body.clone(),body.trim().is_empty(),None,None)}],hints:Vec::new() };
             let text = render_fetch(&output);
             let (_, framed) = text.split_once('\n').unwrap();
             let (header, framed) = framed.split_once('\n').expect("record header then verbatim body");
@@ -4115,6 +4241,7 @@ mod compact_render_tests {
                 terminal_edge_kind:"link".into(),body:chars.iter().collect(),body_cut:false,
                 artifact_revision_id:None,graph_evidence_ref:None,
                 terminal_edge_artifact_revision_id:None,terminal_edge_evidence_ref:None,
+                properties:None,properties_cut:None,
             }).collect::<Vec<_>>();
             let output = ExpandOutput {envelope:envelope("s",1,0,None,Vec::new(),100000),targets,
                 complete:true,bound:None,truncation_reason:None,next_cursor:None,frozen_context:None,hints:Vec::new()};

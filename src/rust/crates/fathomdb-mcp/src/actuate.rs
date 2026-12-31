@@ -13,8 +13,8 @@
 use std::collections::BTreeMap;
 
 use fathomdb_sdk::{
-    read, ActuationBatchV1, ActuationOperationV1, ActuationOutcomeV1, ActuationReceiptV1,
-    ActuationRefusalReasonV1, ArtifactRevisionId, CanonicalHash, InitialState,
+    read, ActivateStagedSourceV1, ActuationBatchV1, ActuationOperationV1, ActuationOutcomeV1,
+    ActuationReceiptV1, ActuationRefusalReasonV1, ArtifactRevisionId, CanonicalHash, InitialState,
     LatestStateActuationV1, LifecycleActuationV1, LifecycleState, PropertyMap, PropertyValue,
     ProvenancedEdgeV1, ProvenancedNodeV1, SourceDependencyRegistrationV1, SourceId, SourceLocator,
     SourceRevisionId, SourceVersionId, VisibilityStateV1, WriteProvenanceV1,
@@ -57,6 +57,10 @@ pub(crate) const FORBIDDEN_TOOL_NAMES: &[&str] = &[
 /// Forbidden bulk / non-strict flags refused inside actuation payloads (`AC32-MCP-SAFETY-05`).
 const FORBIDDEN_OP_KEYS: &[&str] =
     &["bulk", "non_strict", "endpoint_validation", "allow_dangling_edges", "raw_sql", "sql"];
+
+fn default_require_embedded() -> bool {
+    true
+}
 
 /// Schema-only view of one strict-only actuation operation for `inputSchema` generation.
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -126,6 +130,16 @@ pub enum ActuateOpSchema {
         collection: String,
         record_key: String,
         payload_json: String,
+    },
+    ActivateStagedSource {
+        staged_logical_id: String,
+        expected_staged_revision_id: String,
+        supersede_logical_id: Option<String>,
+        expected_superseded_revision_id: Option<String>,
+        reason: Option<String>,
+        #[serde(default)]
+        #[schemars(with = "bool", default = "default_require_embedded")]
+        require_embedded: Option<bool>,
     },
 }
 
@@ -321,6 +335,9 @@ fn map_refusal(receipt: &ActuationReceiptV1, visibility: &VisibilityStateV1) -> 
         return ToolError::not_found();
     }
     if receipt.reason_codes.contains(&ActuationRefusalReasonV1::LifecycleRefused) {
+        if receipt.refused_field_path.as_deref().is_some_and(|p| p.ends_with("/requireEmbedded")) {
+            return ToolError::staged_not_embedded();
+        }
         return ToolError::lifecycle_conflict();
     }
     ToolError::bad_argument(
@@ -387,6 +404,7 @@ pub(crate) fn parse_operation(
         "register_source_dependency" => parse_register_dependency(obj),
         "transition_lifecycle" => parse_transition_lifecycle(obj),
         "put_latest_state" => parse_put_latest_state(obj, policy),
+        "activate_staged_source" => parse_activate_staged_source(obj),
         _ => Err(ToolError::bad_argument("unsupported actuation operation variant")),
     }
 }
@@ -741,6 +759,62 @@ fn parse_put_latest_state(
     Ok(ActuationOperationV1::PutLatestState(op))
 }
 
+fn parse_activate_staged_source(
+    obj: &Map<String, Value>,
+) -> Result<ActuationOperationV1, ToolError> {
+    reject_unknown_op_keys(
+        obj,
+        &[
+            "op",
+            "staged_logical_id",
+            "expected_staged_revision_id",
+            "supersede_logical_id",
+            "expected_superseded_revision_id",
+            "reason",
+            "require_embedded",
+        ],
+    )?;
+    let staged_logical_id = strip_logical_prefix(req_str(obj, "staged_logical_id")?)?;
+    let expected_staged_revision_id = req_str(obj, "expected_staged_revision_id")?;
+    let mut op = ActivateStagedSourceV1::new(staged_logical_id, expected_staged_revision_id)
+        .map_err(|_| {
+            ToolError::bad_argument("invalid staged_logical_id or expected_staged_revision_id")
+        })?;
+    let supersede_logical_id =
+        opt_str(obj, "supersede_logical_id")?.map(strip_logical_prefix).transpose()?;
+    let expected_superseded_revision_id = opt_str(obj, "expected_superseded_revision_id")?;
+    match (supersede_logical_id, expected_superseded_revision_id) {
+        (Some(sup_id), Some(sup_rev)) => {
+            op = op.with_supersede(sup_id, sup_rev).map_err(|_| {
+                ToolError::bad_argument(
+                    "invalid supersede_logical_id or expected_superseded_revision_id",
+                )
+            })?;
+        }
+        (None, None) => {}
+        _ => {
+            return Err(ToolError::bad_argument(
+                "supersede_logical_id and expected_superseded_revision_id must be provided together",
+            ));
+        }
+    }
+    if let Some(reason) = opt_str(obj, "reason")? {
+        op = op.with_reason(reason);
+    }
+    match obj.get("require_embedded") {
+        None => {}
+        Some(Value::Bool(v)) => {
+            op = op.with_require_embedded(*v);
+        }
+        Some(_) => {
+            return Err(ToolError::bad_argument(
+                "require_embedded must be a boolean (null is invalid)",
+            ));
+        }
+    }
+    Ok(ActuationOperationV1::ActivateStagedSource(op))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -788,5 +862,71 @@ mod tests {
             parse_transition_lifecycle(nul_logical.as_object().unwrap()).is_err(),
             "NUL byte in logical_id must be rejected by strip_logical_prefix"
         );
+    }
+
+    #[test]
+    fn parse_activate_staged_source_strips_prefixes_defaults_true_and_rejects_null() {
+        let minimal = json!({
+            "op": "activate_staged_source",
+            "staged_logical_id": "l:doc:v2",
+            "expected_staged_revision_id": "rev:v2"
+        });
+        match parse_activate_staged_source(minimal.as_object().unwrap()).unwrap() {
+            ActuationOperationV1::ActivateStagedSource(op) => {
+                assert_eq!(op.staged_logical_id, "doc:v2");
+                assert_eq!(op.expected_staged_revision_id, "rev:v2");
+                assert_eq!(op.supersede_logical_id, None);
+                assert_eq!(op.expected_superseded_revision_id, None);
+                assert_eq!(op.reason, None);
+                assert!(op.require_embedded, "omitted require_embedded must default to true");
+            }
+            other => panic!("unexpected variant: {other:?}"),
+        }
+
+        let full = json!({
+            "op": "activate_staged_source",
+            "staged_logical_id": "l:doc:v2",
+            "expected_staged_revision_id": "rev:v2",
+            "supersede_logical_id": "l:doc:v1",
+            "expected_superseded_revision_id": "rev:v1",
+            "reason": "cutover",
+            "require_embedded": false
+        });
+        match parse_activate_staged_source(full.as_object().unwrap()).unwrap() {
+            ActuationOperationV1::ActivateStagedSource(op) => {
+                assert_eq!(op.staged_logical_id, "doc:v2");
+                assert_eq!(op.supersede_logical_id.as_deref(), Some("doc:v1"));
+                assert_eq!(op.expected_superseded_revision_id.as_deref(), Some("rev:v1"));
+                assert_eq!(op.reason.as_deref(), Some("cutover"));
+                assert!(!op.require_embedded);
+            }
+            other => panic!("unexpected variant: {other:?}"),
+        }
+
+        for bad in [
+            json!({
+                "op": "activate_staged_source",
+                "staged_logical_id": "doc:v2",
+                "expected_staged_revision_id": "rev:v2",
+                "require_embedded": null
+            }),
+            json!({
+                "op": "activate_staged_source",
+                "staged_logical_id": "doc:v2",
+                "expected_staged_revision_id": "rev:v2",
+                "supersede_logical_id": "doc:v1"
+            }),
+            json!({
+                "op": "activate_staged_source",
+                "staged_logical_id": "doc:v2",
+                "expected_staged_revision_id": "rev:v2",
+                "extra": 1
+            }),
+        ] {
+            assert!(
+                parse_activate_staged_source(bad.as_object().unwrap()).is_err(),
+                "must reject {bad}"
+            );
+        }
     }
 }

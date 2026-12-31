@@ -277,6 +277,12 @@ impl Engine {
         self.inner.is_readonly()
     }
 
+    /// Return the persisted vector retention mode honored by this open store (`ADR-0.8.40 #116`).
+    #[napi]
+    pub fn vector_retention(&self) -> Result<String> {
+        Ok(self.inner.vector_retention().as_str().to_owned())
+    }
+
     /// Queue immutable intent without changing read visibility.
     #[napi(ts_return_type = "Promise<unknown>")]
     pub fn queue_physical_erasure(

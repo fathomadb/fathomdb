@@ -60,6 +60,7 @@ from fathomdb.errors import (
 )
 from fathomdb.filter import Filter
 from fathomdb.types import (
+    ActivateStagedSourceActuationV1,
     ActuationBatchV1,
     ActuationOperationV1,
     ActuationReceiptV1,
@@ -225,6 +226,7 @@ from fathomdb.types import (
 )
 
 __all__ = [
+    "ActivateStagedSourceActuationV1",
     "ActuationBatchV1",
     "ActuationOperationV1",
     "ActuationReceiptV1",

@@ -29,6 +29,7 @@ impl Engine {
                         }
                     },
                 ),
+                vector_retention: requested.vector_retention.map(|mode| mode.as_str().to_string()),
                 sync_mode: requested.sync_mode.map(|mode| mode.as_str().to_string()),
                 wal_replication_mode: requested
                     .wal_replication_mode
@@ -859,5 +860,166 @@ mod tests {
         assert_eq!(mapped[0].built_major, 12);
         assert_eq!(mapped[1].path, None);
         assert!(CudaDeviceInfo::from_rust(&base).cuda_libraries.is_empty());
+    }
+
+    #[test]
+    fn slice50_vector_retention_and_activate_staged_source_translation() {
+        // 1. EngineConfig vector_retention parsing & rejection.
+        let mut cfg = EngineConfig {
+            physical_erasure_policy: None,
+            vector_retention: Some("active_only".to_string()),
+            sync_mode: None,
+            wal_replication_mode: None,
+            embedder_pool_size: None,
+            scheduler_runtime_threads: None,
+            provenance_row_cap: None,
+            embedder_call_timeout_ms: None,
+            slow_threshold_ms: None,
+            cuda_pool: None,
+            cuda_pool_max_size: None,
+            cuda_pool_release_threshold: None,
+            query_stop_words: None,
+            scope_policy: None,
+        };
+        assert_eq!(
+            cfg.into_rust().unwrap().vector_retention,
+            Some(fathomdb_engine::VectorRetentionMode::ActiveOnly)
+        );
+        cfg = EngineConfig {
+            physical_erasure_policy: None,
+            vector_retention: Some("bogus".to_string()),
+            sync_mode: None,
+            wal_replication_mode: None,
+            embedder_pool_size: None,
+            scheduler_runtime_threads: None,
+            provenance_row_cap: None,
+            embedder_call_timeout_ms: None,
+            slow_threshold_ms: None,
+            cuda_pool: None,
+            cuda_pool_max_size: None,
+            cuda_pool_release_threshold: None,
+            query_stop_words: None,
+            scope_policy: None,
+        };
+        let bad_err = cfg.into_rust().unwrap_err();
+        let envelope: JsonValue = serde_json::from_str(&bad_err.reason).unwrap();
+        assert_eq!(envelope["code"], CODE_INVALID_ARGUMENT);
+
+        // 2. activate_staged_source translation: defaults, supersede, strict bool/key validation.
+        let req_default = json!({
+            "schemaVersion": 1,
+            "operationId": "s50-napi-act-1",
+            "operations": [{
+                "type": "activate_staged_source",
+                "stagedLogicalId": "doc:v2",
+                "expectedStagedRevisionId": "rev:v2"
+            }]
+        });
+        let translated = translate_actuation_request(&req_default).unwrap();
+        let ActuationOperationV1::ActivateStagedSource(op) = &translated.operations[0] else {
+            panic!("expected ActivateStagedSource");
+        };
+        assert_eq!(op.staged_logical_id, "doc:v2");
+        assert_eq!(op.expected_staged_revision_id, "rev:v2");
+        assert_eq!(op.supersede_logical_id, None);
+        assert_eq!(op.expected_superseded_revision_id, None);
+        assert_eq!(op.reason, None);
+        assert!(op.require_embedded);
+
+        let req_full = json!({
+            "schemaVersion": 1,
+            "operationId": "s50-napi-act-2",
+            "operations": [{
+                "type": "activate_staged_source",
+                "stagedLogicalId": "doc:v2",
+                "expectedStagedRevisionId": "rev:v2",
+                "supersedeLogicalId": "doc:v1",
+                "expectedSupersededRevisionId": "rev:v1",
+                "reason": "cutover",
+                "requireEmbedded": false
+            }]
+        });
+        let translated_full = translate_actuation_request(&req_full).unwrap();
+        let ActuationOperationV1::ActivateStagedSource(op2) = &translated_full.operations[0] else {
+            panic!("expected ActivateStagedSource");
+        };
+        assert_eq!(op2.supersede_logical_id.as_deref(), Some("doc:v1"));
+        assert_eq!(op2.expected_superseded_revision_id.as_deref(), Some("rev:v1"));
+        assert_eq!(op2.reason.as_deref(), Some("cutover"));
+        assert!(!op2.require_embedded);
+
+        // Explicit null / non-bool on requireEmbedded -> ActuationError
+        assert_actuation_input_error(
+            &json!({
+                "schemaVersion": 1,
+                "operationId": "op-1",
+                "operations": [{
+                    "type": "activate_staged_source",
+                    "stagedLogicalId": "doc:v2",
+                    "expectedStagedRevisionId": "rev:v2",
+                    "requireEmbedded": null
+                }]
+            }),
+            "field_type_invalid",
+            "/operations/0/requireEmbedded",
+        );
+        assert_actuation_input_error(
+            &json!({
+                "schemaVersion": 1,
+                "operationId": "op-2",
+                "operations": [{
+                    "type": "activate_staged_source",
+                    "stagedLogicalId": "doc:v2",
+                    "expectedStagedRevisionId": "rev:v2",
+                    "requireEmbedded": 1
+                }]
+            }),
+            "field_type_invalid",
+            "/operations/0/requireEmbedded",
+        );
+        // Unpaired supersede fields -> field_missing
+        assert_actuation_input_error(
+            &json!({
+                "schemaVersion": 1,
+                "operationId": "op-3",
+                "operations": [{
+                    "type": "activate_staged_source",
+                    "stagedLogicalId": "doc:v2",
+                    "expectedStagedRevisionId": "rev:v2",
+                    "supersedeLogicalId": "doc:v1"
+                }]
+            }),
+            "field_missing",
+            "/operations/0/expectedSupersededRevisionId",
+        );
+        assert_actuation_input_error(
+            &json!({
+                "schemaVersion": 1,
+                "operationId": "op-4",
+                "operations": [{
+                    "type": "activate_staged_source",
+                    "stagedLogicalId": "doc:v2",
+                    "expectedStagedRevisionId": "rev:v2",
+                    "expectedSupersededRevisionId": "rev:v1"
+                }]
+            }),
+            "field_missing",
+            "/operations/0/supersedeLogicalId",
+        );
+        // Unknown key -> unknown_field
+        assert_actuation_input_error(
+            &json!({
+                "schemaVersion": 1,
+                "operationId": "op-5",
+                "operations": [{
+                    "type": "activate_staged_source",
+                    "stagedLogicalId": "doc:v2",
+                    "expectedStagedRevisionId": "rev:v2",
+                    "bogusKey": true
+                }]
+            }),
+            "unknown_field",
+            "/operations/0/bogusKey",
+        );
     }
 }

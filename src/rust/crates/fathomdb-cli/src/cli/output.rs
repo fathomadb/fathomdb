@@ -10,7 +10,7 @@ use fathomdb::{
     ExciseRecordReport, ExciseReport, Finding, HistogramSnapshot, IntegrityReport,
     MeanRecomputeReport, MetricsSnapshot, OrphanProvenanceReport, PendingErasure, RebuildKind,
     RebuildReport, SafeExportArtifact, SchemaObject, Section, TraceReport, TruncateWalReport,
-    TruncateWalStatus, VerifyEmbedderReport, VerifyEmbedderStatus,
+    TruncateWalStatus, VectorRetentionMode, VerifyEmbedderReport, VerifyEmbedderStatus,
 };
 use serde_json::{json, Value};
 
@@ -684,12 +684,16 @@ pub(crate) fn orphan_provenance_report_json(r: &OrphanProvenanceReport) -> Value
     })
 }
 
-pub(crate) fn dump_profile_report_json(r: &DumpProfileReport) -> Value {
+pub(crate) fn dump_profile_report_json(
+    r: &DumpProfileReport,
+    vector_retention: VectorRetentionMode,
+) -> Value {
     json!({
         "verb": "dump-profile",
         "embedder_identity": r.embedder_identity,
         "embedder_dimension": r.embedder_dimension,
         "vectorized_kinds": r.vectorized_kinds,
+        "vector_retention": vector_retention.as_str(),
     })
 }
 

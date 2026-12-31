@@ -1,8 +1,8 @@
 ---
 title: TypeScript SDK Interface (fathomdb)
-date: 2026-12-23
-target_release: 0.8.39
-desc: Public contract of the TypeScript/Node fathomdb package and its TypeScript-specific deltas over shared capability contracts for 0.8.39
+date: 2026-12-31
+target_release: 0.8.40
+desc: Public contract of the TypeScript/Node fathomdb package and its TypeScript-specific deltas over shared capability contracts for 0.8.40
 blast_radius: src/rust/crates/fathomdb-napi/**; src/ts/src/**; src/ts/tests/**
 status: locked
 ---
@@ -68,16 +68,16 @@ owned by [`dev/interfaces/contracts/`](README.md):
     `asOfWriteCursor`) use canonical unsigned base-10 decimal strings;
     `asOfEpochMs` validates `Number.isSafeInteger`.
   - Day-2 maintenance report counters (`BackupReport.bytes`,
-    `CompactReport.{pageCountBefore, pageCountAfter, freelistBefore, freelistAfter, pagesReclaimed}`)
+    `CompactReport.{pageCountBefore, pageCountAfter, freelistBefore, freelistAfter, pagesReclaimed, vectorChunksCompacted}`)
     and `EngineStatus.{walBytes, walWarningThresholdBytes}` (bridged via
     saturating `u64 -> i64` in napi-rs) are IEEE-754 `number` values (exact up
     to `Number.MAX_SAFE_INTEGER = 2^53 - 1`).
 - **Open & CUDA diagnostics:**
   - `OpenReport` exposes `` `visibleCudaDevices: readonly CudaVisibleDevice[]` ``.
   - Forced CUDA is an open rejection, never a CPU report.
-  - `Engine.open(path, options?)` accepts `{ useDefaultEmbedder?, createIfMissing?, migrate?, migrateBackupDir?, engineConfig?, scopePolicy? }` (`syncMode: "normal" | "full"`, default `"normal"`; `walReplicationMode?: WalReplicationMode` where `WalReplicationMode = "standard" | "external_litestream"`, default `"standard"`).
+  - `Engine.open(path, options?)` accepts `{ useDefaultEmbedder?, createIfMissing?, migrate?, migrateBackupDir?, engineConfig?, scopePolicy? }` (`syncMode: "normal" | "full"`, default `"normal"`; `walReplicationMode?: WalReplicationMode` where `WalReplicationMode = "standard" | "external_litestream"`, default `"standard"`; `vectorRetention?: VectorRetentionMode` where `VectorRetentionMode = "all_revisions" | "active_only"`, default `"all_revisions"` on fresh DB; unknown values throw `TypeError` in the TS facade (native `fathomdb-napi` rejects invalid strings with `CODE_INVALID_ARGUMENT`); explicit open mismatch rejects with `InvalidArgumentError`).
   - `Engine.openReadonly(path, options?)` (`0.8.38`): opens an existing Schema
-    `41` store read-only under a shared `<db>.rlock`
+    `42` store read-only under a shared `<db>.rlock`
     ([`contracts/open-config.md`](contracts/open-config.md#5-cross-process-read-only-open-engineopen_readonly-0838)),
     accepting `{ useDefaultEmbedder?, engineConfig?, scopePolicy?, createIfMissing?: false, migrate?: false }`.
     Non-object / array / `null` `options` or wrong option types (such as
@@ -88,11 +88,19 @@ owned by [`dev/interfaces/contracts/`](README.md):
     `InvalidArgumentError` (`createIfMissing: false` and `migrate: false` are
     accepted as explicit no-ops). `engine.isReadonly` is a `readonly boolean`
     property (`true` on read-only handles, `false` on read-write handles);
-    mutation methods reject with `ReadOnlyError` (`code = "FDB_READ_ONLY"`).
+    `engine.vectorRetention(): VectorRetentionMode` returns the store's
+    persisted retention mode; mutation methods reject with `ReadOnlyError`
+    (`code = "FDB_READ_ONLY"`).
 - **Namespaces & non-command members:**
   - `engine.read.*`, `engine.graph.*`, `engine.admin.configure(...)` expose the
-    `camelCase` governed operations.
-  - Non-command helpers: `isReadonly`, `status(): Promise<EngineStatus>`
+    `camelCase` governed operations. `ActuationOperationV1` includes
+    `{ type: "activate_staged_source"; stagedLogicalId: string; expectedStagedRevisionId: string; supersedeLogicalId?: string | null; expectedSupersededRevisionId?: string | null; reason?: string | null; requireEmbedded?: boolean }`
+    (strict camelCase keys, rejecting explicit `null`/non-boolean on
+    `requireEmbedded` and unpaired supersede fields with `ActuationError`).
+    Under `collapse`, `fathomdb-napi` `grouped_output.rs` reserves `512 B`/key
+    on property map slots within the shared `16 MiB` phase envelope while
+    keeping `EVIDENCE_REF_TOKEN_MAX_BYTES = 2_048`.
+  - Non-command helpers: `isReadonly`, `vectorRetention()`, `status(): Promise<EngineStatus>`
     (non-SQLite `lstat("-wal")` health gauge returning `{ walBytes, walExists,
     walWarningThresholdBytes, walGrowthWarning, walReplicationMode, isReadonly }`
     with IEEE-754 safe `number` byte fields via saturating `u64 -> i64`; succeeds

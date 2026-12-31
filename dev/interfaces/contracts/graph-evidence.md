@@ -1,8 +1,8 @@
 ---
 title: Graph Traversal, Frozen Reads & Evidence Contract
-date: 2026-12-24
-target_release: 0.8.39
-desc: Cross-language contract for paginated graph.{expand,neighbors}, truthful search_expand, historical as_of graphs, freeze_read_context, partitioned additive stability, and ranked/graph evidence resolution
+date: 2026-12-31
+target_release: 0.8.40
+desc: Cross-language contract for paginated graph.{expand,neighbors}, iterative Rust BFS, depth-1 streaming pushdown, bounded GraphArm determinism, truthful search_expand, historical as_of graphs, freeze_read_context, partitioned additive stability, and ranked/graph evidence resolution
 blast_radius: fathomdb-engine; fathomdb-sdk; fathomdb-py; fathomdb-napi; fathomdb-mcp
 status: locked
 ---
@@ -38,19 +38,24 @@ and [`ADR-0.8.39 #113`](../../adr/ADR-0.8.39-graph-neighbor-pagination-and-truth
     `canonical_edges` lookup and `LIMIT (limit + 1)` over deterministic
     `(logical_id ASC, scope ASC)` order, paginating completely past `50` and
     `2500+` direct neighbors with zero duplicates and zero misses.
-  - **`depth = 2..=3` recursive CTE with `cte_cap = 2500` probe:** Uses a
-    `LIMIT 2501` probe and `LEFT JOIN` sentinel so reaching `cte_cap = 2500`
-    sets `complete = false`, `truncation_reason = cte_cap`, and
-    `next_cursor = None` even when `< limit` (or `0`) unique non-root nodes
-    survive deduplication.
+  - **`depth = 2..=3` bounded iterative Rust BFS (`0.8.40`, `ADR-0.8.40 #117`) with `cte_cap = 2500` truthfulness:**
+    Replaces SQLite `WITH RECURSIVE` superhub explosions with bounded iterative
+    Rust BFS over Schema `42` covering active edge indexes
+    (`canonical_edges_scope_{from,to}_active_idx`), preserving the exact
+    `cte_cap = 2500` ceiling so reaching `2500` frontier/candidate rows sets
+    `complete = false`, `truncation_reason = cte_cap`, and `next_cursor = None`
+    even when `< limit` (or `0`) unique non-root nodes survive deduplication.
 - **`graph.search_expand(query, options) -> SearchExpandResult`:** Ranked search
   (`search_limit` default `10`, valid `1..=100`) followed by single-page bounded
-  BFS expansion (per-root cap `50`, `cte_cap = 2500`). Surfaces truthful
-  `complete: bool` and `truncation_reason: GraphTruncationReasonV1 | null` for
-  the BFS expansion bound only (never conflating `search_limit`).
+  iterative Rust BFS expansion (`per-root cap 50`, `cte_cap = 2500`, `ADR-0.8.40 #117`).
+  Surfaces truthful `complete: bool` and `truncation_reason: GraphTruncationReasonV1 | null`
+  for the BFS expansion bound only (never conflating `search_limit`).
 - **`graph.expand(GraphExpandRequestV1) -> GraphExpandResultV1`:** Deterministic
-  bounded traversal with keyset pagination (`request.cursor`, `<= 2,048 B`)
-  accepting closed query or explicit `l:` seeds, `direction` (`outgoing | incoming | both`),
+  bounded traversal with keyset pagination (`request.cursor`, `<= 2,048 B`) and
+  **`0.8.40` depth-1 streaming keyset pushdown + `prepare_cached`** over Schema
+  `42` covering active edge indexes (`ADR-0.8.40 #117`, eliminating the `10k`
+  work-unit cliff on `25k+` hubs) accepting closed query or explicit `l:` seeds,
+  `direction` (`outgoing | incoming | both`),
   `edge_kinds`, `target_kinds`, `max_depth` (`0..=3`), `result_limit` (`1..=50`),
   `max_work_units` (`<= 10,000`; overflow remains `GraphExpansionBoundExceeded`),
   current or frozen context, and optional:
@@ -70,8 +75,15 @@ and [`ADR-0.8.39 #113`](../../adr/ADR-0.8.39-graph-neighbor-pagination-and-truth
   - **Traversal predicates (0.8.31 Slice 30 / 0.8.39 Slice 40):**
     `edge_predicates` and `target_predicates` (each `<= 64` F3 predicate terms;
     invalid entries fail with `FDB_GRAPH_EXPANSION`).
-  - **Opt-in fused seeding:** Query-seeded expansion and search `GraphArm` track
-    seed provenance (`fused_top_k | edge_fts | entity_fts`) and `graph_hop_depth`.
+  - **Opt-in fused seeding & bounded `GraphArm` determinism (`ADR-0.8.40 #117`):**
+    Query-seeded expansion and search `GraphArm` track seed provenance
+    (`fused_top_k | edge_fts | entity_fts`) and `graph_hop_depth`. On
+    `search(use_graph_arm = true)`, each outgoing/incoming arm enforces
+    per-arm `LIMIT 64/256` with `INDEXED BY` + `prepare_cached` over Schema `42`
+    covering active edge indexes, selecting its bounded candidate prefix in
+    `(scope, from_id/to_id, kind, to_id/from_id)` covering-index order before
+    the outer `ORDER BY write_cursor + 0` merge — strictly deterministic for a
+    given snapshot while preventing unbounded high-fanout hub scans.
   - **Historical bitemporal reconstruction (0.8.31 Slice 40):** Mutually
     exclusive knowledge-time bounds `as_of_write_cursor` (`u64`) or
     `as_of_epoch_ms` (`i64`) reconstructing historical graph edges/nodes.
@@ -87,13 +99,13 @@ and [`ADR-0.8.39 #113`](../../adr/ADR-0.8.39-graph-neighbor-pagination-and-truth
 
 - **`engine.freeze_read_context(ReadContextV1) -> FrozenReadContextV1`:** Mints
   an opaque, HMAC-authenticated, database-local token (`<= 1 KiB`; Schema `39+`
-  / Schema `41` tokens are `492 B` unscoped / `556 B` scoped with trailing
+  / Schema `42` tokens are `492 B` unscoped / `556 B` scoped with trailing
   `0x53 0x39` `SurfaceTags`). Binds database ID, canonicalized `ScopePolicy`
   SHA-256 digest, effective `valid_as_of`, `ReadContextV1.eligibility`, global
   structural epoch, and partitioned visibility watermarks. Not a held SQLite
   transaction or lease; every operation opens a fresh reader transaction and
   revalidates.
-- **Selective `ReadSurface` validation (Schema `39+` / Schema `41`):**
+- **Selective `ReadSurface` validation (Schema `39+` / Schema `42`):**
   - **Preserved (no drift):** Disjoint-`kind` additive writes/actuations,
     `AppendOnlyLog` (`operational_mutations`) appends, `LatestState` upserts
     (against canonical/search/evidence/graph surfaces), writes/transitions/

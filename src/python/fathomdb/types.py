@@ -492,6 +492,21 @@ class PutLatestStateActuationV1(TypedDict):
     payload_json: str
 
 
+class _ActivateStagedSourceActuationRequiredV1(TypedDict):
+    type: Literal["activate_staged_source"]
+    staged_logical_id: str
+    expected_staged_revision_id: str
+
+
+class ActivateStagedSourceActuationV1(_ActivateStagedSourceActuationRequiredV1, total=False):
+    """Atomic staged parent/chunk cutover operation in an actuation batch."""
+
+    supersede_logical_id: str | None
+    expected_superseded_revision_id: str | None
+    reason: str | None
+    require_embedded: bool
+
+
 ActuationOperationV1 = Union[
     PutCanonicalNodeActuationV1,
     PutDerivedNodeActuationV1,
@@ -499,6 +514,7 @@ ActuationOperationV1 = Union[
     RegisterSourceDependencyActuationV1,
     TransitionLifecycleActuationV1,
     PutLatestStateActuationV1,
+    ActivateStagedSourceActuationV1,
 ]
 
 
@@ -719,6 +735,7 @@ class CompactReport:
     wal_busy: int
     wal_log: int
     wal_checkpointed: int
+    vector_chunks_compacted: int = 0
 
 
 @dataclass(frozen=True)
@@ -2395,6 +2412,7 @@ class MetricsSnapshot:
 
 
 __all__ = [
+    "ActivateStagedSourceActuationV1",
     "CurrentGraphReadContextV1",
     "FrozenGraphReadContextV1",
     "GraphExpandRequestV1",

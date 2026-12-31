@@ -2934,7 +2934,7 @@ fn vector_eligible_node_kinds(tx: &Connection) -> rusqlite::Result<Vec<String>> 
 /// transient one, which is the very conflation TC-67 exists to end — a
 /// no-embedder caller is exactly the caller who most needs to know that
 /// attaching an embedder later will still not embed these kinds.
-fn declared_custom_vector_kinds_from(
+pub(crate) fn declared_custom_vector_kinds_from(
     registry: &BTreeMap<(PropertyEntityClass, String), StoredProjection>,
 ) -> BTreeSet<String> {
     let mut out = BTreeSet::new();

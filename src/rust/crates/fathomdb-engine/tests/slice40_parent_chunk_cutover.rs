@@ -648,9 +648,13 @@ fn w40_1_fail_closed_invariants_and_eqp_index_seeks() {
             !joined.contains("SCAN own"),
             "{phase} EQP performed full table scan on own:\n{joined}"
         );
-        assert!(
-            joined.contains("SEARCH own USING"),
-            "{phase} EQP did not use index seek on own:\n{joined}"
+        let own_index_seeks = details
+            .iter()
+            .filter(|l| l.contains("SEARCH own USING") && !l.contains("AUTOMATIC"))
+            .count();
+        assert_eq!(
+            own_index_seeks, 2,
+            "{phase} EQP must use real indexes for both canonical_nodes own and canonical_edges own:\n{joined}"
         );
     }
 }
@@ -1694,7 +1698,7 @@ fn w40_3_scale_shrink_grow_zero_dep_cursor_and_active_only_parity() {
         assert!(r_v1.soft_fallback.is_none());
         assert!(!r_v1.results.iter().any(|h| h.body.contains("scale-rev-v1")));
 
-        // Verify Path A active_head_count > 0 matches live active vectors (v2_n + 1 v2 parent + 0/1 v1 parent).
+        // Verify Path A active_head_count matches live active vectors (v2_n + 1 v2 parent).
         let dpi = engine.check_data_plane_integrity(dpi_all_request()).unwrap();
         assert!(dpi.findings.is_empty(), "scale {v1_n}->{v2_n} DPI findings: {:?}", dpi.findings);
         let integrity = engine.check_integrity(CheckIntegrityOpts { full: true }).unwrap();
@@ -1705,6 +1709,28 @@ fn w40_3_scale_shrink_grow_zero_dep_cursor_and_active_only_parity() {
             "scale {v1_n}->{v2_n} check_integrity failed: {integrity:?}"
         );
         engine.close().unwrap();
+
+        let conn = Connection::open(&path).unwrap();
+        let sum_active_heads: i64 = conn
+            .query_row(
+                "SELECT COALESCE(SUM(active_head_count), 0) FROM _fathomdb_vector_chunks",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let expected_active_heads: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM canonical_nodes \
+                 WHERE superseded_at IS NULL AND state = 'active'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            sum_active_heads, expected_active_heads,
+            "scale {v1_n}->{v2_n} SUM(active_head_count) drift"
+        );
+        assert_eq!(expected_active_heads, (v2_n + 1) as i64);
     }
 
     // 2. 0-dependent supersede (`RESERVED_WRITE_CURSOR_KEY`) AND parent_v1 written AFTER parent_v2 (`AsOf`).
@@ -2241,4 +2267,351 @@ fn w40_4_text_ledger_admits_100_hit_pattern3_and_fails_closed_over_16mib() {
         "genuinely > 16 MiB collapsed payload MUST fail closed with InvalidArgument, got {err:?}"
     );
     over_eng.close().unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// S40 FIX-1: Code Review B-P1-1, B-P1-2, B-P2-3, B-P2-4 regression tests
+// ---------------------------------------------------------------------------
+
+#[test]
+fn w40_3_fix1_builtin_kind_enrolls_via_register_vector_kind_under_no_embedder() {
+    let _g = lock_non_trace();
+    let dir = TempDir::new().unwrap();
+    let path = db_path(&dir, "fix1_builtin_enroll");
+
+    // 0. Bind DB's embedder profile to TopicSemanticEmbedder with ZERO projections and ZERO vector kinds.
+    open_semantic(&path).close().unwrap();
+
+    // 1. Open with EmbedderChoice::None and declare wildcard vector projection (`kinds: None`).
+    let engine = Engine::open_with_choice(&path, EmbedderChoice::None).unwrap().engine;
+    engine
+        .configure_projections(
+            &[
+                ProjectionSpec {
+                    name: "parent_id".into(),
+                    roles: [ProjectionRole::Filterable].into_iter().collect(),
+                    fts: None,
+                    vector: None,
+                    source: None,
+                    entity_class: PropertyEntityClass::Node,
+                },
+                ProjectionSpec {
+                    name: "body".into(),
+                    roles: [ProjectionRole::Searchable].into_iter().collect(),
+                    fts: None,
+                    vector: Some(ProjectionVector {
+                        embedder: None,
+                        dense_readiness: None,
+                        kinds: None,
+                    }),
+                    source: None,
+                    entity_class: PropertyEntityClass::Node,
+                },
+            ],
+            &[],
+        )
+        .unwrap();
+
+    // 2. Stage a built-in kind ("doc") parent + derived chunk while no embedder is attached
+    //    so "doc" is NOT yet registered in `_fathomdb_vector_kinds`.
+    let parent_body = "builtin doc parent topic1";
+    let parent_hash = sha256_hex(parent_body);
+    let mut stage_ops = vec![ActuationOperationV1::PutCanonicalNode(ProvenancedNodeV1 {
+        kind: "doc".into(),
+        body: parent_body.into(),
+        source_id: SourceId::new("src-fix1-builtin").unwrap(),
+        logical_id: Some("fix1-doc-p".into()),
+        state: InitialState::Pending,
+        reason: None,
+        valid_from: None,
+        valid_until: None,
+        properties: Some(props_parent("fix1-doc-p")),
+        provenance: WriteProvenanceV1::canonical(
+            ArtifactRevisionId::new("fix1-doc-rev").unwrap(),
+            SourceVersionId::new("fix1-doc-ver").unwrap(),
+        ),
+    })];
+    stage_ops.push(ActuationOperationV1::PutDerivedNode(ProvenancedNodeV1 {
+        kind: "doc".into(),
+        body: "builtin doc derived passage alpha topic1".into(),
+        source_id: SourceId::new("src-fix1-builtin").unwrap(),
+        logical_id: Some("fix1-doc-c0".into()),
+        state: InitialState::Pending,
+        reason: None,
+        valid_from: None,
+        valid_until: None,
+        properties: Some(props_parent("fix1-doc-p")),
+        provenance: WriteProvenanceV1::derived(
+            ArtifactRevisionId::new("fix1-doc-c0-rev").unwrap(),
+            SourceVersionId::new("fix1-doc-ver").unwrap(),
+            SourceRevisionId::new("fix1-doc-rev").unwrap(),
+            SourceLocator::whole_body(),
+            CanonicalHash::sha256(&parent_hash).unwrap(),
+        ),
+    }));
+    stage_ops.push(ActuationOperationV1::RegisterSourceDependency(
+        SourceDependencyRegistrationV1::new("dep-fix1-doc-c0", "fix1-doc-rev", "fix1-doc-c0-rev")
+            .unwrap(),
+    ));
+    let staged_rec =
+        engine.actuate(ActuationBatchV1::new("fix1-stage-builtin", stage_ops).unwrap()).unwrap();
+    assert_eq!(staged_rec.outcome, ActuationOutcomeV1::Committed);
+
+    {
+        let conn = Connection::open(&path).unwrap();
+        let enrolled_before: i64 = conn
+            .query_row("SELECT COUNT(*) FROM _fathomdb_vector_kinds WHERE kind = 'doc'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(enrolled_before, 0, "precondition: 'doc' must not be enrolled yet");
+    }
+
+    // 3. ActivateStagedSource with require_embedded = false MUST commit cleanly and enroll "doc"
+    //    via register_vector_kind (supplying NOT NULL profile + created_at).
+    let act = ActivateStagedSourceV1::new("fix1-doc-p", "fix1-doc-rev")
+        .unwrap()
+        .with_require_embedded(false);
+    let act_rec = engine
+        .actuate(
+            ActuationBatchV1::new(
+                "fix1-activate-builtin",
+                vec![ActuationOperationV1::ActivateStagedSource(act)],
+            )
+            .unwrap(),
+        )
+        .expect(
+            "B-P1-1: ActivateStagedSource must not fail on _fathomdb_vector_kinds.profile NOT NULL",
+        );
+    assert_eq!(act_rec.outcome, ActuationOutcomeV1::Committed);
+    engine.close().unwrap();
+
+    {
+        let conn = Connection::open(&path).unwrap();
+        let profile: String = conn
+            .query_row("SELECT profile FROM _fathomdb_vector_kinds WHERE kind = 'doc'", [], |r| {
+                r.get(0)
+            })
+            .expect("'doc' must be enrolled in _fathomdb_vector_kinds");
+        assert!(!profile.is_empty());
+    }
+
+    // 4. Reopen with live embedder, drain, and verify 0 doctor findings + full dense recall.
+    let live = open_semantic(&path);
+    live.drain(15_000).unwrap();
+    let res = live.search("qalpha").unwrap();
+    assert!(res.soft_fallback.is_none(), "expected dense vector search: {:?}", res.soft_fallback);
+    assert!(
+        res.results.iter().any(|h| h.body.contains("builtin doc derived passage alpha")),
+        "expected activated builtin-kind chunk in dense search results"
+    );
+    let dpi = live.check_data_plane_integrity(dpi_all_request()).unwrap();
+    assert!(dpi.findings.is_empty(), "unexpected DPI findings: {:?}", dpi.findings);
+    live.close().unwrap();
+}
+
+#[test]
+fn w40_3_fix1_custom_declared_vector_kinds_under_no_embedder_enforces_require_embedded_and_enrolls()
+{
+    let _g = lock_non_trace();
+    let dir = TempDir::new().unwrap();
+    let path = db_path(&dir, "fix1_custom_declared");
+
+    // 0. Bind DB's embedder profile to TopicSemanticEmbedder with ZERO projections and ZERO vector kinds.
+    open_semantic(&path).close().unwrap();
+
+    // 1. Open with EmbedderChoice::None and declare custom vector.kinds = ["parent_doc", "chunk"].
+    //    Because dense_arm_live == false, projection_registry skips register_vector_kind.
+    let engine = Engine::open_with_choice(&path, EmbedderChoice::None).unwrap().engine;
+    configure_parent_id_projection(&engine);
+
+    {
+        let conn = Connection::open(&path).unwrap();
+        let enrolled_before: i64 = conn
+            .query_row("SELECT COUNT(*) FROM _fathomdb_vector_kinds", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            enrolled_before, 0,
+            "precondition: _fathomdb_vector_kinds must be empty under EmbedderChoice::None"
+        );
+    }
+
+    // 2. Stage Pending custom-kind parent_doc + chunk.
+    stage_parent_and_chunks(
+        &engine,
+        "fix1-custom-stage",
+        "fix1-custom-p",
+        "fix1-custom-rev",
+        "fix1-custom-ver",
+        "src-fix1-custom",
+        "custom parent body topic1",
+        2,
+        "topic1",
+        InitialState::Pending,
+    );
+
+    // 3a. require_embedded: true MUST refuse with LifecycleRefused at /operations/0/requireEmbedded!
+    let strict_act = ActivateStagedSourceV1::new("fix1-custom-p", "fix1-custom-rev")
+        .unwrap()
+        .with_require_embedded(true);
+    let refused = engine
+        .actuate(
+            ActuationBatchV1::new(
+                "fix1-custom-strict-refuse",
+                vec![ActuationOperationV1::ActivateStagedSource(strict_act)],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(
+        refused.outcome,
+        ActuationOutcomeV1::Refused,
+        "B-P1-2: require_embedded=true must refuse unembedded declared custom vector kinds"
+    );
+    assert_eq!(refused.reason_codes, vec![ActuationRefusalReasonV1::LifecycleRefused]);
+    assert_eq!(refused.refused_operation_index, Some(0));
+    assert_eq!(refused.refused_field_path.as_deref(), Some("/operations/0/requireEmbedded"));
+
+    // 3b. require_embedded: false MUST commit cleanly and enroll BOTH custom kinds.
+    let relaxed_act = ActivateStagedSourceV1::new("fix1-custom-p", "fix1-custom-rev")
+        .unwrap()
+        .with_require_embedded(false);
+    let committed = engine
+        .actuate(
+            ActuationBatchV1::new(
+                "fix1-custom-relaxed-commit",
+                vec![ActuationOperationV1::ActivateStagedSource(relaxed_act)],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(committed.outcome, ActuationOutcomeV1::Committed);
+    engine.close().unwrap();
+
+    {
+        let conn = Connection::open(&path).unwrap();
+        let enrolled_kinds: std::collections::BTreeSet<String> = conn
+            .prepare("SELECT kind FROM _fathomdb_vector_kinds")
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert!(
+            enrolled_kinds.contains("parent_doc") && enrolled_kinds.contains("chunk"),
+            "B-P1-2: both custom vector kinds must be enrolled, got {enrolled_kinds:?}"
+        );
+    }
+
+    // 4. Reopen with live embedder, drain, and verify 0 doctor findings + full dense recall.
+    let live = open_semantic(&path);
+    live.drain(15_000).unwrap();
+    let res = live.search("qalpha").unwrap();
+    assert!(res.soft_fallback.is_none(), "expected dense vector search: {:?}", res.soft_fallback);
+    assert!(
+        res.results.iter().any(|h| h.body.contains("fix1-custom-rev")),
+        "expected activated custom-kind chunk in dense vector search"
+    );
+    let dpi = live.check_data_plane_integrity(dpi_all_request()).unwrap();
+    assert!(dpi.findings.is_empty(), "unexpected DPI findings: {:?}", dpi.findings);
+    live.close().unwrap();
+}
+
+#[test]
+fn w40_3_fix1_corrupt_reserved_write_cursor_and_deny_unknown_fields() {
+    let _g = lock_non_trace();
+
+    // 1. B-P2-4: ActivateStagedSourceV1 must reject unknown JSON fields fail-closed.
+    let unknown_json = r#"{"stagedLogicalId":"a","expectedStagedRevisionId":"r1","unexpected":1}"#;
+    let err = serde_json::from_str::<ActivateStagedSourceV1>(unknown_json);
+    assert!(err.is_err(), "B-P2-4: ActivateStagedSourceV1 must deny_unknown_fields");
+
+    // 2. B-P2-3: Corrupt RESERVED_WRITE_CURSOR_KEY in _fathomdb_open_state must fail closed
+    //    with EngineError::Corruption instead of silently overwriting with boundary.
+    let dir = TempDir::new().unwrap();
+    let path = db_path(&dir, "fix1_corrupt_reserved");
+    let engine = open_semantic(&path);
+    configure_parent_id_projection(&engine);
+
+    engine
+        .actuate(
+            ActuationBatchV1::new(
+                "fix1-v1",
+                vec![ActuationOperationV1::PutCanonicalNode(canonical_node(
+                    "corrupt-p1",
+                    "corrupt-rev-v1",
+                    "corrupt-ver-v1",
+                    "src-corrupt",
+                    "v1 body topic1",
+                    InitialState::Active,
+                    None,
+                ))],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    engine
+        .actuate(
+            ActuationBatchV1::new(
+                "fix1-v2",
+                vec![ActuationOperationV1::PutCanonicalNode(canonical_node(
+                    "corrupt-p2",
+                    "corrupt-rev-v2",
+                    "corrupt-ver-v2",
+                    "src-corrupt",
+                    "v2 body topic2",
+                    InitialState::Pending,
+                    None,
+                ))],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    engine.drain(15_000).unwrap();
+
+    // Tamper RESERVED_WRITE_CURSOR_KEY to non-canonical value while engine is open/idle.
+    {
+        let tamper = Connection::open(&path).unwrap();
+        tamper
+            .execute(
+                "INSERT INTO _fathomdb_open_state(key, value) VALUES(?1, ?2) \
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                rusqlite::params![fathomdb_schema::RESERVED_WRITE_CURSOR_KEY, "00042-corrupt"],
+            )
+            .unwrap();
+    }
+
+    let act = ActivateStagedSourceV1::new("corrupt-p2", "corrupt-rev-v2")
+        .unwrap()
+        .with_supersede("corrupt-p1", "corrupt-rev-v1")
+        .unwrap();
+    let err = engine
+        .actuate(
+            ActuationBatchV1::new(
+                "fix1-corrupt-cutover",
+                vec![ActuationOperationV1::ActivateStagedSource(act)],
+            )
+            .unwrap(),
+        )
+        .expect_err("B-P2-3: corrupt RESERVED_WRITE_CURSOR_KEY must fail closed");
+    assert!(
+        matches!(
+            err,
+            EngineError::ProjectionGeneration(ref e)
+                if e.reason == fathomdb_engine::ProjectionGenerationErrorReason::ProjectionGenerationCorrupt
+        ),
+        "expected ProjectionGenerationCorrupt on corrupt RESERVED_WRITE_CURSOR_KEY, got {err:?}"
+    );
+    engine.close().unwrap();
+
+    // Verify the corrupt sentinel was NOT silently overwritten.
+    let verify = Connection::open(&path).unwrap();
+    let stored: String = verify
+        .query_row(
+            "SELECT value FROM _fathomdb_open_state WHERE key = ?1",
+            [fathomdb_schema::RESERVED_WRITE_CURSOR_KEY],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, "00042-corrupt");
 }

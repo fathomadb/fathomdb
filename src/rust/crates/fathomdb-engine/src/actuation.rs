@@ -55,7 +55,7 @@ fn default_require_embedded() -> bool {
 /// parent (`supersede_logical_id` / `expected_superseded_revision_id`) in one
 /// atomic transaction.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ActivateStagedSourceV1 {
     /// Bare logical ID of the staged `Pending` canonical source parent.
     pub staged_logical_id: String,
@@ -2703,9 +2703,13 @@ fn apply_activate_staged_source(
     }
 
     // Step 1.4: Determine vector-enrolled promoted rows and enforce `require_embedded` guard.
+    let projection_registry = load_projection_registry(connection)
+        .map_err(|_| RefusalOrInfrastructure::Infrastructure(EngineError::Storage))?;
     let vec_declared = super::vector_projection_declared(connection)
         .map_err(|_| RefusalOrInfrastructure::Infrastructure(EngineError::Storage))?;
-    let enrolled_vk_set: std::collections::HashSet<String> = connection
+    let declared_custom_kinds =
+        crate::projection_registry::declared_custom_vector_kinds_from(&projection_registry);
+    let mut enrolled_vk_set: std::collections::HashSet<String> = connection
         .prepare_cached("SELECT kind FROM _fathomdb_vector_kinds")
         .map_err(|_| RefusalOrInfrastructure::Infrastructure(EngineError::Storage))?
         .query_map([], |row| row.get::<_, String>(0))
@@ -2713,21 +2717,12 @@ fn apply_activate_staged_source(
         .collect::<rusqlite::Result<std::collections::HashSet<_>>>()
         .map_err(|_| RefusalOrInfrastructure::Infrastructure(EngineError::Storage))?;
 
-    let mut kind_committable_cache: std::collections::HashMap<String, bool> =
-        std::collections::HashMap::new();
-    let mut is_vector_enrolled = |kind: &str, row_kind: &str| -> bool {
-        if !matches!(row_kind, "leaf" | "coverage") {
-            return false;
-        }
-        if !vec_declared && !enrolled_vk_set.contains(kind) {
-            return false;
-        }
-        if let Some(&committable) = kind_committable_cache.get(kind) {
-            return committable;
-        }
-        let committable = super::kind_is_vector_committable_on(connection, kind);
-        kind_committable_cache.insert(kind.to_string(), committable);
-        committable
+    let is_vector_enrolled = |kind: &str, row_kind: &str| -> bool {
+        matches!(row_kind, "leaf" | "coverage")
+            && (enrolled_vk_set.contains(kind)
+                || (vec_declared
+                    && (crate::vector_storage::kind_is_builtin_vector_committable(kind)
+                        || declared_custom_kinds.contains(kind))))
     };
 
     let parent_is_vector_enrolled = is_vector_enrolled(&staged_kind, &staged_row_kind);
@@ -2862,8 +2857,6 @@ fn apply_activate_staged_source(
     )
     .map_err(|_| RefusalOrInfrastructure::Infrastructure(EngineError::Storage))?;
 
-    let projection_registry = load_projection_registry(connection)
-        .map_err(|_| RefusalOrInfrastructure::Infrastructure(EngineError::Storage))?;
     let mut pending_attrs = crate::projection_registry::PendingNodeAttributeInserts::default();
     let mut fts_dirty = false;
     crate::projection_registry::project_node_attributes_with_batch_sink(
@@ -2912,19 +2905,14 @@ fn apply_activate_staged_source(
         if vec_declared {
             for kind in &promoted_kinds {
                 if !enrolled_vk_set.contains(kind)
-                    && super::kind_is_vector_committable_on(connection, kind)
+                    && (crate::vector_storage::kind_is_builtin_vector_committable(kind)
+                        || declared_custom_kinds.contains(kind))
                 {
-                    let inserted = connection
-                        .execute(
-                            "INSERT OR IGNORE INTO _fathomdb_vector_kinds(kind) VALUES (?1)",
-                            [kind],
-                        )
-                        .map_err(|_| {
-                            RefusalOrInfrastructure::Infrastructure(EngineError::Storage)
-                        })?;
-                    if inserted > 0 {
-                        enrolled_vk = true;
-                    }
+                    crate::projection_registry::register_vector_kind(connection, kind).map_err(
+                        |_| RefusalOrInfrastructure::Infrastructure(EngineError::Storage),
+                    )?;
+                    enrolled_vk_set.insert(kind.clone());
+                    enrolled_vk = true;
                 }
             }
         }
@@ -2979,7 +2967,24 @@ fn apply_activate_staged_source(
         *next_cursor = boundary;
         let boundary_i64 = i64::try_from(boundary)
             .map_err(|_| RefusalOrInfrastructure::Infrastructure(EngineError::Storage))?;
-        let new_reserved = crate::write_commit::reserved_write_cursor(connection).max(boundary);
+        let existing_reserved = connection
+            .query_row(
+                "SELECT value FROM _fathomdb_open_state WHERE key=?1",
+                [fathomdb_schema::RESERVED_WRITE_CURSOR_KEY],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|_| RefusalOrInfrastructure::Infrastructure(EngineError::Storage))?
+            .map(|raw| {
+                raw.parse::<u64>().ok().filter(|value| value.to_string() == raw).ok_or_else(|| {
+                    RefusalOrInfrastructure::Infrastructure(
+                        crate::projection_generation::corruption_error(),
+                    )
+                })
+            })
+            .transpose()?
+            .unwrap_or(0);
+        let new_reserved = existing_reserved.max(boundary);
         connection
             .execute(
                 "INSERT INTO _fathomdb_open_state(key, value) VALUES(?1, ?2) \

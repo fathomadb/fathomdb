@@ -3204,6 +3204,8 @@ fn run_s40_staged_cutover_stateful_model(active_only: bool, ops: Vec<S40StagedOp
 
     let mut live: [Option<VersionSlot>; 3] = [None, None, None];
     let mut staged: [Option<VersionSlot>; 3] = [None, None, None];
+    let mut staged_drained: [bool; 3] = [false, false, false];
+    let mut active_drained = true;
     let mut retired_tokens: BTreeSet<String> = BTreeSet::new();
     let mut seq = 0u64;
 
@@ -3276,9 +3278,12 @@ fn run_s40_staged_cutover_stateful_model(active_only: bool, ops: Vec<S40StagedOp
                     .expect("stage actuate");
                 assert_eq!(rec.outcome, ActuationOutcomeV1::Committed);
                 staged[d] = Some(VersionSlot { lid, rev, chunk_tokens: tokens });
+                staged_drained[d] = false;
             }
             S40StagedOp::Drain => {
                 engine.drain(15_000).expect("drain");
+                staged_drained = [true, true, true];
+                active_drained = true;
             }
             S40StagedOp::ActivateCutover { doc_idx, require_embedded } => {
                 let d = usize::from(doc_idx);
@@ -3301,14 +3306,33 @@ fn run_s40_staged_cutover_stateful_model(active_only: bool, ops: Vec<S40StagedOp
                         .unwrap(),
                     )
                     .expect("activate actuate");
-                assert!(matches!(
-                    rec.outcome,
-                    ActuationOutcomeV1::Committed | ActuationOutcomeV1::CommittedClosurePending
-                ));
+                if require_embedded
+                    && !staged_drained[d]
+                    && rec.outcome == ActuationOutcomeV1::Refused
+                {
+                    assert_eq!(rec.reason_codes, vec![ActuationRefusalReasonV1::LifecycleRefused]);
+                    assert_eq!(rec.refused_operation_index, Some(0));
+                    assert_eq!(
+                        rec.refused_field_path.as_deref(),
+                        Some("/operations/0/requireEmbedded")
+                    );
+                    continue;
+                }
+                assert!(
+                    matches!(
+                        rec.outcome,
+                        ActuationOutcomeV1::Committed | ActuationOutcomeV1::CommittedClosurePending
+                    ),
+                    "unexpected cutover outcome: {rec:?}"
+                );
+                if !require_embedded && !staged_drained[d] {
+                    active_drained = false;
+                }
                 if let Some(prev) = live[d].take() {
                     retired_tokens.extend(prev.chunk_tokens);
                 }
                 live[d] = staged[d].take();
+                staged_drained[d] = false;
             }
             S40StagedOp::AbandonStaged { doc_idx } => {
                 let d = usize::from(doc_idx);
@@ -3319,14 +3343,17 @@ fn run_s40_staged_cutover_stateful_model(active_only: bool, ops: Vec<S40StagedOp
                     .transition(&st.lid, LifecycleState::Deleted, Some("abandoned".into()))
                     .expect("abandon transition");
                 retired_tokens.extend(st.chunk_tokens);
+                staged_drained[d] = false;
             }
             S40StagedOp::SearchCheck => {
                 let res = engine.search("commonneedle").expect("search");
-                assert!(
-                    res.soft_fallback.is_none(),
-                    "S40 stateful model P0 invariant: default search must never fall back on vector arm: {:?}",
-                    res.soft_fallback
-                );
+                if active_drained {
+                    assert!(
+                        res.soft_fallback.is_none(),
+                        "S40 stateful model P0 invariant: drained default search must never fall back on vector arm: {:?}",
+                        res.soft_fallback
+                    );
+                }
                 for hit in &res.results {
                     for ret in &retired_tokens {
                         assert!(
@@ -3346,7 +3373,7 @@ fn run_s40_staged_cutover_stateful_model(active_only: bool, ops: Vec<S40StagedOp
             }
             S40StagedOp::Reopen => {
                 engine.close().expect("close for reopen");
-                engine = open_engine(EngineConfig::default());
+                engine = open_engine(cfg.clone());
             }
         }
     }

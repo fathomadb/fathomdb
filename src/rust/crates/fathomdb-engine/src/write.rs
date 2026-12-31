@@ -731,6 +731,7 @@ impl Engine {
                 None,
                 None,
                 None,
+                false,
             )
             .map_err(|_| EngineError::Storage)?;
             advance_projection_cursor(&tx).map_err(|_| EngineError::Storage)?;

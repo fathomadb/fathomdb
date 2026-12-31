@@ -3014,9 +3014,12 @@ pub(crate) fn boot_graft_declared_vector_backfill(
 /// row forever, and the documented failure boundary is that a terminally-failed
 /// embed stops being outstanding work (see [`derive_dense_readiness`]).
 pub(crate) fn reenqueue_stranded_vector_rows(tx: &Connection) -> rusqlite::Result<bool> {
+    let active_only = crate::vector_storage::vector_retention_mode_on_conn(tx)?
+        == crate::VectorRetentionMode::ActiveOnly;
+    let superseded_filter = if active_only { " AND n.superseded_at IS NULL" } else { "" };
     // (2) The stranded set: covered by the dense arm, terminally marked done, no
     // vector. `MIN` first so a no-op apply costs one indexed probe and stops.
-    let lowest_stranded: Option<u64> = tx.query_row(
+    let min_sql = format!(
         "SELECT MIN(n.write_cursor)
          FROM canonical_nodes n
          JOIN _fathomdb_vector_kinds k ON k.kind = n.kind
@@ -3024,15 +3027,15 @@ pub(crate) fn reenqueue_stranded_vector_rows(tx: &Connection) -> rusqlite::Resul
          LEFT JOIN _fathomdb_vector_rows v ON v.write_cursor = n.write_cursor
          WHERE n.row_kind IN ('leaf', 'coverage')
            AND t.state = 'up_to_date'
-           AND v.write_cursor IS NULL",
-        [],
-        |row| row.get::<_, Option<u64>>(0),
-    )?;
+           AND v.write_cursor IS NULL{superseded_filter}"
+    );
+    let lowest_stranded: Option<u64> =
+        tx.query_row(&min_sql, [], |row| row.get::<_, Option<u64>>(0))?;
     let Some(lowest_stranded) = lowest_stranded else {
         return Ok(false);
     };
 
-    tx.execute(
+    let delete_sql = format!(
         "DELETE FROM _fathomdb_projection_terminal
          WHERE write_cursor IN (
              SELECT n.write_cursor
@@ -3042,10 +3045,10 @@ pub(crate) fn reenqueue_stranded_vector_rows(tx: &Connection) -> rusqlite::Resul
              LEFT JOIN _fathomdb_vector_rows v ON v.write_cursor = n.write_cursor
              WHERE n.row_kind IN ('leaf', 'coverage')
                AND t.state = 'up_to_date'
-               AND v.write_cursor IS NULL
-         )",
-        [],
-    )?;
+               AND v.write_cursor IS NULL{superseded_filter}
+         )"
+    );
+    tx.execute(&delete_sql, [])?;
 
     // (3) Rewind the readiness watermark just below the lowest stranded row so the
     // scheduler's `write_cursor > cursor` filter reaches it. Never move it
@@ -3664,9 +3667,11 @@ pub(crate) fn reconcile_edge_history_on_boot(connection: &Connection) -> rusqlit
             let cursors = stmt.query_map([], |row| row.get(0))?;
             cursors.collect::<rusqlite::Result<_>>()?
         };
+        let active_only = crate::vector_storage::vector_retention_mode_on_conn(connection)?
+            == crate::VectorRetentionMode::ActiveOnly;
         let mut rewind = None;
         let mut lexical_restored = false;
-        for (cursor, kind, body, _, _, terminal) in rows {
+        for (cursor, kind, body, superseded_at, _, terminal) in rows {
             if !crate::dependency_closure::projection_owner_is_eligible_at(connection, cursor, now)
                 .map_err(|_| rusqlite::Error::InvalidQuery)?
             {
@@ -3679,6 +3684,14 @@ pub(crate) fn reconcile_edge_history_on_boot(connection: &Connection) -> rusqlit
                     params![body, kind, cursor],
                 )?;
                 lexical_restored = true;
+            }
+            if active_only && superseded_at.is_some() {
+                if !crate::projection_commit::projection_physical_tuple_is_empty(
+                    connection, cursor,
+                )? {
+                    return Err(rusqlite::Error::InvalidQuery);
+                }
+                continue;
             }
             if terminal.as_deref() == Some("up_to_date")
                 && crate::projection_commit::projection_physical_tuple_is_empty(connection, cursor)?

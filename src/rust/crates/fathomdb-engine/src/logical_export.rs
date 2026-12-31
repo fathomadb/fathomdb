@@ -862,6 +862,7 @@ pub fn restore_logical_archive_v1(
             None,
             None,
             None,
+            false,
         )
         .map_err(|err| LogicalExportError::storage("project canonical node", err))?;
     }
@@ -916,6 +917,7 @@ pub fn restore_logical_archive_v1(
             Some(&registry),
             None,
             None,
+            false,
         )
         .map_err(|err| LogicalExportError::storage("project canonical edge", err))?;
     }

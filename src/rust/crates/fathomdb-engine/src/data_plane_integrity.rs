@@ -1325,7 +1325,15 @@ fn owner_retention_at(
         return Ok(match purpose {
             RetentionPurpose::Body => OwnerRetention::RequiredMembership,
             RetentionPurpose::Dense { required } => {
-                if state.as_deref() == Some("deleted") || !matches!(superseded, NullableValue::Null)
+                if crate::vector_storage::is_active_only_superseded(
+                    connection,
+                    !matches!(superseded, NullableValue::Null),
+                )
+                .map_err(|_| EngineError::Storage)?
+                {
+                    OwnerRetention::GovernedPruningResidue
+                } else if state.as_deref() == Some("deleted")
+                    || !matches!(superseded, NullableValue::Null)
                 {
                     if kind
                         .as_deref()
@@ -1375,7 +1383,18 @@ fn owner_retention_at(
         return Ok(OwnerRetention::GovernedPruningResidue);
     }
     if !matches!(superseded, NullableValue::Null) {
-        return Ok(OwnerRetention::LegitimateRetained);
+        return Ok(match purpose {
+            RetentionPurpose::Body => OwnerRetention::LegitimateRetained,
+            RetentionPurpose::Dense { .. } => {
+                if crate::vector_storage::is_active_only_superseded(connection, true)
+                    .map_err(|_| EngineError::Storage)?
+                {
+                    OwnerRetention::GovernedPruningResidue
+                } else {
+                    OwnerRetention::LegitimateRetained
+                }
+            }
+        });
     }
     if matches!(t_invalid, NullableValue::Value(end) if end <= effective_at_epoch_s) {
         return Ok(OwnerRetention::LegitimateRetained);
@@ -1574,9 +1593,17 @@ fn edge_is_legitimate_bodyless_terminal_only(
         })
         .optional()
         .map_err(|_| EngineError::Storage)?;
-    let Some((NullableValue::Null, _superseded)) = row else {
+    let Some((body, superseded)) = row else {
         return Ok(false);
     };
+    let active_only_superseded = crate::vector_storage::is_active_only_superseded(
+        connection,
+        !matches!(superseded, NullableValue::Null),
+    )
+    .map_err(|_| EngineError::Storage)?;
+    if !active_only_superseded && !matches!(body, NullableValue::Null) {
+        return Ok(false);
+    }
     if source_dependencies_present(connection)?
         && !crate::dependency_closure::projection_owner_is_eligible_at(
             connection,
@@ -1619,10 +1646,15 @@ fn node_is_legitimate_non_vector_terminal_only(
         })
         .optional()
         .map_err(|_| EngineError::Storage)?;
-    let Some((Some(kind), Some(_state), _superseded)) = row else {
+    let Some((Some(kind), Some(_state), superseded)) = row else {
         return Ok(false);
     };
-    if crate::kind_is_vector_committable_on(connection, &kind) {
+    let active_only_superseded = crate::vector_storage::is_active_only_superseded(
+        connection,
+        !matches!(superseded, NullableValue::Null),
+    )
+    .map_err(|_| EngineError::Storage)?;
+    if !active_only_superseded && crate::kind_is_vector_committable_on(connection, &kind) {
         return Ok(false);
     }
     if source_dependencies_present(connection)?

@@ -98,6 +98,7 @@ mod tests {
                     cuda_pool_release_threshold: None,
                     query_stop_words: None,
                     physical_erasure_policy: None,
+                    vector_retention: None,
                     sync_mode: Some(fathomdb_engine::SyncMode::Full),
                     wal_replication_mode: Some(
                         fathomdb_engine::WalReplicationMode::ExternalLitestream

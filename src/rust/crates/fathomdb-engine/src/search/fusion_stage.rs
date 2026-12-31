@@ -475,7 +475,18 @@ fn read_search_in_tx<C: SearchOriginCapture>(
     let history_incomplete = if (view.view.include_superseded || view.view.include_inactive)
         && direct_text_candidate_limit.is_none()
     {
-        query_vector.is_none() || historical_dense_incomplete(&tx, scope, view)?
+        if query_vector.is_none() {
+            true
+        } else if view.view.include_superseded
+            && crate::vector_storage::vector_retention_mode_on_conn(&tx)?
+                == crate::VectorRetentionMode::ActiveOnly
+        {
+            // O(1) short-circuit under ActiveOnly: superseded vectors are retired inline,
+            // so historical dense recall always degrades cleanly to lexical + SoftFallback.
+            true
+        } else {
+            historical_dense_incomplete(&tx, scope, view)?
+        }
     } else {
         false
     };

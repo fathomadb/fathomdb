@@ -90,6 +90,7 @@ pub(crate) fn restore_registered_derived_projections(
                 None,
                 None,
                 None,
+                false,
             )
             .map_err(|_| EngineError::Storage)?;
         }
@@ -99,6 +100,26 @@ pub(crate) fn restore_registered_derived_projections(
         || !matches!(row_kind, "leaf" | "coverage")
         || !kind_is_vector_committable_on(tx, kind)
     {
+        return Ok((false, false));
+    }
+    let superseded: bool = tx
+        .query_row(
+            "SELECT superseded_at IS NOT NULL FROM canonical_nodes WHERE write_cursor=?1",
+            [cursor],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|_| EngineError::Storage)?
+        .unwrap_or(false);
+    if crate::vector_storage::is_active_only_superseded(tx, superseded)
+        .map_err(|_| EngineError::Storage)?
+    {
+        let cursor_u64 = u64::try_from(cursor).map_err(|_| EngineError::Storage)?;
+        if !crate::projection_commit::projection_physical_tuple_is_empty(tx, cursor_u64)
+            .map_err(|_| EngineError::Storage)?
+        {
+            return Err(projection_generation::corruption_error());
+        }
         return Ok((false, false));
     }
     crate::vector_spans::validate(tx, Some(cursor as u64))?;
@@ -189,6 +210,17 @@ pub(crate) struct CanonicalNodeRow {
     /// Node-FTS / vector shadows are rebuilt for every row (their stale versions
     /// are excluded by the read-side lifecycle join, unchanged from before).
     pub(crate) attr_projected: bool,
+    #[cfg_attr(not(feature = "operator"), allow(dead_code))]
+    pub(crate) superseded: bool,
+    pub(crate) properties: Option<crate::PropertyMap>,
+}
+
+#[cfg(feature = "operator")]
+pub(crate) struct CanonicalEdgeRebuildRow {
+    pub(crate) cursor: i64,
+    pub(crate) kind: String,
+    pub(crate) body: Option<String>,
+    pub(crate) superseded_at: Option<i64>,
     pub(crate) properties: Option<crate::PropertyMap>,
 }
 
@@ -243,6 +275,7 @@ pub(crate) fn reproject_search_index_after_tokenizer_upgrade(
                 None,
                 None,
                 None,
+                false,
             )?;
         }
         connection.execute(
@@ -314,7 +347,78 @@ pub(crate) fn canonical_node_rows(
             body: row.get::<_, String>(2)?,
             row_kind: row_kind_from_column(&row.get::<_, String>(3)?),
             attr_projected: state.as_deref() == Some("active") && superseded_at.is_none(),
+            superseded: superseded_at.is_some(),
             properties: crate::properties::decode_properties_row_col(row, 6)?,
+        })
+    })?;
+    rows.collect()
+}
+
+/// Stream a bounded keyset page of `canonical_nodes` (`write_cursor > after_cursor`)
+/// for memory-bounded projection rebuilds (`ADR-0.8.40 #116`).
+#[cfg(feature = "operator")]
+pub(crate) fn canonical_node_rows_page(
+    connection: &Connection,
+    after_cursor: Option<i64>,
+    limit: usize,
+) -> rusqlite::Result<Vec<CanonicalNodeRow>> {
+    let (sql, bound) = match after_cursor {
+        Some(c) => (
+            "SELECT write_cursor, kind, body, row_kind, state, superseded_at, properties \
+             FROM canonical_nodes WHERE write_cursor > ?1 ORDER BY write_cursor ASC LIMIT ?2",
+            c,
+        ),
+        None => (
+            "SELECT write_cursor, kind, body, row_kind, state, superseded_at, properties \
+             FROM canonical_nodes WHERE write_cursor >= ?1 ORDER BY write_cursor ASC LIMIT ?2",
+            i64::MIN,
+        ),
+    };
+    let mut statement = connection.prepare_cached(sql)?;
+    let rows = statement.query_map(params![bound, limit as i64], |row| {
+        let state: Option<String> = row.get::<_, Option<String>>(4)?;
+        let superseded_at: Option<i64> = row.get::<_, Option<i64>>(5)?;
+        Ok(CanonicalNodeRow {
+            cursor: row.get::<_, u64>(0)?,
+            kind: row.get::<_, String>(1)?,
+            body: row.get::<_, String>(2)?,
+            row_kind: row_kind_from_column(&row.get::<_, String>(3)?),
+            attr_projected: state.as_deref() == Some("active") && superseded_at.is_none(),
+            superseded: superseded_at.is_some(),
+            properties: crate::properties::decode_properties_row_col(row, 6)?,
+        })
+    })?;
+    rows.collect()
+}
+
+/// Stream a bounded keyset page of `canonical_edges` (`write_cursor > after_cursor`)
+/// for memory-bounded projection rebuilds (`ADR-0.8.40 #116`).
+#[cfg(feature = "operator")]
+pub(crate) fn canonical_edge_rows_page(
+    connection: &Connection,
+    after_cursor: Option<i64>,
+    limit: usize,
+) -> rusqlite::Result<Vec<CanonicalEdgeRebuildRow>> {
+    let (sql, bound) = match after_cursor {
+        Some(c) => (
+            "SELECT write_cursor, kind, body, superseded_at, properties \
+             FROM canonical_edges WHERE write_cursor > ?1 ORDER BY write_cursor ASC LIMIT ?2",
+            c,
+        ),
+        None => (
+            "SELECT write_cursor, kind, body, superseded_at, properties \
+             FROM canonical_edges WHERE write_cursor >= ?1 ORDER BY write_cursor ASC LIMIT ?2",
+            i64::MIN,
+        ),
+    };
+    let mut statement = connection.prepare_cached(sql)?;
+    let rows = statement.query_map(params![bound, limit as i64], |row| {
+        Ok(CanonicalEdgeRebuildRow {
+            cursor: row.get(0)?,
+            kind: row.get(1)?,
+            body: row.get(2)?,
+            superseded_at: row.get(3)?,
+            properties: crate::properties::decode_properties_row_col(row, 4)?,
         })
     })?;
     rows.collect()
@@ -398,6 +502,7 @@ pub(crate) fn project_canonical_node_row(
     vector_kind_cache: Option<&mut std::collections::HashMap<String, bool>>,
     pending_terminals: Option<&mut Vec<(u64, ProjectionTerminalOwnerKind)>>,
     pending_node_attrs: Option<&mut crate::projection_registry::PendingNodeAttributeInserts>,
+    skip_vector_and_terminate: bool,
 ) -> rusqlite::Result<bool> {
     let targets = index_targets_for_row_kind(row_kind);
     if targets.fts && pass.writes_fts() {
@@ -476,7 +581,9 @@ pub(crate) fn project_canonical_node_row(
     // transaction, NOT here: the decision needs the engine's usable-runtime
     // predicate, which a free function holding only a `Connection` cannot see.
     // Enrolling without one would queue embeds that cannot safely run.
-    let enqueue_vector = if targets.vector {
+    let enqueue_vector = if skip_vector_and_terminate {
+        false
+    } else if targets.vector {
         if let Some(cache) = vector_kind_cache {
             if let Some(&indexed) = cache.get(kind) {
                 indexed
@@ -549,6 +656,7 @@ pub(crate) fn project_canonical_edge_row(
     registry: Option<&BTreeMap<(crate::PropertyEntityClass, String), StoredProjection>>,
     fts_dirty: Option<&mut bool>,
     pending_terminals: Option<&mut Vec<(u64, ProjectionTerminalOwnerKind)>>,
+    skip_vector_and_terminate: bool,
 ) -> rusqlite::Result<(bool, bool)> {
     if pass.writes_fts() {
         match fts_dirty {
@@ -576,7 +684,7 @@ pub(crate) fn project_canonical_edge_row(
             registry,
         )?;
     }
-    let enqueue_vector = body.is_some();
+    let enqueue_vector = !skip_vector_and_terminate && body.is_some();
     let mut enrolled_vk = false;
     if pass.writes_vector_state() {
         if enqueue_vector {

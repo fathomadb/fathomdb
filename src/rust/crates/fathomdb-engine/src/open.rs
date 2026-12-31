@@ -1631,7 +1631,44 @@ pub(crate) fn preflight_external_litestream_policy_if_no_rlock(
     }
 }
 
-/// Shared `CurrentOnly` admission + persisted erasure-policy preflight
+fn validate_vector_retention_before_open(
+    path: &Path,
+    requested: Option<VectorRetentionMode>,
+    prefer_immutable: bool,
+) -> Result<(), EngineOpenError> {
+    if !path.exists() || std::fs::metadata(path).is_ok_and(|m| m.len() == 0) {
+        return Ok(());
+    }
+    let uri = if prefer_immutable { immutable_uri(path) } else { read_only_sqlite_uri(path) };
+    let conn = Connection::open_with_flags(
+        uri,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+            | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+    )
+    .map_err(|err| map_open_sqlite_error(err, OpenStage::EmbedderIdentity))?;
+    conn.pragma_update(None, "query_only", "ON")
+        .map_err(|err| map_open_sqlite_error(err, OpenStage::EmbedderIdentity))?;
+    let stored = crate::vector_storage::vector_retention_mode_on_conn(&conn).map_err(|_| {
+        EngineOpenError::Corruption(CorruptionDetail {
+            kind: CorruptionKind::EmbedderIdentityDrift,
+            stage: OpenStage::EmbedderIdentity,
+            locator: CorruptionLocator::TableRow { table: "_fathomdb_embedder_profiles", rowid: 0 },
+            recovery_hint: RecoveryHint {
+                code: "E_CORRUPT_EMBEDDER_IDENTITY",
+                doc_anchor: "design/recovery.md#embedder-identity-drift",
+            },
+        })
+    })?;
+    if requested.is_some_and(|req| req != stored) {
+        return Err(EngineOpenError::EngineConfiguration(
+            EngineConfigurationError::VectorRetentionMismatch,
+        ));
+    }
+    Ok(())
+}
+
+/// Shared `CurrentOnly` admission + persisted erasure-policy & vector-retention preflight
 /// (`P1-1`, `P1-3`, `P2-05` `-shm` hygiene preserved without `ShmSnapshot`). Called
 /// under `.lock` before CUDA pool claims / default-embedder load and skipped in
 /// `open_with_migrations` when already pre-validated.
@@ -1640,6 +1677,7 @@ fn preflight_current_database_admission_and_policy(
     create_if_missing: bool,
     requested_policy: Option<PhysicalErasurePolicy>,
     wal_replication_mode: WalReplicationMode,
+    requested_vector_retention: Option<VectorRetentionMode>,
 ) -> Result<(), EngineOpenError> {
     configure_runtime_for_open().map_err(EngineOpenError::RuntimeConfiguration)?;
     let shm_existed_before = shm_sidecar_exists(canonical_path)?;
@@ -1650,7 +1688,14 @@ fn preflight_current_database_admission_and_policy(
         requested_policy,
         wal_replication_mode,
         prefer_immutable_policy_probe,
-    );
+    )
+    .and_then(|()| {
+        validate_vector_retention_before_open(
+            canonical_path,
+            requested_vector_retention,
+            prefer_immutable_policy_probe,
+        )
+    });
     if let Err(error) = policy_res {
         if !shm_existed_before {
             cleanup_newly_created_shm(canonical_path);
@@ -1839,6 +1884,7 @@ impl Engine {
             create_if_missing,
             config.physical_erasure_policy,
             resolved_config.wal_replication_mode,
+            config.vector_retention,
         ) {
             drop(pre_locked_rlock);
             pending_lock.cleanup_if_created();
@@ -2446,6 +2492,7 @@ impl Engine {
                 create_if_missing,
                 config.physical_erasure_policy,
                 resolved_config.wal_replication_mode,
+                config.vector_retention,
             ) {
                 drop(bootstrap_rlock);
                 pending_lock.cleanup_if_created();
@@ -2479,6 +2526,7 @@ impl Engine {
             runtime_embedder.is_some(),
             query_stop_words.sha256(),
             config.physical_erasure_policy,
+            config.vector_retention,
             resolved_config.sync_mode,
             resolved_config.wal_replication_mode,
             emit_migration_event,
@@ -2712,6 +2760,26 @@ impl Engine {
                                 .map_err(|_| erasure_maintenance::policy_open_error())?
                         } else {
                             PhysicalErasurePolicy::Autonomous
+                        },
+                        vector_retention: if report.schema_version_after >= 42 {
+                            crate::vector_storage::vector_retention_mode_on_conn(&parts.connection)
+                                .map_err(|_| {
+                                    EngineOpenError::Corruption(CorruptionDetail {
+                                        kind: CorruptionKind::EmbedderIdentityDrift,
+                                        stage: OpenStage::EmbedderIdentity,
+                                        locator: CorruptionLocator::TableRow {
+                                            table: "_fathomdb_embedder_profiles",
+                                            rowid: 0,
+                                        },
+                                        recovery_hint: RecoveryHint {
+                                            code: "E_CORRUPT_EMBEDDER_IDENTITY",
+                                            doc_anchor:
+                                                "design/recovery.md#embedder-identity-drift",
+                                        },
+                                    })
+                                })?
+                        } else {
+                            VectorRetentionMode::AllRevisions
                         },
                         explicit_debt: AtomicBool::new(physical_debt),
                         requested_config: config,
@@ -3107,7 +3175,7 @@ impl Engine {
         // an atomic erasure transition, dependency registration, or projection
         // update cannot produce a torn read (e.g. `physical_erasure::root` vs
         // `state` falsely raising `E_CORRUPT_ERASURE_POLICY`).
-        let (physical_policy, coverage_seed, physical_debt) = {
+        let (physical_policy, vector_retention, coverage_seed, physical_debt) = {
             let tx = rusqlite::Transaction::new_unchecked(
                 &connection,
                 rusqlite::TransactionBehavior::Deferred,
@@ -3125,6 +3193,26 @@ impl Engine {
             {
                 return Err(EngineOpenError::EngineConfiguration(
                     EngineConfigurationError::ExternalLitestreamRequiresExplicitMaintenance,
+                ));
+            }
+            let vector_retention = crate::vector_storage::vector_retention_mode_on_conn(&tx)
+                .map_err(|_| {
+                    EngineOpenError::Corruption(CorruptionDetail {
+                        kind: CorruptionKind::EmbedderIdentityDrift,
+                        stage: OpenStage::EmbedderIdentity,
+                        locator: CorruptionLocator::TableRow {
+                            table: "_fathomdb_embedder_profiles",
+                            rowid: 0,
+                        },
+                        recovery_hint: RecoveryHint {
+                            code: "E_CORRUPT_EMBEDDER_IDENTITY",
+                            doc_anchor: "design/recovery.md#embedder-identity-drift",
+                        },
+                    })
+                })?;
+            if config.vector_retention.is_some_and(|req| req != vector_retention) {
+                return Err(EngineOpenError::EngineConfiguration(
+                    EngineConfigurationError::VectorRetentionMismatch,
                 ));
             }
             erasure_queue::validate(&tx).map_err(|_| erasure_maintenance::policy_open_error())?;
@@ -3147,7 +3235,7 @@ impl Engine {
                 message: "physical erasure metadata is malformed".into(),
             })?;
             tx.commit().map_err(|err| map_open_sqlite_error(err, OpenStage::WalReplay))?;
-            (physical_policy, seed, physical_debt)
+            (physical_policy, vector_retention, seed, physical_debt)
         };
 
         // Claim CUDA pool, resolve reranker policy, and load optional runtime
@@ -3245,8 +3333,11 @@ impl Engine {
                 rusqlite::TransactionBehavior::Deferred,
             )
             .map_err(|err| map_open_sqlite_error(err, OpenStage::WalReplay))?;
-            let (embedder_identity, embedder_mean_vec_pinned) =
-                validate_embedder_profile_readonly(&tx, supplied_identity.as_ref())?;
+            let (embedder_identity, embedder_mean_vec_pinned) = validate_embedder_profile_readonly(
+                &tx,
+                supplied_identity.as_ref(),
+                config.vector_retention,
+            )?;
 
             projection_generation::current_generation(&tx).map_err(|error| match error {
                 EngineError::ProjectionGeneration(_) => {
@@ -3430,6 +3521,7 @@ impl Engine {
             engine: Self {
                 path: canonical_path,
                 physical_policy,
+                vector_retention,
                 explicit_debt: AtomicBool::new(physical_debt),
                 requested_config: config,
                 query_stop_words: Arc::clone(&query_stop_words),
@@ -3525,6 +3617,7 @@ impl Engine {
         provider_attached: bool,
         stop_words_sha256: &str,
         physical_policy: Option<PhysicalErasurePolicy>,
+        requested_vector_retention: Option<VectorRetentionMode>,
         sync_mode: SyncMode,
         wal_replication_mode: WalReplicationMode,
         emit_migration_event: &mut impl FnMut(&MigrationStepReport),
@@ -3745,7 +3838,8 @@ impl Engine {
                     message: "could not admit vector storage initialization".into(),
                 }
             })?;
-            let pinned = check_embedder_profile(&tx, embedder_identity)?;
+            let pinned =
+                check_embedder_profile(&tx, embedder_identity, requested_vector_retention)?;
             // Preserve typed profile/admission errors before coverage-token errors;
             // both token and counts still belong to the earlier validation snapshot.
             let coverage_seed = coverage_seed.map_err(|_| EngineOpenError::Io {
@@ -4694,6 +4788,7 @@ pub(crate) fn is_parent_dir_or_rlock_readonly(canonical_path: &Path) -> bool {
 fn validate_embedder_profile_readonly(
     connection: &Connection,
     supplied: Option<&EmbedderIdentity>,
+    requested_vector_retention: Option<VectorRetentionMode>,
 ) -> Result<(EmbedderIdentity, bool), EngineOpenError> {
     let drift = || {
         EngineOpenError::Corruption(CorruptionDetail {
@@ -4708,12 +4803,17 @@ fn validate_embedder_profile_readonly(
     };
     let mut statement = connection
         .prepare(
-            "SELECT name, revision, dimension, mean_vec, chunk_rows, quant_mode, model_blob
+            "SELECT name, revision, dimension, mean_vec, chunk_rows, quant_mode, model_blob, vector_retention
              FROM _fathomdb_embedder_profiles WHERE profile = 'default'",
         )
         .map_err(|error| map_open_sqlite_error(error, OpenStage::EmbedderIdentity))?;
     let mut rows = statement.query([]).map_err(|_| drift())?;
     let Some(row) = rows.next().map_err(|_| drift())? else {
+        if requested_vector_retention.is_some_and(|req| req != VectorRetentionMode::AllRevisions) {
+            return Err(EngineOpenError::EngineConfiguration(
+                EngineConfigurationError::VectorRetentionMismatch,
+            ));
+        }
         return Ok((supplied.cloned().unwrap_or_else(default_embedder_identity), false));
     };
 
@@ -4766,6 +4866,13 @@ fn validate_embedder_profile_readonly(
     let chunk_rows = row.get::<_, i64>(4).map_err(|_| drift())?;
     let quant_mode = row.get::<_, String>(5).map_err(|_| drift())?;
     let model_blob = row.get::<_, Option<Vec<u8>>>(6).map_err(|_| drift())?;
+    let retention_raw = row.get::<_, String>(7).map_err(|_| drift())?;
+    let stored_retention = VectorRetentionMode::parse(&retention_raw).ok_or_else(drift)?;
+    if requested_vector_retention.is_some_and(|req| req != stored_retention) {
+        return Err(EngineOpenError::EngineConfiguration(
+            EngineConfigurationError::VectorRetentionMismatch,
+        ));
+    }
     let parsed_mode = crate::packed_vector::QuantMode::parse(&quant_mode).map_err(|_| drift())?;
     if chunk_rows <= 0 || chunk_rows > crate::packed_vector::MAX_CHUNK_ROWS as i64 {
         return Err(drift());
@@ -4783,14 +4890,26 @@ fn validate_embedder_profile_readonly(
 fn check_embedder_profile(
     connection: &Connection,
     supplied: &EmbedderIdentity,
+    requested_vector_retention: Option<VectorRetentionMode>,
 ) -> Result<bool, EngineOpenError> {
     // Returns `true` iff `_fathomdb_embedder_profiles.mean_vec IS NOT NULL`
     // for the default profile (and its byte length matches `4 * dimension`
     // per `dev/design/embedder.md` §0.2). EU-5a2: column lands in step 10.
-    let mut statement = match connection.prepare(
-        "SELECT name, revision, dimension, mean_vec, chunk_rows, quant_mode, model_blob
-         FROM _fathomdb_embedder_profiles WHERE profile = 'default'",
-    ) {
+    let has_retention_col: bool = connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('_fathomdb_embedder_profiles') WHERE name = 'vector_retention')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(false);
+    let select_sql = if has_retention_col {
+        "SELECT name, revision, dimension, mean_vec, chunk_rows, quant_mode, model_blob, vector_retention
+         FROM _fathomdb_embedder_profiles WHERE profile = 'default'"
+    } else {
+        "SELECT name, revision, dimension, mean_vec, chunk_rows, quant_mode, model_blob, 'all_revisions'
+         FROM _fathomdb_embedder_profiles WHERE profile = 'default'"
+    };
+    let mut statement = match connection.prepare(select_sql) {
         Ok(statement) => statement,
         Err(_) => return Ok(false),
     };
@@ -4818,20 +4937,39 @@ fn check_embedder_profile(
         })
     })?
     else {
-        connection
-            .execute(
-                "INSERT INTO _fathomdb_embedder_profiles(profile, name, revision, dimension)
-                 VALUES(?1, ?2, ?3, ?4)",
-                params![
-                    DEFAULT_VECTOR_PROFILE,
-                    supplied.name,
-                    supplied.revision,
-                    supplied.dimension
-                ],
-            )
-            .map_err(|_| EngineOpenError::Io {
-                message: "could not persist embedder profile".to_string(),
-            })?;
+        if has_retention_col {
+            let retention = requested_vector_retention.unwrap_or_default();
+            connection
+                .execute(
+                    "INSERT INTO _fathomdb_embedder_profiles(profile, name, revision, dimension, vector_retention)
+                     VALUES(?1, ?2, ?3, ?4, ?5)",
+                    params![
+                        DEFAULT_VECTOR_PROFILE,
+                        supplied.name,
+                        supplied.revision,
+                        supplied.dimension,
+                        retention.as_str()
+                    ],
+                )
+                .map_err(|_| EngineOpenError::Io {
+                    message: "could not persist embedder profile".to_string(),
+                })?;
+        } else {
+            connection
+                .execute(
+                    "INSERT INTO _fathomdb_embedder_profiles(profile, name, revision, dimension)
+                     VALUES(?1, ?2, ?3, ?4)",
+                    params![
+                        DEFAULT_VECTOR_PROFILE,
+                        supplied.name,
+                        supplied.revision,
+                        supplied.dimension
+                    ],
+                )
+                .map_err(|_| EngineOpenError::Io {
+                    message: "could not persist embedder profile".to_string(),
+                })?;
+        }
         return Ok(false);
     };
 
@@ -4977,6 +5115,33 @@ fn check_embedder_profile(
             },
         })
     })?;
+    let retention_raw = row.get::<_, String>(7).map_err(|_| {
+        EngineOpenError::Corruption(CorruptionDetail {
+            kind: CorruptionKind::EmbedderIdentityDrift,
+            stage: OpenStage::EmbedderIdentity,
+            locator: CorruptionLocator::TableRow { table: "_fathomdb_embedder_profiles", rowid: 0 },
+            recovery_hint: RecoveryHint {
+                code: "E_CORRUPT_EMBEDDER_IDENTITY",
+                doc_anchor: "design/recovery.md#embedder-identity-drift",
+            },
+        })
+    })?;
+    let stored_retention = VectorRetentionMode::parse(&retention_raw).ok_or_else(|| {
+        EngineOpenError::Corruption(CorruptionDetail {
+            kind: CorruptionKind::EmbedderIdentityDrift,
+            stage: OpenStage::EmbedderIdentity,
+            locator: CorruptionLocator::TableRow { table: "_fathomdb_embedder_profiles", rowid: 0 },
+            recovery_hint: RecoveryHint {
+                code: "E_CORRUPT_EMBEDDER_IDENTITY",
+                doc_anchor: "design/recovery.md#embedder-identity-drift",
+            },
+        })
+    })?;
+    if requested_vector_retention.is_some_and(|req| req != stored_retention) {
+        return Err(EngineOpenError::EngineConfiguration(
+            EngineConfigurationError::VectorRetentionMismatch,
+        ));
+    }
     let parsed_mode = crate::packed_vector::QuantMode::parse(&quant_mode).map_err(|_| {
         EngineOpenError::Corruption(CorruptionDetail {
             kind: CorruptionKind::EmbedderIdentityDrift,
@@ -5322,6 +5487,7 @@ fn reader_connections_defer_sqlite_schema_init() {
         &embedder_identity,
         false,
         &stop_words_sha256,
+        None,
         None,
         SyncMode::Normal,
         WalReplicationMode::Standard,

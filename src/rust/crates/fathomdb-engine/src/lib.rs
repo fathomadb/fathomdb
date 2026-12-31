@@ -358,8 +358,6 @@ pub use identity::{
     ArtifactRevisionId, CanonicalHash, DependencyId, IdSpace, IdSpaceKind, SourceId,
     SourceRevisionId, SourceVersionId,
 };
-#[cfg(feature = "operator")]
-use index_projector::canonical_node_rows;
 use index_projector::{
     index_targets_for_row_kind, project_canonical_edge_row, project_canonical_node_row,
     reproject_search_index_after_tokenizer_upgrade, restore_registered_derived_projections,
@@ -493,7 +491,8 @@ pub use rerank::{rerank_fused, try_rerank_fused};
 pub use rerank::{rerank_passages, RerankPassagesError};
 pub use runtime_configuration::{
     configure_runtime, EngineConfig, EngineConfigurationError, RuntimeConfiguration,
-    RuntimeConfigurationError, RuntimeSqliteMode, SyncMode, WalReplicationMode,
+    RuntimeConfigurationError, RuntimeSqliteMode, SyncMode, VectorRetentionMode,
+    WalReplicationMode,
 };
 use runtime_configuration::{
     configure_runtime_for_open, effective_runtime_configuration, ResolvedRuntimeConfiguration,
@@ -674,6 +673,7 @@ pub struct Engine {
     path: PathBuf,
     requested_config: EngineConfig,
     physical_policy: PhysicalErasurePolicy,
+    vector_retention: VectorRetentionMode,
     explicit_debt: AtomicBool,
     /// The effective query stop words, shared with every reader worker.
     query_stop_words: Arc<fathomdb_query::StopWordSet>,

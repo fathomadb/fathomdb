@@ -195,7 +195,7 @@ pub(crate) fn projection_physical_tuple_is_empty(
         && crate::vector_spans::count_for_cursor(connection, cursor)? == 0)
 }
 
-fn projection_tuple_corruption() -> rusqlite::Error {
+pub(crate) fn projection_tuple_corruption() -> rusqlite::Error {
     rusqlite::Error::SqliteFailure(
         rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT),
         Some("projection physical tuple is partial or mismatched".to_string()),
@@ -421,6 +421,32 @@ pub(crate) fn commit_projection_outcomes(
                         .as_deref()
                         != Some(kind.as_str())
                     {
+                        if let Some((sup_scope, sup_kind)) =
+                            vector_storage::active_only_superseded_owner_for_cursor(&tx, *cursor)?
+                        {
+                            if terminal_state_for_cursor(&tx, *cursor)?.is_none() {
+                                if !projection_physical_tuple_is_empty(&tx, *cursor)? {
+                                    return Err(projection_tuple_corruption());
+                                }
+                                record_projection_terminal(
+                                    &tx,
+                                    *cursor,
+                                    "up_to_date",
+                                    ProjectionTerminalOwnerKind::Canonical,
+                                )?;
+                                visibility_delta.record_add(
+                                    &sup_scope,
+                                    format!("vector_ready:{sup_kind}"),
+                                    *cursor,
+                                );
+                                visibility_delta.record_add(
+                                    &sup_scope,
+                                    "vector_ready_all",
+                                    *cursor,
+                                );
+                                visibility_changed = true;
+                            }
+                        }
                         #[cfg(all(feature = "slice30-observer", feature = "test-hooks"))]
                         if let Some(counts) = observation_counts.as_mut() {
                             counts.member_skips += 1;
@@ -584,6 +610,32 @@ pub(crate) fn commit_projection_outcomes(
                         projection_generation::dense_member_kind_at(&tx, *cursor, effective_at)
                             .map_err(|_| rusqlite::Error::InvalidQuery)?
                     else {
+                        if let Some((sup_scope, sup_kind)) =
+                            vector_storage::active_only_superseded_owner_for_cursor(&tx, *cursor)?
+                        {
+                            if terminal_state_for_cursor(&tx, *cursor)?.is_none() {
+                                if !projection_physical_tuple_is_empty(&tx, *cursor)? {
+                                    return Err(projection_tuple_corruption());
+                                }
+                                record_projection_terminal(
+                                    &tx,
+                                    *cursor,
+                                    "up_to_date",
+                                    ProjectionTerminalOwnerKind::Canonical,
+                                )?;
+                                visibility_delta.record_add(
+                                    &sup_scope,
+                                    format!("vector_ready:{sup_kind}"),
+                                    *cursor,
+                                );
+                                visibility_delta.record_add(
+                                    &sup_scope,
+                                    "vector_ready_all",
+                                    *cursor,
+                                );
+                                visibility_changed = true;
+                            }
+                        }
                         #[cfg(all(feature = "slice30-observer", feature = "test-hooks"))]
                         if let Some(counts) = observation_counts.as_mut() {
                             counts.member_skips += 1;

@@ -3104,7 +3104,11 @@ fn build_and_verify_staged_db(
     // Phase 2: Stream-rebuild derived FTS5 / attribute / property projections in bounded
     // micro-transactions so FTS5 flushes inverted-index segments to disk instead of buffering
     // the entire corpus in RAM.
-    rebuild_derived_projections_streaming(&mut conn)?;
+    let manifest_active_only = manifest
+        .embedder_identity
+        .as_ref()
+        .is_some_and(|id| id.vector_retention == crate::VectorRetentionMode::ActiveOnly.as_str());
+    rebuild_derived_projections_streaming(&mut conn, manifest_active_only)?;
     let _ = conn.execute_batch("PRAGMA shrink_memory;");
 
     // Phase 3: Non-canonical terminal cursors, vectors, open_state, generation, audit, visibility.
@@ -3995,6 +3999,7 @@ fn import_actuation_receipt_source_refs(
 /// bounded under `16 MiB` RSS even when canonical rows contain multi-hundred-KiB bodies.
 fn rebuild_derived_projections_streaming(
     conn: &mut Connection,
+    active_only: bool,
 ) -> Result<(), LogicalExportV2Error> {
     const MAX_BATCH_ROWS: usize = 16;
     const MAX_BATCH_BYTES: usize = 1024 * 1024;
@@ -4017,7 +4022,15 @@ fn rebuild_derived_projections_streaming(
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(|err| LogicalExportV2Error::storage("begin node projection batch", err))?;
             while batch_rows < MAX_BATCH_ROWS && batch_bytes < MAX_BATCH_BYTES {
-                let next_node: Option<(u64, String, String, RowKind, bool, Option<PropertyMap>)> = {
+                let next_node: Option<(
+                    u64,
+                    String,
+                    String,
+                    RowKind,
+                    bool,
+                    bool,
+                    Option<PropertyMap>,
+                )> = {
                     let mut stmt = tx
                         .prepare_cached(
                             "SELECT write_cursor, kind, body, row_kind, superseded_at, state, properties \
@@ -4072,12 +4085,21 @@ fn rebuild_derived_projections_streaming(
                         })?;
                         let attr_projected = superseded_at.is_none() && state == "active";
                         last_node_cursor = cursor;
-                        Some((cursor as u64, kind, body, row_kind, attr_projected, properties))
+                        Some((
+                            cursor as u64,
+                            kind,
+                            body,
+                            row_kind,
+                            attr_projected,
+                            superseded_at.is_some(),
+                            properties,
+                        ))
                     } else {
                         None
                     }
                 };
-                let Some((cursor, kind, body, row_kind, attr_projected, properties)) = next_node
+                let Some((cursor, kind, body, row_kind, attr_projected, superseded, properties)) =
+                    next_node
                 else {
                     done = true;
                     break;
@@ -4106,6 +4128,7 @@ fn rebuild_derived_projections_streaming(
                     None,
                     None,
                     None,
+                    active_only && superseded,
                 )
                 .map_err(|err| {
                     LogicalExportV2Error::import_sqlite("project canonical node", err)
@@ -4211,6 +4234,7 @@ fn rebuild_derived_projections_streaming(
                     Some(&registry),
                     None,
                     None,
+                    active_only && row.superseded_at.is_some(),
                 )
                 .map_err(|err| {
                     LogicalExportV2Error::import_sqlite("project canonical edge", err)

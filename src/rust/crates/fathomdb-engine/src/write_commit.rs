@@ -1390,6 +1390,10 @@ pub(crate) fn apply_batch_in_transaction(
         std::collections::HashMap::new();
     let mut delta_prior_edge_kinds: std::collections::HashMap<String, u64> =
         std::collections::HashMap::new();
+    let mut delta_vector_ready_kinds: std::collections::HashMap<(String, String), u64> =
+        std::collections::HashMap::new();
+    let mut delta_vector_ready_all: std::collections::HashMap<String, u64> =
+        std::collections::HashMap::new();
     let mut delta_destructive = false;
     let mut delta_soft_closure = false;
     let mut delta_global_struct = !vector_kinds_to_enrol.is_empty() || unstranded;
@@ -1500,7 +1504,22 @@ pub(crate) fn apply_batch_in_transaction(
                             attrs.flush(tx)?;
                         }
                         for (sc, _) in &prior_entries {
-                            vector_storage::refresh_vector_eligibility_for_cursor(tx, *sc)?;
+                            if let Some((ret_scope, ret_kind)) =
+                                vector_storage::refresh_vector_eligibility_for_cursor(tx, *sc)?
+                            {
+                                if track_delta {
+                                    let sc_u64 = u64::try_from(*sc).unwrap_or(cursor);
+                                    delta_global_struct = true;
+                                    delta_vector_ready_kinds
+                                        .entry((ret_scope.clone(), ret_kind))
+                                        .and_modify(|c| *c = (*c).max(sc_u64))
+                                        .or_insert(sc_u64);
+                                    delta_vector_ready_all
+                                        .entry(ret_scope)
+                                        .and_modify(|c| *c = (*c).max(sc_u64))
+                                        .or_insert(sc_u64);
+                                }
+                            }
                             purge_row_projections_for_cursor_in(
                                 tx,
                                 *sc,
@@ -1543,6 +1562,7 @@ pub(crate) fn apply_batch_in_transaction(
                     Some(&mut vector_kind_cache),
                     pending_terminals.as_mut(),
                     pending_node_attrs.as_mut(),
+                    false,
                 )?;
                 if track_delta {
                     let kind_ref = match original_write {
@@ -1620,7 +1640,22 @@ pub(crate) fn apply_batch_in_transaction(
                         )?
                         .execute(params![cursor, scope, logical_id])?;
                         for (sc, _) in &prior_entries {
-                            vector_storage::refresh_vector_eligibility_for_cursor(tx, *sc)?;
+                            if let Some((ret_scope, ret_kind)) =
+                                vector_storage::refresh_vector_eligibility_for_cursor(tx, *sc)?
+                            {
+                                if track_delta {
+                                    let sc_u64 = u64::try_from(*sc).unwrap_or(cursor);
+                                    delta_global_struct = true;
+                                    delta_vector_ready_kinds
+                                        .entry((ret_scope.clone(), ret_kind))
+                                        .and_modify(|c| *c = (*c).max(sc_u64))
+                                        .or_insert(sc_u64);
+                                    delta_vector_ready_all
+                                        .entry(ret_scope)
+                                        .and_modify(|c| *c = (*c).max(sc_u64))
+                                        .or_insert(sc_u64);
+                                }
+                            }
                             purge_row_projections_for_cursor_in(
                                 tx,
                                 *sc,
@@ -1646,7 +1681,22 @@ pub(crate) fn apply_batch_in_transaction(
                         )?
                         .execute(params![cursor, scope, from, to, kind])?;
                         for sc in &prior_g11 {
-                            vector_storage::refresh_vector_eligibility_for_cursor(tx, *sc)?;
+                            if let Some((ret_scope, ret_kind)) =
+                                vector_storage::refresh_vector_eligibility_for_cursor(tx, *sc)?
+                            {
+                                if track_delta {
+                                    let sc_u64 = u64::try_from(*sc).unwrap_or(cursor);
+                                    delta_global_struct = true;
+                                    delta_vector_ready_kinds
+                                        .entry((ret_scope.clone(), ret_kind))
+                                        .and_modify(|c| *c = (*c).max(sc_u64))
+                                        .or_insert(sc_u64);
+                                    delta_vector_ready_all
+                                        .entry(ret_scope)
+                                        .and_modify(|c| *c = (*c).max(sc_u64))
+                                        .or_insert(sc_u64);
+                                }
+                            }
                             purge_row_projections_for_cursor_in(
                                 tx,
                                 *sc,
@@ -1707,6 +1757,7 @@ pub(crate) fn apply_batch_in_transaction(
                     projection_registry,
                     Some(&mut batch_fts_dirty),
                     pending_terminals.as_mut(),
+                    false,
                 )?;
                 if track_delta {
                     let kind_ref = match original_write {
@@ -1904,6 +1955,12 @@ pub(crate) fn apply_batch_in_transaction(
             delta.record_add(scope, "scope_dependency", 0);
             delta.record_add(scope, "edge_any", 0);
             delta.record_add(scope, "vector_ready_all", 0);
+        }
+        for ((vec_scope, vec_kind), max_cursor) in delta_vector_ready_kinds {
+            delta.record_add(&vec_scope, format!("vector_ready:{vec_kind}"), max_cursor);
+        }
+        for (vec_scope, max_cursor) in delta_vector_ready_all {
+            delta.record_add(&vec_scope, "vector_ready_all", max_cursor);
         }
         if delta_global_struct {
             delta.record_global_struct();

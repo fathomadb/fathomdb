@@ -221,6 +221,7 @@ impl EngineConfig {
                     )),
                 })
                 .transpose()?,
+            vector_retention: None,
             sync_mode: self
                 .sync_mode
                 .map(|raw| match raw.as_str() {

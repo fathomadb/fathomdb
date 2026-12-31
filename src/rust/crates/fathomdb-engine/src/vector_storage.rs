@@ -948,24 +948,131 @@ pub(crate) fn vector_eligibility_and_scope_for_cursor(
     Ok((lifecycle, from, until, scope))
 }
 
-pub(crate) fn vector_eligibility_for_cursor(
+/// Read the persisted `_fathomdb_embedder_profiles.vector_retention` mode for the
+/// `'default'` profile. Treats an absent `'default'` row as `AllRevisions` and fails
+/// closed with `rusqlite::Error::InvalidQuery` on any unknown stored string.
+pub(crate) fn vector_retention_mode_on_conn(
     conn: &Connection,
-    cursor: i64,
-) -> rusqlite::Result<(i64, i64, i64)> {
-    let (lifecycle, from, until, _) = vector_eligibility_and_scope_for_cursor(conn, cursor)?;
-    Ok((lifecycle, from, until))
+) -> rusqlite::Result<crate::VectorRetentionMode> {
+    let raw: Option<String> = conn
+        .prepare_cached(
+            "SELECT vector_retention FROM _fathomdb_embedder_profiles WHERE profile = 'default'",
+        )?
+        .query_row([], |r| r.get(0))
+        .optional()?;
+    match raw.as_deref() {
+        None => Ok(crate::VectorRetentionMode::AllRevisions),
+        Some(tag) => crate::VectorRetentionMode::parse(tag).ok_or(rusqlite::Error::InvalidQuery),
+    }
 }
 
+/// Shared `ActiveOnly && superseded` predicate (`ADR-0.8.40 #116`).
+/// Short-circuits on `superseded_at_is_some == false` with zero SQL overhead.
+pub(crate) fn is_active_only_superseded(
+    conn: &Connection,
+    superseded_at_is_some: bool,
+) -> rusqlite::Result<bool> {
+    if !superseded_at_is_some {
+        return Ok(false);
+    }
+    Ok(vector_retention_mode_on_conn(conn)? == crate::VectorRetentionMode::ActiveOnly)
+}
+
+/// If the store is `ActiveOnly` and `cursor` owns a superseded row in `canonical_nodes`
+/// or `canonical_edges`, returns `Some((scope, vector_kind))` (where edges map to
+/// `"edge_fact"`). Returns `None` otherwise.
+pub(crate) fn active_only_superseded_owner_for_cursor(
+    conn: &Connection,
+    cursor: u64,
+) -> rusqlite::Result<Option<(String, String)>> {
+    if vector_retention_mode_on_conn(conn)? != crate::VectorRetentionMode::ActiveOnly {
+        return Ok(None);
+    }
+    let cursor_i64 = i64::try_from(cursor).map_err(|_| rusqlite::Error::InvalidQuery)?;
+    let owner: Option<(String, String)> = conn
+        .prepare_cached(
+            "SELECT scope, kind FROM canonical_nodes \
+             WHERE write_cursor = ?1 AND superseded_at IS NOT NULL \
+             UNION ALL \
+             SELECT scope, 'edge_fact' FROM canonical_edges \
+             WHERE write_cursor = ?1 AND superseded_at IS NOT NULL \
+             LIMIT 1",
+        )?
+        .query_row([cursor_i64], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?;
+    Ok(owner)
+}
+
+/// Refresh Path A vector eligibility for `cursor` after a canonical lifecycle or
+/// supersession update. Under `VectorRetentionMode::ActiveOnly`, superseding a row
+/// (`(lc & 2) != 0`) retires its Path A vector slots inline under
+/// `PRAGMA secure_delete = ON`, verifies the 4-table physical tuple is empty
+/// (failing closed on partial residue), and writes `_fathomdb_projection_terminal =
+/// 'up_to_date'` if no terminal exists yet.
+///
+/// Returns `Some((scope, vector_kind))` whenever `_fathomdb_vector_rows` or
+/// `_fathomdb_projection_terminal` changed under `ActiveOnly` so callers under
+/// `VisibilityCoalescingGuard` can emit `delta_global_struct` + `vector_ready:{kind}`
+/// + `vector_ready_all`.
 pub(crate) fn refresh_vector_eligibility_for_cursor(
     conn: &Connection,
     cursor: i64,
-) -> rusqlite::Result<()> {
-    let (lifecycle, from, until) = vector_eligibility_for_cursor(conn, cursor)?;
+) -> rusqlite::Result<Option<(String, String)>> {
+    let (lifecycle, from, until, scope) = vector_eligibility_and_scope_for_cursor(conn, cursor)?;
+    let lc = u8::try_from(lifecycle).map_err(|_| rusqlite::Error::InvalidQuery)?;
+    if (lc & 2) != 0
+        && vector_retention_mode_on_conn(conn)? == crate::VectorRetentionMode::ActiveOnly
+    {
+        let rows: Vec<(i64, String)> = conn
+            .prepare_cached("SELECT rowid, kind FROM _fathomdb_vector_rows WHERE write_cursor=?1")?
+            .query_map([cursor], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let retired_kind = rows.first().map(|(_, k)| k.clone());
+        let ids: Vec<i64> = rows.into_iter().map(|(id, _)| id).collect();
+        let retired_any = !ids.is_empty();
+        if retired_any {
+            crate::packed_vector::PackedVectorStore::delete_rowids_batch_by_conn(conn, &ids)
+                .map_err(map_packed_err_to_sqlite)?;
+            conn.prepare_cached("DELETE FROM _fathomdb_vector_rows WHERE write_cursor = ?1")?
+                .execute([cursor])?;
+        }
+        let cursor_u64 = u64::try_from(cursor).map_err(|_| rusqlite::Error::InvalidQuery)?;
+        if !crate::projection_commit::projection_physical_tuple_is_empty(conn, cursor_u64)? {
+            return Err(crate::projection_commit::projection_tuple_corruption());
+        }
+        let mut terminal_written = false;
+        if crate::projection_commit::terminal_state_for_cursor(conn, cursor_u64)?.is_none() {
+            crate::projection_commit::record_projection_terminal(
+                conn,
+                cursor_u64,
+                "up_to_date",
+                crate::ProjectionTerminalOwnerKind::Canonical,
+            )?;
+            terminal_written = true;
+        }
+        if retired_any || terminal_written {
+            let resolved_kind = match retired_kind {
+                Some(k) => k,
+                None => conn
+                    .prepare_cached(
+                        "SELECT kind FROM canonical_nodes WHERE write_cursor = ?1 \
+                         UNION ALL \
+                         SELECT 'edge_fact' FROM canonical_edges WHERE write_cursor = ?1 \
+                         LIMIT 1",
+                    )?
+                    .query_row([cursor], |r| r.get::<_, String>(0))
+                    .optional()?
+                    .unwrap_or_else(|| "node".to_string()),
+            };
+            return Ok(Some((scope, resolved_kind)));
+        }
+        return Ok(None);
+    }
+
     let ids = conn
         .prepare_cached("SELECT rowid FROM _fathomdb_vector_rows WHERE write_cursor=?1")?
         .query_map([cursor], |r| r.get::<_, i64>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    let lc = u8::try_from(lifecycle).map_err(|_| rusqlite::Error::InvalidQuery)?;
     for id in ids {
         match crate::packed_vector::PackedVectorStore::update_eligibility_for_rowid_on_conn(
             conn, id, lc, from, until,
@@ -974,7 +1081,7 @@ pub(crate) fn refresh_vector_eligibility_for_cursor(
             Err(err) => return Err(map_packed_err_to_sqlite(err)),
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 #[cfg(test)]

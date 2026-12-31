@@ -205,6 +205,7 @@ fn canonical_node(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn derived_chunk(
     logical_id: &str,
     revision_id: &str,
@@ -510,8 +511,7 @@ fn w40_1_fail_closed_invariants_and_eqp_index_seeks() {
         default_res.soft_fallback
     );
 
-    let mut hist_view = ReadView::default();
-    hist_view.include_inactive = true;
+    let hist_view = ReadView { include_inactive: true, ..ReadView::default() };
     let hist_res = engine.search_view("qalpha", &hist_view).unwrap();
     assert!(
         hist_res.soft_fallback.as_ref().is_some_and(|sf| sf.branch == SoftFallbackBranch::Vector),
@@ -1054,6 +1054,7 @@ fn dpi_all_request() -> DataPlaneIntegrityRequestV1 {
     req
 }
 
+#[allow(clippy::too_many_arguments)]
 fn stage_parent_and_chunks(
     engine: &Engine,
     op_prefix: &str,

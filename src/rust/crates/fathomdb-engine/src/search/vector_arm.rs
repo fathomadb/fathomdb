@@ -481,6 +481,7 @@ pub(super) fn execute_vector_arm(
     Ok(VectorArmOutput { hits: results, cosines, phase1_bit_ms, phase2_f32_ms })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn detect_vector_soft_fallback(
     tx: &Connection,
     compiled: &CompiledQuery,

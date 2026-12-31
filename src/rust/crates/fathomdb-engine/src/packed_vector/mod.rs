@@ -2279,7 +2279,8 @@ impl PackedVectorStore {
                 return Err(PackedVecError::InvalidInput(format!("invalid lifecycle {lifecycle}")));
             }
         }
-        let mut by_chunk: std::collections::BTreeMap<i64, Vec<(i64, i64, u8, i64, i64)>> =
+        type ChunkEligibilityUpdates = Vec<(i64, i64, u8, i64, i64)>;
+        let mut by_chunk: std::collections::BTreeMap<i64, ChunkEligibilityUpdates> =
             std::collections::BTreeMap::new();
         {
             let mut loc_stmt = conn.prepare_cached(

@@ -3225,7 +3225,7 @@ fn w40_4_reserve_evidence_deduplicates_shared_source_body_and_uses_10x_12x_bound
     // Shared 100 KiB parent body charged ONCE (200 KiB), NOT 20 * 200 KiB = 4 MiB,
     // and duplicate properties charge is omitted (previously 20 * 4030 * 64 = 5.1 MiB)!
     assert!(
-        evidence_delta >= 200 * 1024 && evidence_delta < 1024 * 1024,
+        (200 * 1024..1024 * 1024).contains(&evidence_delta),
         "evidence_delta={evidence_delta} must deduplicate shared 100 KiB parent body (200 KiB once) and omit duplicate properties charge"
     );
 }

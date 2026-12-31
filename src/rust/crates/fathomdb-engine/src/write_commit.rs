@@ -610,7 +610,7 @@ fn register_artifact_identity(
     cursor: u64,
     precomputed_runtime_rev: Option<&str>,
     registered_revisions: &mut std::collections::HashSet<String>,
-    mut source_cache: Option<&mut crate::dependency::SourceBodyCache>,
+    source_cache: Option<&mut crate::dependency::SourceBodyCache>,
 ) -> Result<(), CommitBatchError> {
     let (artifact_class, provenance) = match original {
         PreparedWrite::ProvenancedNode(node) => ("node", Some(&node.provenance)),
@@ -725,7 +725,7 @@ fn register_artifact_identity(
                 tx,
                 scope,
                 source_revision_id.as_str(),
-                source_cache.as_deref_mut(),
+                source_cache,
             );
             let (stored_source_id, stored_version_id, source_body, cached_hash): (
                 String,

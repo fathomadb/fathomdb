@@ -503,12 +503,8 @@ pub(crate) fn validate_source_dependency_registration_with_cache(
         .valid_chains
         .contains(&(requested_source.to_string(), requested_derived.to_string()))
     {
-        let cached = lookup_or_load_cached_source(
-            connection,
-            scope,
-            requested_source,
-            source_cache.as_deref_mut(),
-        );
+        let cached =
+            lookup_or_load_cached_source(connection, scope, requested_source, source_cache);
         validate_dependency_chain_with_cached_source(
             connection,
             scope,

@@ -608,6 +608,7 @@ impl Engine {
             endpoint_validation,
             preloaded_registry.as_ref(),
             Some(crate::write_commit::PrecheckedWriteGuards { scoped_physical, queued_erasure }),
+            Some(self.projection_generation_status_cache.as_ref()),
             #[cfg(feature = "test-hooks")]
             abort_next_commit_for_test,
         ) {

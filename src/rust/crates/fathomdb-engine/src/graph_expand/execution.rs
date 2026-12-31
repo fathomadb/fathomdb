@@ -1953,6 +1953,11 @@ pub(crate) fn read_graph_expand_in_tx(
 ) -> Result<GraphExpandResultV1, EngineError> {
     let local_status_cache = projection_generation::ProjectionGenerationStatusCache::new(
         1,
+        false,
+        #[cfg(feature = "test-hooks")]
+        std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        #[cfg(feature = "test-hooks")]
+        std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
         #[cfg(feature = "test-hooks")]
         std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
     );

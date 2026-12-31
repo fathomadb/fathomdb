@@ -66,6 +66,7 @@ impl Engine {
         // drain durable pending work while unfrozen so calling `rebuild_*` immediately
         // after a write cannot deadlock against a freshly frozen dispatcher, then freeze
         // new scans and confirm zero in-flight workers before truncating shadow rows.
+        self.projection_generation_status_cache.invalidate_provenance_watermark();
         self.drain_projections_only(REBUILD_DRAIN_TIMEOUT_MS)?;
         self.projection_runtime.set_frozen(true);
         // Drain MUST succeed: rebuild_shadow_state truncates shadow rows,

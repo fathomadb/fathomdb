@@ -10,17 +10,22 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Barrier, Mutex};
+use std::thread;
 
+use fathomdb_embedder_api::{Embedder, EmbedderError, EmbedderIdentity, Vector};
 use fathomdb_engine::{
-    set_slice41_sql_trace_enabled_for_test, take_slice41_sql_trace_for_test, ArtifactRevisionId,
-    CanonicalHash, DataPlaneIntegrityCheckV1, DataPlaneIntegrityFindingCodeV1,
-    DataPlaneIntegrityRequestV1, EmbedderChoice, Engine, EngineConfig, GraphArmOptions,
+    set_slice41_sql_trace_enabled_for_test, take_slice41_sql_trace_for_test, ActuationBatchV1,
+    ActuationOperationV1, ArtifactRevisionId, CanonicalHash, CheckIntegrityOpts,
+    DataPlaneIntegrityCheckV1, DataPlaneIntegrityFindingCodeV1, DataPlaneIntegrityRequestV1,
+    EmbedderChoice, Engine, EngineConfig, EngineError, GraphArmOptions,
     GraphEvidenceResolveRequestV1, GraphExpandRequestV1, GraphReadContextV1, GraphSeedV1,
-    GraphTruncationReasonV1, IdSpace, InitialState, PreparedWrite, PropertyComparisonOp,
-    PropertyMap, PropertyPredicate, PropertyValue, ProvenancedEdgeV1, ProvenancedNodeV1,
-    ReadContextV1, ReadView, ScopePolicy, SearchFilter, Section, SourceId, SourceLocator,
-    SourceRevisionId, SourceVersionId, TraversalDirection, WriteProvenanceV1,
+    GraphTruncationReasonV1, IdSpace, InitialState, LatestStateActuationV1, LifecycleActuationV1,
+    LifecycleState, PreparedWrite, ProjectionFts, ProjectionGenerationErrorReason, ProjectionRole,
+    ProjectionSpec, ProjectionVector, PropertyComparisonOp, PropertyEntityClass, PropertyMap,
+    PropertyPredicate, PropertyValue, ProvenancedEdgeV1, ProvenancedNodeV1, ReadContextV1,
+    ReadView, ScopePolicy, SearchFilter, Section, SourceDependencyRegistrationV1, SourceId,
+    SourceLocator, SourceRevisionId, SourceVersionId, TraversalDirection, WriteProvenanceV1,
 };
 use fathomdb_schema::SQLITE_SUFFIX;
 use rusqlite::Connection;
@@ -1349,4 +1354,1015 @@ fn w30_4a_pending_edge_projection_eqp_pre_and_post_analyze_uses_body_index_zero_
         }
         engine.close().unwrap();
     }
+}
+
+// ===========================================================================
+// W30-4b: Gate 1 Ruling #4 Zero-Blind-Window Watermarked `status()` Suite
+//         (EQP + Happy Paths + ALL 12 Mandatory Failure Modes + E2E)
+// ===========================================================================
+
+#[derive(Clone, Debug)]
+struct FixedW30Embedder;
+
+impl Embedder for FixedW30Embedder {
+    fn identity(&self) -> EmbedderIdentity {
+        EmbedderIdentity::new("slice30-w30-4b-test", "v1", 8)
+    }
+
+    fn embed(&self, _text: &str) -> Result<Vector, EmbedderError> {
+        Ok(vec![0.5, 0.5, 0.5, 0.5, 0.0, 0.0, 0.0, 0.0])
+    }
+}
+
+fn w30_vector_spec() -> ProjectionSpec {
+    ProjectionSpec {
+        name: "memory".into(),
+        roles: [ProjectionRole::Searchable].into_iter().collect(),
+        fts: Some(ProjectionFts { tokenizer: None }),
+        vector: Some(ProjectionVector { embedder: None, dense_readiness: None, kinds: None }),
+        source: None,
+        entity_class: PropertyEntityClass::Node,
+    }
+}
+
+fn open_with_fixed_embedder(path: &std::path::Path) -> Engine {
+    Engine::open_with_embedder_for_test(path, Arc::new(FixedW30Embedder))
+        .expect("open with fixed embedder")
+        .engine
+}
+
+fn sha256_hex(text: &str) -> String {
+    Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn canonical_prov_node(lid: &str, rev: &str, body: &str, src: &str) -> ProvenancedNodeV1 {
+    ProvenancedNodeV1 {
+        logical_id: Some(lid.into()),
+        kind: "document".into(),
+        body: body.into(),
+        source_id: SourceId::new(src).unwrap(),
+        state: InitialState::Active,
+        reason: None,
+        valid_from: None,
+        valid_until: None,
+        provenance: WriteProvenanceV1::canonical(
+            ArtifactRevisionId::new(rev).unwrap(),
+            SourceVersionId::new(format!("sv-{rev}")).unwrap(),
+        ),
+        properties: None,
+    }
+}
+
+fn derived_prov_node(
+    lid: &str,
+    rev: &str,
+    src_rev: &str,
+    src_body: &str,
+    src: &str,
+) -> ProvenancedNodeV1 {
+    ProvenancedNodeV1 {
+        logical_id: Some(lid.into()),
+        kind: "claim".into(),
+        body: format!("derived body for {lid}"),
+        source_id: SourceId::new(src).unwrap(),
+        state: InitialState::Active,
+        reason: None,
+        valid_from: None,
+        valid_until: None,
+        provenance: WriteProvenanceV1::derived(
+            ArtifactRevisionId::new(rev).unwrap(),
+            SourceVersionId::new(format!("sv-{src_rev}")).unwrap(),
+            SourceRevisionId::new(src_rev).unwrap(),
+            SourceLocator::whole_body(),
+            CanonicalHash::sha256(sha256_hex(src_body)).unwrap(),
+        ),
+        properties: None,
+    }
+}
+
+fn derived_prov_edge(
+    lid: &str,
+    from: &str,
+    to: &str,
+    rev: &str,
+    src_rev: &str,
+    src_body: &str,
+    src: &str,
+) -> ProvenancedEdgeV1 {
+    ProvenancedEdgeV1 {
+        logical_id: Some(lid.into()),
+        kind: "supports".into(),
+        from: from.into(),
+        to: to.into(),
+        source_id: SourceId::new(src).unwrap(),
+        body: None,
+        t_valid: None,
+        t_invalid: None,
+        confidence: None,
+        extractor_model_id: None,
+        temporal_fallback: None,
+        provenance: WriteProvenanceV1::derived(
+            ArtifactRevisionId::new(rev).unwrap(),
+            SourceVersionId::new(format!("sv-{src_rev}")).unwrap(),
+            SourceRevisionId::new(src_rev).unwrap(),
+            SourceLocator::whole_body(),
+            CanonicalHash::sha256(sha256_hex(src_body)).unwrap(),
+        ),
+        properties: None,
+    }
+}
+
+fn assert_projection_gen_corrupt<T: std::fmt::Debug>(res: Result<T, EngineError>, ctx: &str) {
+    match res {
+        Err(EngineError::ProjectionGeneration(ref e))
+            if e.reason == ProjectionGenerationErrorReason::ProjectionGenerationCorrupt => {}
+        other => panic!("{ctx}: expected ProjectionGenerationCorrupt, got {other:?}"),
+    }
+}
+
+fn seed_provenanced_fixture(engine: &Engine) {
+    let body = "aurora canonical telemetry source text";
+    engine
+        .actuate(
+            ActuationBatchV1::new(
+                "seed-prov-fixture",
+                vec![
+                    ActuationOperationV1::PutCanonicalNode(canonical_prov_node(
+                        "src-1",
+                        "sr-1",
+                        body,
+                        "src:w30-4b",
+                    )),
+                    ActuationOperationV1::PutDerivedNode(derived_prov_node(
+                        "der-node-1",
+                        "dr-node-1",
+                        "sr-1",
+                        body,
+                        "src:w30-4b",
+                    )),
+                    ActuationOperationV1::PutDerivedEdge(derived_prov_edge(
+                        "der-edge-1",
+                        "src-1",
+                        "der-node-1",
+                        "dr-edge-1",
+                        "sr-1",
+                        body,
+                        "src:w30-4b",
+                    )),
+                    ActuationOperationV1::RegisterSourceDependency(
+                        SourceDependencyRegistrationV1::new("dep-1", "sr-1", "dr-node-1").unwrap(),
+                    ),
+                ],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+}
+
+#[test]
+fn w30_4b_incremental_provenance_eqp_pre_and_post_analyze_uses_integer_primary_key_seek() {
+    let dir = TempDir::new().unwrap();
+    let path = db_path(&dir, "w30-4b-eqp");
+    {
+        let engine = open_fast(&path);
+        let body = "aurora canonical telemetry source text";
+        let mut ops = vec![ActuationOperationV1::PutCanonicalNode(canonical_prov_node(
+            "src-eqp",
+            "sr-eqp",
+            body,
+            "src:w30-4b-eqp",
+        ))];
+        for i in 0..25 {
+            let dr = format!("dr-eqp-{i:02}");
+            ops.push(ActuationOperationV1::PutDerivedNode(derived_prov_node(
+                &format!("der-eqp-{i:02}"),
+                &dr,
+                "sr-eqp",
+                body,
+                "src:w30-4b-eqp",
+            )));
+            ops.push(ActuationOperationV1::RegisterSourceDependency(
+                SourceDependencyRegistrationV1::new(format!("dep-eqp-{i:02}"), "sr-eqp", dr)
+                    .unwrap(),
+            ));
+        }
+        engine.actuate(ActuationBatchV1::new("seed-eqp-25", ops).unwrap()).unwrap();
+        engine.close().unwrap();
+    }
+    for phase in ["pre-ANALYZE", "post-ANALYZE"] {
+        if phase == "post-ANALYZE" {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch("ANALYZE;").unwrap();
+        }
+        let engine = open_fast(&path);
+        let plans = engine.explain_incremental_provenance_queries_for_test().unwrap();
+        assert_eq!(plans.len(), 3);
+        for (label, lines) in plans {
+            let joined = lines.join("\n");
+            assert!(
+                lines.iter().any(|l| l.contains("USING INTEGER PRIMARY KEY (rowid>?)")),
+                "{phase} {label} must use INTEGER PRIMARY KEY (rowid>?) seek:\n{joined}"
+            );
+        }
+        engine.close().unwrap();
+    }
+}
+
+#[test]
+fn w30_4b_watermarked_status_happy_paths_write_actuate_and_background_worker() {
+    let dir = TempDir::new().unwrap();
+    let path = db_path(&dir, "w30-4b-happy");
+    let engine = open_with_fixed_embedder(&path);
+    engine.configure_projections(&[w30_vector_spec()], &[]).unwrap();
+    engine
+        .write(&[PreparedWrite::AdminSchema {
+            name: "checkpoints".into(),
+            kind: "latest_state".into(),
+            schema_json: r#"{"type":"object"}"#.into(),
+            retention_json: "{}".into(),
+        }])
+        .unwrap();
+    seed_provenanced_fixture(&engine);
+    engine.drain(30_000).unwrap();
+
+    // 1. Cold open: first status() MUST run full scan.
+    let s0 = engine.read_projection_generation_status().unwrap();
+    assert_eq!(engine.provenance_full_scan_count(), 1);
+    assert_eq!(engine.provenance_incremental_scan_count(), 0);
+
+    // 2. Pure additive Engine::write (bodyless edge — no background worker race) -> hits watermark.
+    engine.write(&[edge_write_logical("add-edge-0", "src-1", "der-node-1", "rel")]).unwrap();
+    let s1 = engine.read_projection_generation_status().unwrap();
+    assert_eq!(engine.provenance_full_scan_count(), 1, "additive edge write must hit watermark");
+    assert_eq!(engine.provenance_incremental_scan_count(), 1);
+    assert!(s1.observed_boundary > s0.observed_boundary);
+
+    // 3. Vector-enrolled additive Engine::write + Background ProjectionWorker commit (`drain()`) ->
+    //    subsequent Primary status() MUST preserve watermark with zero full scan!
+    engine
+        .write(&[
+            node_write("add-node-1", "doc", "aurora fresh write node"),
+            edge_write_logical("add-edge-1", "src-1", "add-node-1", "rel"),
+        ])
+        .unwrap();
+    engine.drain(30_000).unwrap();
+    let s2 = engine.read_projection_generation_status().unwrap();
+    assert_eq!(
+        engine.provenance_full_scan_count(),
+        1,
+        "post-drain Primary status() must preserve watermark"
+    );
+    assert!(
+        engine.provenance_incremental_scan_count() >= 2,
+        "post-drain status() must use incremental path"
+    );
+    assert!(s2.observed_boundary > s1.observed_boundary);
+
+    // 4. Additive Engine::actuate covering all 5 allowlisted ops -> hits watermark!
+    let src2_body = "aurora second canonical source body";
+    engine
+        .actuate(
+            ActuationBatchV1::new(
+                "w30-4b-additive-5-ops",
+                vec![
+                    ActuationOperationV1::PutCanonicalNode(canonical_prov_node(
+                        "src-2",
+                        "sr-2",
+                        src2_body,
+                        "src:w30-4b",
+                    )),
+                    ActuationOperationV1::PutDerivedNode(derived_prov_node(
+                        "der-node-2",
+                        "dr-node-2",
+                        "sr-2",
+                        src2_body,
+                        "src:w30-4b",
+                    )),
+                    ActuationOperationV1::PutDerivedEdge(derived_prov_edge(
+                        "der-edge-2",
+                        "src-2",
+                        "der-node-2",
+                        "dr-edge-2",
+                        "sr-2",
+                        src2_body,
+                        "src:w30-4b",
+                    )),
+                    ActuationOperationV1::RegisterSourceDependency(
+                        SourceDependencyRegistrationV1::new("dep-2", "sr-2", "dr-node-2").unwrap(),
+                    ),
+                    ActuationOperationV1::PutLatestState(
+                        LatestStateActuationV1::new("checkpoints", "k1", r#"{"step":1}"#).unwrap(),
+                    ),
+                ],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    engine.drain(30_000).unwrap();
+
+    // Observe on ReaderWorker (`search_explained`) first (still watermarked, zero full scan!).
+    let search_res = engine.search_explained("aurora canonical", None, 0, false, 0.3, 10).unwrap();
+    assert!(search_res.explanation.is_some());
+    assert_eq!(
+        engine.provenance_full_scan_count(),
+        1,
+        "post-actuate + drain ReaderWorker search_explained must preserve watermark"
+    );
+
+    let s3 = engine.read_projection_generation_status().unwrap();
+    assert_eq!(engine.provenance_full_scan_count(), 1);
+    engine.close().unwrap();
+
+    // Must match an uncached fresh Engine::open!
+    let fresh = open_with_fixed_embedder(&path);
+    let fresh_status = fresh.read_projection_generation_status().unwrap();
+    assert_eq!(fresh.provenance_full_scan_count(), 1);
+    assert_eq!(s3.observed_boundary, fresh_status.observed_boundary);
+    assert_eq!(s3.ready_through, fresh_status.ready_through);
+    assert_eq!(s3.readiness, fresh_status.readiness);
+    assert_eq!(s3.pending_count, fresh_status.pending_count);
+    assert_eq!(s3.failed_count, fresh_status.failed_count);
+    fresh.close().unwrap();
+}
+
+#[test]
+fn w30_4b_fm1_fm2_fm3_external_sql_tamper_on_nodes_edges_and_provenance_tables() {
+    let cases: &[(&str, &str, DataPlaneIntegrityFindingCodeV1)] = &[
+        (
+            "fm1-canonical-nodes",
+            "DELETE FROM canonical_nodes WHERE logical_id = 'der-node-1'",
+            DataPlaneIntegrityFindingCodeV1::DependencyDerivedOwnerMissing,
+        ),
+        (
+            "fm2-canonical-edges",
+            "DELETE FROM canonical_edges WHERE logical_id = 'der-edge-1'",
+            DataPlaneIntegrityFindingCodeV1::DependencyDerivedOwnerMissing,
+        ),
+        (
+            "fm3a-artifact-revisions",
+            "DELETE FROM _fathomdb_artifact_revisions WHERE revision_id = 'dr-node-1'",
+            DataPlaneIntegrityFindingCodeV1::DependencyDerivedOwnerMissing,
+        ),
+        (
+            "fm3b-source-links-dep",
+            "DELETE FROM _fathomdb_source_links WHERE artifact_revision_id = 'dr-node-1'",
+            DataPlaneIntegrityFindingCodeV1::DependencySourceLinkMissing,
+        ),
+        (
+            "fm3c-source-links-orphan",
+            "INSERT INTO _fathomdb_source_links(schema_version, scope, artifact_revision_id, source_id, source_version_id, source_revision_id, locator_kind, start_byte, end_byte, hash_algorithm, hash_digest) \
+             VALUES (1, '', 'orphan-art', 'src:w30-4b', 'sv-sr-1', 'missing-src', 'whole_body', NULL, NULL, 'sha256', '0000000000000000000000000000000000000000000000000000000000000000')",
+            DataPlaneIntegrityFindingCodeV1::DependencySourceLinkMismatch,
+        ),
+        (
+            "fm3d-source-dependencies",
+            "INSERT INTO _fathomdb_source_dependencies(schema_version, dependency_id, derived_revision_id, registered_dependency_generation, scope) \
+             VALUES (1, 'dep-bad', 'missing-derived-rev', 1, '')",
+            DataPlaneIntegrityFindingCodeV1::DependencyDerivedOwnerMissing,
+        ),
+    ];
+
+    for (name, tamper_sql, expected_dpi_code) in cases {
+        let dir = TempDir::new().unwrap();
+        let path = db_path(&dir, name);
+        let engine = open_fast(&path);
+        seed_provenanced_fixture(&engine);
+
+        let _ = engine.read_projection_generation_status().unwrap();
+        assert_eq!(engine.provenance_full_scan_count(), 1);
+
+        {
+            let ext = Connection::open(&path).unwrap();
+            ext.execute_batch(tamper_sql).unwrap();
+        }
+
+        assert_projection_gen_corrupt(
+            engine.read_projection_generation_status(),
+            &format!("{name}: status() after external tamper"),
+        );
+
+        let dpi = engine
+            .check_data_plane_integrity(
+                DataPlaneIntegrityRequestV1::new(
+                    vec![DataPlaneIntegrityCheckV1::DependencyChain],
+                    10_000,
+                    100,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        assert!(
+            dpi.findings.iter().any(|f| f.code == *expected_dpi_code),
+            "{name}: doctor DependencyChain must report {expected_dpi_code:?}, got {dpi:#?}"
+        );
+
+        let ci = engine.check_integrity(CheckIntegrityOpts { full: true }).unwrap();
+        let Section::Findings(sem) = &ci.semantic else {
+            panic!("{name}: check_integrity(full=true) must report findings");
+        };
+        assert!(
+            sem.iter().any(|f| f.code == "E_CORRUPT_PROVENANCE_INTEGRITY"),
+            "{name}: expected E_CORRUPT_PROVENANCE_INTEGRITY in {sem:#?}"
+        );
+        engine.close().unwrap();
+    }
+}
+
+#[test]
+fn w30_4b_fm4_same_connection_tamper_caught_via_total_changes() {
+    let dir = TempDir::new().unwrap();
+    let path = db_path(&dir, "w30-4b-fm4");
+    let engine = open_fast(&path);
+    seed_provenanced_fixture(&engine);
+
+    let _ = engine.read_projection_generation_status().unwrap();
+    assert_eq!(engine.provenance_full_scan_count(), 1);
+
+    engine
+        .execute_for_test(
+            "UPDATE _fathomdb_read_visibility_state SET coalescing = 1 WHERE singleton = 1;\
+             DELETE FROM canonical_edges WHERE logical_id = 'der-edge-1';\
+             UPDATE _fathomdb_read_visibility_state SET coalescing = 0 WHERE singleton = 1;",
+        )
+        .unwrap();
+
+    assert_projection_gen_corrupt(
+        engine.read_projection_generation_status(),
+        "FM4: same-connection tamper",
+    );
+    assert!(engine.provenance_full_scan_count() >= 2, "FM4 must fall back to full scan");
+    engine.close().unwrap();
+}
+
+#[test]
+fn w30_4b_fm5_external_trigger_bypassing_tamper_coalescing_and_drop_trigger() {
+    {
+        let dir = TempDir::new().unwrap();
+        let path = db_path(&dir, "w30-4b-fm5-coalescing");
+        let engine = open_fast(&path);
+        seed_provenanced_fixture(&engine);
+        let _ = engine.read_projection_generation_status().unwrap();
+
+        {
+            let ext = Connection::open(&path).unwrap();
+            ext.execute_batch(
+                "UPDATE _fathomdb_read_visibility_state SET coalescing = 1 WHERE singleton = 1;\
+                 DELETE FROM _fathomdb_artifact_revisions WHERE revision_id = 'dr-edge-1';\
+                 UPDATE _fathomdb_read_visibility_state SET coalescing = 0 WHERE singleton = 1;",
+            )
+            .unwrap();
+        }
+        assert_projection_gen_corrupt(
+            engine.read_projection_generation_status(),
+            "FM5a: coalescing=1 external tamper",
+        );
+        engine.close().unwrap();
+    }
+
+    {
+        let dir = TempDir::new().unwrap();
+        let path = db_path(&dir, "w30-4b-fm5-drop-trigger");
+        let engine = open_fast(&path);
+        seed_provenanced_fixture(&engine);
+        let _ = engine.read_projection_generation_status().unwrap();
+
+        {
+            let ext = Connection::open(&path).unwrap();
+            let trigger_sql: String = ext
+                .query_row(
+                    "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'canonical_edges' LIMIT 1",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let trigger_name: String = ext
+                .query_row(
+                    "SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'canonical_edges' LIMIT 1",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            ext.execute_batch(&format!(
+                "DROP TRIGGER \"{trigger_name}\";\
+                 DELETE FROM canonical_edges WHERE logical_id = 'der-edge-1';\
+                 {trigger_sql};"
+            ))
+            .unwrap();
+        }
+        assert_projection_gen_corrupt(
+            engine.read_projection_generation_status(),
+            "FM5b: DROP TRIGGER + edit + recreate",
+        );
+        engine.close().unwrap();
+    }
+}
+
+#[test]
+fn w30_4b_fm6_fm7_fm8_p1_1_trigger_bypass_after_worker_before_write_and_on_reader_worker() {
+    // FM6 (P1-1 #1): Trigger-bypassing tamper IMMEDIATELY AFTER a background ProjectionWorker commit.
+    {
+        let dir = TempDir::new().unwrap();
+        let path = db_path(&dir, "w30-4b-fm6");
+        let engine = open_with_fixed_embedder(&path);
+        engine.configure_projections(&[w30_vector_spec()], &[]).unwrap();
+        seed_provenanced_fixture(&engine);
+        engine.drain(30_000).unwrap();
+        let _ = engine.read_projection_generation_status().unwrap();
+        assert_eq!(engine.provenance_full_scan_count(), 1);
+
+        engine.write(&[node_write("worker-doc", "doc", "aurora worker embed doc")]).unwrap();
+        engine.drain(30_000).unwrap();
+
+        {
+            let ext = Connection::open(&path).unwrap();
+            ext.execute_batch(
+                "UPDATE _fathomdb_read_visibility_state SET coalescing = 1 WHERE singleton = 1;\
+                 DELETE FROM canonical_nodes WHERE logical_id = 'der-node-1';\
+                 UPDATE _fathomdb_read_visibility_state SET coalescing = 0 WHERE singleton = 1;",
+            )
+            .unwrap();
+        }
+
+        assert_projection_gen_corrupt(
+            engine.read_projection_generation_status(),
+            "FM6 (P1-1 #1): tamper immediately after ProjectionWorker commit",
+        );
+        assert!(engine.provenance_full_scan_count() >= 2);
+        engine.close().unwrap();
+    }
+
+    // FM7 (P1-1 #2): Trigger-bypassing tamper FOLLOWED BY a clean additive Engine::write (MUST NOT launder!).
+    {
+        let dir = TempDir::new().unwrap();
+        let path = db_path(&dir, "w30-4b-fm7");
+        let engine = open_fast(&path);
+        seed_provenanced_fixture(&engine);
+        let _ = engine.read_projection_generation_status().unwrap();
+        assert_eq!(engine.provenance_full_scan_count(), 1);
+
+        {
+            let ext = Connection::open(&path).unwrap();
+            ext.execute_batch(
+                "UPDATE _fathomdb_read_visibility_state SET coalescing = 1 WHERE singleton = 1;\
+                 DELETE FROM canonical_nodes WHERE logical_id = 'der-node-1';\
+                 UPDATE _fathomdb_read_visibility_state SET coalescing = 0 WHERE singleton = 1;",
+            )
+            .unwrap();
+        }
+
+        engine.write(&[node_write("clean-after-tamper", "doc", "clean additive")]).unwrap();
+
+        assert_projection_gen_corrupt(
+            engine.read_projection_generation_status(),
+            "FM7 (P1-1 #2): clean Engine::write after external tamper must not launder",
+        );
+        assert!(engine.provenance_full_scan_count() >= 2);
+        engine.close().unwrap();
+    }
+
+    // FM8 (P1-1 #3): Trigger-bypassing tamper OBSERVED ON A ReaderWorker (`search_explained` AND `graph_expand(Query)`).
+    {
+        let dir = TempDir::new().unwrap();
+        let path = db_path(&dir, "w30-4b-fm8");
+        let engine = open_with_fixed_embedder(&path);
+        engine.configure_projections(&[w30_vector_spec()], &[]).unwrap();
+        seed_provenanced_fixture(&engine);
+        engine.drain(30_000).unwrap();
+
+        let _ = engine.read_projection_generation_status().unwrap();
+        let _ = engine.search_explained("aurora", None, 0, false, 0.3, 10).unwrap();
+        assert_eq!(engine.provenance_full_scan_count(), 1);
+
+        {
+            let ext = Connection::open(&path).unwrap();
+            ext.execute_batch(
+                "UPDATE _fathomdb_read_visibility_state SET coalescing = 1 WHERE singleton = 1;\
+                 DELETE FROM canonical_nodes WHERE logical_id = 'der-node-1';\
+                 UPDATE _fathomdb_read_visibility_state SET coalescing = 0 WHERE singleton = 1;",
+            )
+            .unwrap();
+        }
+
+        assert_projection_gen_corrupt(
+            engine.search_explained("aurora", None, 0, false, 0.3, 10),
+            "FM8a (P1-1 #3): ReaderWorker search_explained after trigger-bypass tamper",
+        );
+
+        let req = GraphExpandRequestV1::new(
+            GraphSeedV1::Query { schema_version: 1, text: "aurora".into(), ranked_limit: 5 },
+            TraversalDirection::Outgoing,
+            current_graph_context(),
+            1,
+            10,
+            1_000,
+        );
+        assert_projection_gen_corrupt(
+            engine.graph_expand(&req),
+            "FM8b (P1-1 #3): ReaderWorker graph_expand(Query) after trigger-bypass tamper",
+        );
+        engine.close().unwrap();
+    }
+}
+
+#[test]
+fn w30_4b_fm9_destructive_ops_erasure_supersession_lifecycle_and_custom_trigger_invalidate() {
+    {
+        let dir = TempDir::new().unwrap();
+        let path = db_path(&dir, "w30-4b-fm9-supersede");
+        let engine = open_fast(&path);
+        engine.write(&[node_write("n1", "doc", "v1")]).unwrap();
+        let _ = engine.read_projection_generation_status().unwrap();
+        let before = engine.provenance_full_scan_count();
+        engine.write(&[node_write("n1", "doc", "v2 superseded")]).unwrap();
+        let _ = engine.read_projection_generation_status().unwrap();
+        assert_eq!(
+            engine.provenance_full_scan_count(),
+            before + 1,
+            "superseding write must invalidate watermark"
+        );
+        engine.close().unwrap();
+    }
+
+    {
+        let dir = TempDir::new().unwrap();
+        let path = db_path(&dir, "w30-4b-fm9-ops");
+        let engine = open_fast(&path);
+        seed_provenanced_fixture(&engine);
+        engine.write(&[node_write("ephemeral", "doc", "to purge")]).unwrap();
+        let _ = engine.read_projection_generation_status().unwrap();
+        let mut expected_full = engine.provenance_full_scan_count();
+
+        engine
+            .actuate(
+                ActuationBatchV1::new(
+                    "fm9-lifecycle",
+                    vec![ActuationOperationV1::TransitionLifecycle(
+                        LifecycleActuationV1::new(
+                            "der-node-1",
+                            ArtifactRevisionId::new("dr-node-1").unwrap(),
+                            LifecycleState::Deleted,
+                            Some("test delete".into()),
+                        )
+                        .unwrap(),
+                    )],
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let _ = engine.read_projection_generation_status().unwrap();
+        expected_full += 1;
+        assert_eq!(
+            engine.provenance_full_scan_count(),
+            expected_full,
+            "TransitionLifecycle must invalidate watermark"
+        );
+
+        engine
+            .transition("ephemeral", LifecycleState::Deleted, Some("fm9 pre-purge delete".into()))
+            .unwrap();
+        let _ = engine.read_projection_generation_status().unwrap();
+        expected_full += 1;
+        assert_eq!(
+            engine.provenance_full_scan_count(),
+            expected_full,
+            "soft_delete must invalidate watermark"
+        );
+
+        engine.purge("ephemeral").unwrap();
+        let _ = engine.read_projection_generation_status().unwrap();
+        expected_full += 1;
+        assert_eq!(
+            engine.provenance_full_scan_count(),
+            expected_full,
+            "purge must invalidate watermark"
+        );
+
+        engine.erase_source("src:w30-4b").unwrap();
+        let _ = engine.read_projection_generation_status().unwrap();
+        expected_full += 1;
+        assert_eq!(
+            engine.provenance_full_scan_count(),
+            expected_full,
+            "erase_source must invalidate watermark"
+        );
+
+        engine.rebuild_projections().unwrap();
+        let _ = engine.read_projection_generation_status().unwrap();
+        expected_full += 1;
+        assert_eq!(
+            engine.provenance_full_scan_count(),
+            expected_full,
+            "rebuild_projections must invalidate watermark"
+        );
+
+        engine.close().unwrap();
+    }
+
+    {
+        let dir = TempDir::new().unwrap();
+        let path = db_path(&dir, "w30-4b-fm9-trigger");
+        let engine = open_fast(&path);
+        engine.write(&[node_write("seed", "doc", "seed")]).unwrap();
+        engine
+            .execute_for_test(
+                "CREATE TABLE IF NOT EXISTS _custom_audit_log(id INTEGER PRIMARY KEY AUTOINCREMENT, lid TEXT);\
+                 CREATE TRIGGER custom_w30_trigger AFTER INSERT ON canonical_nodes BEGIN \
+                   INSERT INTO _custom_audit_log(lid) VALUES (NEW.logical_id); \
+                 END;",
+            )
+            .unwrap();
+        let _ = engine.read_projection_generation_status().unwrap();
+        let before = engine.provenance_full_scan_count();
+        engine.write(&[node_write("after-trig", "doc", "after trigger")]).unwrap();
+        let _ = engine.read_projection_generation_status().unwrap();
+        assert_eq!(
+            engine.provenance_full_scan_count(),
+            before + 1,
+            "custom SQL trigger disabling coalescing must invalidate watermark"
+        );
+        engine.close().unwrap();
+    }
+}
+
+#[test]
+fn w30_4b_fm10_concurrent_writers_status_pooled_readers_and_readonly_handle() {
+    let dir = TempDir::new().unwrap();
+    let path = db_path(&dir, "w30-4b-fm10");
+    let engine = Arc::new(open_with_fixed_embedder(&path));
+    engine.configure_projections(&[w30_vector_spec()], &[]).unwrap();
+    seed_provenanced_fixture(&engine);
+    engine.drain(30_000).unwrap();
+    let _ = engine.read_projection_generation_status().unwrap();
+
+    let ro = Arc::new(Engine::open_readonly(&path).unwrap().engine);
+    let _ = ro.read_projection_generation_status().unwrap();
+    assert_eq!(ro.provenance_full_scan_count(), 1);
+
+    let barrier = Arc::new(Barrier::new(4));
+    let mut handles = Vec::new();
+
+    {
+        let eng = Arc::clone(&engine);
+        let b = Arc::clone(&barrier);
+        handles.push(thread::spawn(move || {
+            b.wait();
+            for i in 0..20 {
+                eng.write(&[node_write(&format!("conc-{i}"), "doc", &format!("aurora conc {i}"))])
+                    .unwrap();
+            }
+        }));
+    }
+    {
+        let eng = Arc::clone(&engine);
+        let b = Arc::clone(&barrier);
+        handles.push(thread::spawn(move || {
+            b.wait();
+            for _ in 0..25 {
+                let _ = eng.read_projection_generation_status().unwrap();
+            }
+        }));
+    }
+    {
+        let eng = Arc::clone(&engine);
+        let b = Arc::clone(&barrier);
+        handles.push(thread::spawn(move || {
+            b.wait();
+            for _ in 0..25 {
+                let res = eng.search_explained("aurora", None, 0, false, 0.3, 10).unwrap();
+                assert!(res.explanation.is_some());
+            }
+        }));
+    }
+    {
+        let ro_eng = Arc::clone(&ro);
+        let b = Arc::clone(&barrier);
+        handles.push(thread::spawn(move || {
+            b.wait();
+            for _ in 0..15 {
+                let _ = ro_eng.read_projection_generation_status().unwrap();
+            }
+        }));
+    }
+
+    for h in handles {
+        h.join().expect("concurrent thread must not panic or deadlock");
+    }
+
+    assert_eq!(ro.provenance_incremental_scan_count(), 0);
+    engine.drain(30_000).unwrap();
+    let _ = engine.read_projection_generation_status().unwrap();
+    {
+        let ext = Connection::open(&path).unwrap();
+        ext.execute_batch(
+            "UPDATE _fathomdb_read_visibility_state SET coalescing = 1 WHERE singleton = 1;\
+             DELETE FROM canonical_edges WHERE logical_id = 'der-edge-1';\
+             UPDATE _fathomdb_read_visibility_state SET coalescing = 0 WHERE singleton = 1;",
+        )
+        .unwrap();
+    }
+    assert_projection_gen_corrupt(
+        engine.read_projection_generation_status(),
+        "FM10: tamper after concurrent workload",
+    );
+    assert_projection_gen_corrupt(
+        ro.read_projection_generation_status(),
+        "FM10: readonly handle tamper after concurrent workload",
+    );
+
+    Arc::try_unwrap(ro).ok().unwrap().close().unwrap();
+    Arc::try_unwrap(engine).ok().unwrap().close().unwrap();
+}
+
+#[test]
+fn w30_4b_fm11_corrupted_missing_or_extra_scope_visibility_watermarks_fail_closed() {
+    let cases: &[(&str, &str, bool)] = &[
+        ("delete-row", "DELETE FROM _fathomdb_scope_visibility_watermarks;", false),
+        (
+            "bad-nonce",
+            "UPDATE _fathomdb_scope_visibility_watermarks SET state_nonce = 'zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz';",
+            true,
+        ),
+        (
+            "neg-gen",
+            "PRAGMA ignore_check_constraints = ON; UPDATE _fathomdb_scope_visibility_watermarks SET add_generation = -5;",
+            true,
+        ),
+        (
+            "extra-row",
+            "INSERT INTO _fathomdb_scope_visibility_watermarks(scope, partition_kind, add_generation, max_cursor, destructive_generation, state_nonce) \
+             VALUES ('rogue-scope', 'node:doc', 1, 1, 0, '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef');",
+            false,
+        ),
+    ];
+
+    for (name, sql, must_err_corrupt) in cases {
+        let dir = TempDir::new().unwrap();
+        let path = db_path(&dir, &format!("w30-4b-fm11-{name}"));
+        let engine = open_fast(&path);
+        seed_provenanced_fixture(&engine);
+        let _ = engine.read_projection_generation_status().unwrap();
+        let full_before = engine.provenance_full_scan_count();
+        let incr_before = engine.provenance_incremental_scan_count();
+
+        {
+            let ext = Connection::open(&path).unwrap();
+            ext.execute_batch(sql).unwrap();
+        }
+
+        let res = engine.read_projection_generation_status();
+        if *must_err_corrupt {
+            assert_projection_gen_corrupt(res, &format!("FM11 {name}"));
+        } else {
+            let _ = res.unwrap();
+            assert_eq!(
+                engine.provenance_incremental_scan_count(),
+                incr_before,
+                "FM11 {name} must never take incremental fast path"
+            );
+            assert!(
+                engine.provenance_full_scan_count() > full_before,
+                "FM11 {name} must fall back to full scan"
+            );
+        }
+        engine.close().unwrap();
+    }
+}
+
+#[test]
+fn w30_4b_fm12_crash_rollback_mid_write_and_subcase_a1_error_never_reseed_watermark() {
+    let dir = TempDir::new().unwrap();
+    let path = db_path(&dir, "w30-4b-fm12");
+    let engine = open_fast(&path);
+    seed_provenanced_fixture(&engine);
+
+    let s0 = engine.read_projection_generation_status().unwrap();
+    assert_eq!(engine.provenance_full_scan_count(), 1);
+
+    engine.force_next_commit_failure_for_test();
+    let write_err = engine.write(&[node_write("rolled-back", "doc", "should rollback")]);
+    assert!(write_err.is_err(), "forced commit failure must return Err");
+
+    let s1 = engine.read_projection_generation_status().unwrap();
+    assert_eq!(s1.observed_boundary, s0.observed_boundary);
+
+    {
+        let ext = Connection::open(&path).unwrap();
+        ext.execute_batch("DELETE FROM canonical_edges WHERE logical_id = 'der-edge-1';").unwrap();
+    }
+    let incr_before = engine.provenance_incremental_scan_count();
+    assert_projection_gen_corrupt(
+        engine.read_projection_generation_status(),
+        "FM12: first status() after corruption",
+    );
+    assert_projection_gen_corrupt(
+        engine.read_projection_generation_status(),
+        "FM12: second status() must remain unseeded and fail closed",
+    );
+    assert_eq!(
+        engine.provenance_incremental_scan_count(),
+        incr_before,
+        "FM12: watermark must stay None after Err(corruption())"
+    );
+    engine.close().unwrap();
+}
+
+#[test]
+fn w30_4b_e2e_reliability_and_watermarked_status_avoids_full_scan() {
+    let dir = TempDir::new().unwrap();
+    let path = db_path(&dir, "w30-4b-e2e");
+    let engine = open_with_fixed_embedder(&path);
+    engine.configure_projections(&[w30_vector_spec()], &[]).unwrap();
+    seed_provenanced_fixture(&engine);
+    engine.drain(30_000).unwrap();
+
+    let _ = engine.read_projection_generation_status().unwrap();
+    assert_eq!(engine.provenance_full_scan_count(), 1);
+    assert_eq!(engine.provenance_incremental_scan_count(), 0);
+
+    for round in 0..5 {
+        engine
+            .write(&[
+                node_write(&format!("e2e-n-{round}"), "doc", &format!("aurora e2e round {round}")),
+                edge_write_logical(
+                    &format!("e2e-e-{round}"),
+                    "src-1",
+                    &format!("e2e-n-{round}"),
+                    "rel",
+                ),
+            ])
+            .unwrap();
+        engine.drain(30_000).unwrap();
+        let _ = engine.read_projection_generation_status().unwrap();
+    }
+    assert_eq!(
+        engine.provenance_full_scan_count(),
+        1,
+        "E2E steady-state post-write + drain status() must avoid full provenance scan"
+    );
+    assert!(
+        engine.provenance_incremental_scan_count() >= 5,
+        "E2E steady-state post-write + drain status() must hit incremental watermark"
+    );
+
+    let dpi_clean = engine
+        .check_data_plane_integrity(
+            DataPlaneIntegrityRequestV1::new(
+                vec![
+                    DataPlaneIntegrityCheckV1::DependencyChain,
+                    DataPlaneIntegrityCheckV1::ActiveSearchableOrphans,
+                    DataPlaneIntegrityCheckV1::ProjectionGeneration,
+                    DataPlaneIntegrityCheckV1::MutationReadiness,
+                    DataPlaneIntegrityCheckV1::EdgeEndpointIntegrity,
+                ],
+                10_000,
+                100,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    assert!(
+        dpi_clean.findings.is_empty(),
+        "clean E2E store must have 0 DPI findings: {dpi_clean:#?}"
+    );
+    let ci_clean = engine.check_integrity(CheckIntegrityOpts { full: true }).unwrap();
+    assert!(matches!(ci_clean.semantic, Section::Clean));
+
+    {
+        let ext = Connection::open(&path).unwrap();
+        ext.execute_batch(
+            "UPDATE _fathomdb_read_visibility_state SET coalescing = 1 WHERE singleton = 1;\
+             DELETE FROM canonical_nodes WHERE logical_id = 'der-node-1';\
+             UPDATE _fathomdb_read_visibility_state SET coalescing = 0 WHERE singleton = 1;",
+        )
+        .unwrap();
+    }
+
+    assert_projection_gen_corrupt(
+        engine.read_projection_generation_status(),
+        "E2E status() after tamper",
+    );
+    let dpi_corrupt = engine
+        .check_data_plane_integrity(
+            DataPlaneIntegrityRequestV1::new(
+                vec![DataPlaneIntegrityCheckV1::DependencyChain],
+                10_000,
+                100,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    assert!(
+        dpi_corrupt
+            .findings
+            .iter()
+            .any(|f| f.code == DataPlaneIntegrityFindingCodeV1::DependencyDerivedOwnerMissing),
+        "E2E doctor DependencyChain must detect tamper: {dpi_corrupt:#?}"
+    );
+    let ci_corrupt = engine.check_integrity(CheckIntegrityOpts { full: true }).unwrap();
+    let Section::Findings(sem) = &ci_corrupt.semantic else {
+        panic!("E2E check_integrity(full=true) must detect tamper");
+    };
+    assert!(sem.iter().any(|f| f.code == "E_CORRUPT_PROVENANCE_INTEGRITY"));
+
+    engine.close().unwrap();
 }

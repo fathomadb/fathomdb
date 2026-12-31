@@ -562,6 +562,7 @@ impl Engine {
     pub fn compact(&self, max_pages: u32) -> Result<CompactReport, EngineError> {
         self.require_writable()?;
         let _operation = self.ensure_open()?;
+        self.projection_generation_status_cache.invalidate_provenance_watermark();
 
         const CHUNK_COMPACT_BATCH: usize = 64;
 

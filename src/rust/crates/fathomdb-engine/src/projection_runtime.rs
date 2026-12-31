@@ -327,6 +327,8 @@ pub(crate) struct ProjectionRuntimeShared {
     pub(crate) subscribers: Arc<lifecycle::SubscriberRegistry>,
     pub(crate) counters: Arc<lifecycle::Counters>,
     pub(crate) wal_attribution: Arc<WalAttributionCollector>,
+    pub(crate) status_cache:
+        Option<Arc<crate::projection_generation::ProjectionGenerationStatusCache>>,
     #[cfg(any(test, feature = "test-hooks"))]
     pub(crate) managed_connections: Arc<ManagedConnectionRegistry>,
     #[cfg(any(test, feature = "test-hooks"))]
@@ -549,6 +551,7 @@ impl ProjectionRuntime {
             subscribers,
             counters,
             wal_attribution,
+            status_cache: None,
             #[cfg(any(test, feature = "test-hooks"))]
             managed_connections,
             #[cfg(any(test, feature = "test-hooks"))]
@@ -604,6 +607,7 @@ impl ProjectionRuntime {
         subscribers: Arc<lifecycle::SubscriberRegistry>,
         counters: Arc<lifecycle::Counters>,
         wal_attribution: Arc<WalAttributionCollector>,
+        status_cache: Option<Arc<crate::projection_generation::ProjectionGenerationStatusCache>>,
         config: ResolvedRuntimeConfiguration,
         cpu_pacing: CpuBatchPacingConfig,
         token_lengths_fn: Option<TokenLengthFn>,
@@ -620,6 +624,7 @@ impl ProjectionRuntime {
             subscribers,
             counters,
             wal_attribution,
+            status_cache,
             config,
             cpu_pacing,
             token_lengths_fn,
@@ -662,6 +667,7 @@ impl ProjectionRuntime {
             subscribers,
             Arc::new(lifecycle::Counters::new()),
             wal_attribution,
+            None,
             config,
             CpuBatchPacingConfig::disabled(),
             None,
@@ -681,6 +687,7 @@ impl ProjectionRuntime {
         subscribers: Arc<lifecycle::SubscriberRegistry>,
         counters: Arc<lifecycle::Counters>,
         wal_attribution: Arc<WalAttributionCollector>,
+        status_cache: Option<Arc<crate::projection_generation::ProjectionGenerationStatusCache>>,
         config: ResolvedRuntimeConfiguration,
         cpu_pacing: CpuBatchPacingConfig,
         token_lengths_fn: Option<TokenLengthFn>,
@@ -716,6 +723,7 @@ impl ProjectionRuntime {
             subscribers,
             counters,
             wal_attribution,
+            status_cache,
             #[cfg(any(test, feature = "test-hooks"))]
             managed_connections,
             #[cfg(any(test, feature = "test-hooks"))]

@@ -200,6 +200,7 @@ impl Engine {
     ) -> Result<(), EngineError> {
         self.require_writable()?;
         let _operation = self.ensure_open()?;
+        self.projection_generation_status_cache.invalidate_provenance_watermark();
         let write_scope = self.scope_predicate().require_write_scope("transition")?.to_string();
         let lid = Self::resolve_lifecycle_target(logical_id)?;
 

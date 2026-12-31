@@ -2347,6 +2347,26 @@ impl Engine {
         self.emit_event(lifecycle::Phase::Started, lifecycle::EventCategory::Writer, None);
         *admitted_started = Some(Instant::now());
 
+        let all_ops_additive_allowlisted = request.operations.iter().all(|op| {
+            matches!(
+                op,
+                ActuationOperationV1::PutCanonicalNode(_)
+                    | ActuationOperationV1::PutDerivedNode(_)
+                    | ActuationOperationV1::PutDerivedEdge(_)
+                    | ActuationOperationV1::RegisterSourceDependency(_)
+                    | ActuationOperationV1::PutLatestState(_)
+            )
+        });
+        let coalesce_visibility = crate::write_commit::canonical_batch_has_no_custom_triggers(&tx)
+            .map_err(|_| EngineError::Storage)?;
+        // Must run BEFORE `simulate_request`, because savepoint simulation increments
+        // SQLite's `total_changes()` on `&tx` even when rolled back.
+        let trusted_commit_token = self.projection_generation_status_cache.prepare_trusted_commit(
+            &tx,
+            crate::projection_generation::TrustedCommitter::Primary,
+            coalesce_visibility && all_ops_additive_allowlisted,
+        );
+
         let base_cursor = load_next_cursor(&tx);
         if request.expected_write_boundary.is_some_and(|expected| expected != base_cursor) {
             let receipt = receipt_for_refusal(
@@ -2371,6 +2391,7 @@ impl Engine {
             if self.force_next_commit_failure.swap(false, Ordering::SeqCst) {
                 return Err(EngineError::Storage);
             }
+            self.projection_generation_status_cache.invalidate_provenance_watermark();
             tx.commit().map_err(|_| EngineError::Storage)?;
             return Ok(ActuationAttempt::New(receipt));
         }
@@ -2411,6 +2432,7 @@ impl Engine {
             if self.force_next_commit_failure.swap(false, Ordering::SeqCst) {
                 return Err(EngineError::Storage);
             }
+            self.projection_generation_status_cache.invalidate_provenance_watermark();
             tx.commit().map_err(|_| EngineError::Storage)?;
             return Ok(ActuationAttempt::New(receipt));
         }
@@ -2454,6 +2476,7 @@ impl Engine {
             if self.force_next_commit_failure.swap(false, Ordering::SeqCst) {
                 return Err(EngineError::Storage);
             }
+            self.projection_generation_status_cache.invalidate_provenance_watermark();
             tx.commit().map_err(|_| EngineError::Storage)?;
             return Ok(ActuationAttempt::New(receipt));
         }
@@ -2474,8 +2497,6 @@ impl Engine {
         let vector_kinds_to_enrol =
             self.batch_vector_kinds_needing_enrolment(&tx, &batch_writes)?;
 
-        let coalesce_visibility = crate::write_commit::canonical_batch_has_no_custom_triggers(&tx)
-            .map_err(|_| EngineError::Storage)?;
         let mut trigger_guard = if coalesce_visibility {
             Some(
                 crate::write_commit::VisibilityCoalescingGuard::arm(&tx)
@@ -2888,6 +2909,7 @@ impl Engine {
             if self.force_next_commit_failure.swap(false, Ordering::SeqCst) {
                 return Err(EngineError::Storage);
             }
+            self.projection_generation_status_cache.invalidate_provenance_watermark();
             tx.commit().map_err(|_| EngineError::Storage)?;
             return Ok(ActuationAttempt::New(receipt));
         }
@@ -2954,7 +2976,20 @@ impl Engine {
             guard.restore().map_err(|_| EngineError::Storage)?;
         }
         drop(trigger_guard);
+        let can_advance_watermark = coalesce_visibility
+            && all_ops_additive_allowlisted
+            && visibility_delta.destructive_scopes.is_empty()
+            && closure_operation_ids.is_empty();
+        let prepared_advance = if can_advance_watermark && trusted_commit_token.is_some() {
+            self.projection_generation_status_cache.capture_trusted_commit_advance(&tx)
+        } else {
+            self.projection_generation_status_cache.invalidate_provenance_watermark();
+            None
+        };
         tx.commit().map_err(|_| EngineError::Storage)?;
+        if let (Some(token), Some(advance)) = (trusted_commit_token, prepared_advance) {
+            self.projection_generation_status_cache.complete_trusted_commit(token, advance);
+        }
         self.next_cursor.store(next_cursor, Ordering::SeqCst);
         for closure_id in &closure_operation_ids {
             dependency_closure::finalize_soft_closure(connection, closure_id)?;

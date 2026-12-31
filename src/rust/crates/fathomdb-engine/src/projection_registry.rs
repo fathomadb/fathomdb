@@ -2365,6 +2365,7 @@ impl Engine {
     ) -> Result<ProjectionDelta, EngineError> {
         self.require_writable()?;
         let _operation = self.ensure_open()?;
+        self.projection_generation_status_cache.invalidate_provenance_watermark();
         // Settle in-flight async projection work first. The worker commits on its
         // own connection with `BEGIN IMMEDIATE`; a backfill issued in that write
         // window would SQLITE_BUSY.

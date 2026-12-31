@@ -2646,6 +2646,24 @@ impl Engine {
                     report.embedder_device_resolution.as_ref(),
                     runtime_embedder.is_some(),
                 );
+                #[cfg(feature = "test-hooks")]
+                let projection_generation_status_full_owner_scan_count =
+                    Arc::new(AtomicU64::new(0));
+                #[cfg(feature = "test-hooks")]
+                let provenance_full_scan_count = Arc::new(AtomicU64::new(0));
+                #[cfg(feature = "test-hooks")]
+                let provenance_incremental_scan_count = Arc::new(AtomicU64::new(0));
+                let status_cache =
+                    Arc::new(projection_generation::ProjectionGenerationStatusCache::new(
+                        startup.readers.as_ref().map_or(0, Vec::len),
+                        true,
+                        #[cfg(feature = "test-hooks")]
+                        Arc::clone(&projection_generation_status_full_owner_scan_count),
+                        #[cfg(feature = "test-hooks")]
+                        provenance_full_scan_count,
+                        #[cfg(feature = "test-hooks")]
+                        provenance_incremental_scan_count,
+                    ));
                 let projection_runtime = ProjectionRuntime::new(
                     canonical_path.clone(),
                     scheduler_embedder,
@@ -2655,6 +2673,7 @@ impl Engine {
                     Arc::clone(&subscribers),
                     Arc::clone(&counters),
                     Arc::clone(&wal_attribution),
+                    Some(Arc::clone(&status_cache)),
                     resolved_config.clone(),
                     cpu_pacing,
                     token_lengths_fn,
@@ -2691,15 +2710,6 @@ impl Engine {
                 let reader_scope = resolved_config.scope_policy.predicate();
                 let provenance_row_cap = resolved_config.provenance_row_cap;
                 let parts = startup.into_parts();
-                #[cfg(feature = "test-hooks")]
-                let projection_generation_status_full_owner_scan_count =
-                    Arc::new(AtomicU64::new(0));
-                let status_cache =
-                    Arc::new(projection_generation::ProjectionGenerationStatusCache::new(
-                        parts.readers.len(),
-                        #[cfg(feature = "test-hooks")]
-                        Arc::clone(&projection_generation_status_full_owner_scan_count),
-                    ));
                 if report.schema_version_after >= 37 {
                     status_cache
                         .observe_connection(
@@ -2710,18 +2720,41 @@ impl Engine {
                             message: "could not seed projection-generation status cache".into(),
                         })?;
                 }
+                let primary_connection = Arc::new(Mutex::new(Some(parts.connection)));
+                status_cache.register_primary_connection(Arc::clone(&primary_connection));
                 let opened = OpenedEngine {
                     engine: Self {
                         path: canonical_path.clone(),
                         physical_policy: if report.schema_version_after >= 36 {
-                            erasure_maintenance::read_policy(&parts.connection)
+                            let guard = primary_connection
+                                .lock()
+                                .map_err(|_| erasure_maintenance::policy_open_error())?;
+                            let conn = guard
+                                .as_ref()
+                                .ok_or_else(erasure_maintenance::policy_open_error)?;
+                            erasure_maintenance::read_policy(conn)
                                 .map_err(|_| erasure_maintenance::policy_open_error())?
                         } else {
                             PhysicalErasurePolicy::Autonomous
                         },
                         vector_retention: if report.schema_version_after >= 42 {
-                            crate::vector_storage::vector_retention_mode_on_conn(&parts.connection)
-                                .map_err(|_| {
+                            let guard = primary_connection.lock().map_err(|_| {
+                                EngineOpenError::Corruption(CorruptionDetail {
+                                    kind: CorruptionKind::EmbedderIdentityDrift,
+                                    stage: OpenStage::EmbedderIdentity,
+                                    locator: CorruptionLocator::TableRow {
+                                        table: "_fathomdb_embedder_profiles",
+                                        rowid: 0,
+                                    },
+                                    recovery_hint: RecoveryHint {
+                                        code: "E_CORRUPT_EMBEDDER_IDENTITY",
+                                        doc_anchor: "design/recovery.md#embedder-identity-drift",
+                                    },
+                                })
+                            })?;
+                            let conn = guard.as_ref().expect("primary connection present");
+                            crate::vector_storage::vector_retention_mode_on_conn(conn).map_err(
+                                |_| {
                                     EngineOpenError::Corruption(CorruptionDetail {
                                         kind: CorruptionKind::EmbedderIdentityDrift,
                                         stage: OpenStage::EmbedderIdentity,
@@ -2735,7 +2768,8 @@ impl Engine {
                                                 "design/recovery.md#embedder-identity-drift",
                                         },
                                     })
-                                })?
+                                },
+                            )?
                         } else {
                             VectorRetentionMode::AllRevisions
                         },
@@ -2778,7 +2812,7 @@ impl Engine {
                             },
                         ),
                         lock: Mutex::new(Some(parts.lock)),
-                        connection: Arc::new(Mutex::new(Some(parts.connection))),
+                        connection: primary_connection,
                         reader_pool: ReaderWorkerPool::new(
                             parts.readers,
                             Arc::clone(&wal_attribution),
@@ -3424,13 +3458,22 @@ impl Engine {
 
         #[cfg(feature = "test-hooks")]
         let projection_generation_status_full_owner_scan_count = Arc::new(AtomicU64::new(0));
+        #[cfg(feature = "test-hooks")]
+        let provenance_full_scan_count = Arc::new(AtomicU64::new(0));
+        #[cfg(feature = "test-hooks")]
+        let provenance_incremental_scan_count = Arc::new(AtomicU64::new(0));
         // `P1-5`: On `open_readonly`, do NOT pre-seed `status_cache` from `Primary` or
         // `observe_reader_startup` so each slot validates directly against live SQLite
         // `PRAGMA main.data_version` and Case B on first observation.
         let status_cache = Arc::new(projection_generation::ProjectionGenerationStatusCache::new(
             readers.len(),
+            false,
             #[cfg(feature = "test-hooks")]
             Arc::clone(&projection_generation_status_full_owner_scan_count),
+            #[cfg(feature = "test-hooks")]
+            provenance_full_scan_count,
+            #[cfg(feature = "test-hooks")]
+            provenance_incremental_scan_count,
         ));
 
         let embedder_mean_centering_required = embedder_identity.name == BGE_SMALL_EMBEDDER_NAME;

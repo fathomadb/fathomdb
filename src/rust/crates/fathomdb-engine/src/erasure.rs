@@ -1022,6 +1022,7 @@ impl Engine {
     fn purge_impl(&self, logical_id: &str) -> Result<(), EngineError> {
         self.require_writable()?;
         let _operation = self.ensure_open()?;
+        self.projection_generation_status_cache.invalidate_provenance_watermark();
         let write_scope = self.scope_predicate().require_write_scope("purge")?.to_string();
         self.require_autonomous_erasure()?;
         let _call = self.physical_maintenance.metrics.timer("call_lifecycle");
@@ -1435,6 +1436,7 @@ impl Engine {
         let _span = tracing::debug_span!(target: "fathomdb::erasure", "erase_source").entered();
         self.require_writable()?;
         let _operation = self.ensure_open()?;
+        self.projection_generation_status_cache.invalidate_provenance_watermark();
         let write_scope = self.scope_predicate().require_write_scope("erase_source")?.to_string();
         self.require_autonomous_erasure()?;
         // Construct-to-validate: reuse the newtype's rule rather than restating
@@ -1473,6 +1475,7 @@ impl Engine {
         .entered();
         self.require_writable()?;
         let _operation = self.ensure_open()?;
+        self.projection_generation_status_cache.invalidate_provenance_watermark();
         let write_scope = self.scope_predicate().require_write_scope("erase_sources")?.to_string();
         self.require_autonomous_erasure()?;
         for &source_id in source_ids {

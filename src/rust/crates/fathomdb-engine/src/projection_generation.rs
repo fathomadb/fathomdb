@@ -1,9 +1,8 @@
+use std::collections::BTreeMap;
 use std::fmt::{Display, Formatter};
 #[cfg(feature = "test-hooks")]
 use std::sync::atomic::{AtomicU64, Ordering};
-#[cfg(feature = "test-hooks")]
-use std::sync::Arc;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use crate::embedding::embedder_required_for;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
@@ -216,35 +215,341 @@ struct CachedStatusEntry {
     coverage_counts: Option<crate::StoredHeadCoverageCounts>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum TrustedCommitter {
+    Primary,
+    ProjectionWorker(usize),
+}
+
+/// Complete validated snapshot of `_fathomdb_scope_visibility_watermarks`:
+/// `(scope, partition_kind) -> (add_generation, max_cursor, destructive_generation, state_nonce)`.
+pub(crate) type ScopeWatermarksMap = BTreeMap<(String, String), (u64, u64, u64, String)>;
+
+#[derive(Clone, Debug)]
+struct ProvenanceVerifiedWatermark {
+    cache_epoch: u64,
+    schema_version: u32,
+    trusted_vis_gen: u64,
+    trusted_vis_nonce: String,
+    expected_scope_watermarks: ScopeWatermarksMap,
+    verified_max_artifact_rowid: Option<i64>,
+    verified_max_link_rowid: Option<i64>,
+    verified_max_dep_rowid: Option<i64>,
+    last_committer: TrustedCommitter,
+    last_committer_data_version: u64,
+    last_committer_total_changes: u64,
+}
+
+/// Token issued pre-mutation inside a trusted writer's `BEGIN IMMEDIATE` transaction
+/// after verifying zero external commits since the watermarked snapshot.
+#[derive(Clone, Debug)]
+pub(crate) struct TrustedCommitToken {
+    captured_epoch: u64,
+    pre_vis: (u64, String),
+    committer: TrustedCommitter,
+}
+
+/// Snapshot captured inside `BEGIN IMMEDIATE` immediately before `tx.commit()` so
+/// `PRAGMA main.data_version` and `total_changes()` reflect the exact pre-commit state
+/// of `committer` with zero blind window after `tx.commit()`.
+#[derive(Clone, Debug)]
+pub(crate) struct PreparedCommitAdvance {
+    post_schema_version: u32,
+    post_vis: (u64, String),
+    post_scope_watermarks: ScopeWatermarksMap,
+    committer_dv_in_tx: u64,
+    post_total_changes: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ProvenanceValidationMode {
+    Full,
+    AlreadyVerified,
+}
+
+fn is_valid_64_hex_nonce(nonce: &str) -> bool {
+    nonce.len() == 64 && nonce.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn read_validated_scope_watermarks(tx: &Connection) -> Result<ScopeWatermarksMap, EngineError> {
+    let mut stmt = tx
+        .prepare_cached(
+            "SELECT scope, partition_kind, add_generation, max_cursor, destructive_generation, state_nonce \
+             FROM _fathomdb_scope_visibility_watermarks",
+        )
+        .map_err(|_| corruption())?;
+    let mut rows = stmt.query([]).map_err(|_| corruption())?;
+    let mut out = BTreeMap::new();
+    while let Some(row) = rows.next().map_err(|_| corruption())? {
+        let scope = match row.get_ref(0).map_err(|_| corruption())? {
+            rusqlite::types::ValueRef::Text(bytes) => {
+                std::str::from_utf8(bytes).map_err(|_| corruption())?.to_string()
+            }
+            _ => return Err(corruption()),
+        };
+        let partition_kind = match row.get_ref(1).map_err(|_| corruption())? {
+            rusqlite::types::ValueRef::Text(bytes) => {
+                std::str::from_utf8(bytes).map_err(|_| corruption())?.to_string()
+            }
+            _ => return Err(corruption()),
+        };
+        let add_generation = match row.get_ref(2).map_err(|_| corruption())? {
+            rusqlite::types::ValueRef::Integer(v) if v >= 0 => v as u64,
+            _ => return Err(corruption()),
+        };
+        let max_cursor = match row.get_ref(3).map_err(|_| corruption())? {
+            rusqlite::types::ValueRef::Integer(v) if v >= 0 => v as u64,
+            _ => return Err(corruption()),
+        };
+        let destructive_generation = match row.get_ref(4).map_err(|_| corruption())? {
+            rusqlite::types::ValueRef::Integer(v) if v >= 0 => v as u64,
+            _ => return Err(corruption()),
+        };
+        let state_nonce = match row.get_ref(5).map_err(|_| corruption())? {
+            rusqlite::types::ValueRef::Text(bytes) => {
+                let s = std::str::from_utf8(bytes).map_err(|_| corruption())?;
+                if !is_valid_64_hex_nonce(s) {
+                    return Err(corruption());
+                }
+                s.to_string()
+            }
+            _ => return Err(corruption()),
+        };
+        out.insert(
+            (scope, partition_kind),
+            (add_generation, max_cursor, destructive_generation, state_nonce),
+        );
+    }
+    Ok(out)
+}
+
+fn read_max_provenance_rowids(
+    tx: &Connection,
+) -> Result<(Option<i64>, Option<i64>, Option<i64>), EngineError> {
+    let dep: Option<i64> = tx
+        .prepare_cached("SELECT MAX(rowid) FROM _fathomdb_source_dependencies")
+        .map_err(|_| EngineError::Storage)?
+        .query_row([], |row| row.get(0))
+        .map_err(|_| EngineError::Storage)?;
+    let link: Option<i64> = tx
+        .prepare_cached("SELECT MAX(rowid) FROM _fathomdb_source_links")
+        .map_err(|_| EngineError::Storage)?
+        .query_row([], |row| row.get(0))
+        .map_err(|_| EngineError::Storage)?;
+    let artifact: Option<i64> = tx
+        .prepare_cached("SELECT MAX(rowid) FROM _fathomdb_artifact_revisions")
+        .map_err(|_| EngineError::Storage)?
+        .query_row([], |row| row.get(0))
+        .map_err(|_| EngineError::Storage)?;
+    Ok((dep, link, artifact))
+}
+
 struct StatusCacheState {
     cache_epoch: u64,
     max_visibility_generation: u64,
     slots: Vec<Option<SlotObservation>>,
     entries: Vec<CachedStatusEntry>,
+    provenance_watermark: Option<ProvenanceVerifiedWatermark>,
 }
 
 pub(crate) struct ProjectionGenerationStatusCache {
     reader_worker_count: usize,
+    is_writable_handle: bool,
     state: Mutex<StatusCacheState>,
+    primary_connection: Mutex<Option<Arc<Mutex<Option<Connection>>>>>,
+    worker_connections: Mutex<BTreeMap<usize, Arc<Mutex<Option<Connection>>>>>,
     #[cfg(feature = "test-hooks")]
     full_owner_scan_count: Arc<AtomicU64>,
+    #[cfg(feature = "test-hooks")]
+    provenance_full_scan_count: Arc<AtomicU64>,
+    #[cfg(feature = "test-hooks")]
+    provenance_incremental_scan_count: Arc<AtomicU64>,
 }
 
 impl ProjectionGenerationStatusCache {
     pub(crate) fn new(
         reader_worker_count: usize,
+        is_writable_handle: bool,
         #[cfg(feature = "test-hooks")] full_owner_scan_count: Arc<AtomicU64>,
+        #[cfg(feature = "test-hooks")] provenance_full_scan_count: Arc<AtomicU64>,
+        #[cfg(feature = "test-hooks")] provenance_incremental_scan_count: Arc<AtomicU64>,
     ) -> Self {
         Self {
             reader_worker_count,
+            is_writable_handle,
             state: Mutex::new(StatusCacheState {
                 cache_epoch: 0,
                 max_visibility_generation: 0,
                 slots: vec![None; reader_worker_count + 1],
                 entries: Vec::new(),
+                provenance_watermark: None,
             }),
+            primary_connection: Mutex::new(None),
+            worker_connections: Mutex::new(BTreeMap::new()),
             #[cfg(feature = "test-hooks")]
             full_owner_scan_count,
+            #[cfg(feature = "test-hooks")]
+            provenance_full_scan_count,
+            #[cfg(feature = "test-hooks")]
+            provenance_incremental_scan_count,
+        }
+    }
+
+    pub(crate) fn register_primary_connection(&self, conn: Arc<Mutex<Option<Connection>>>) {
+        if let Ok(mut slot) = self.primary_connection.lock() {
+            *slot = Some(conn);
+        }
+    }
+
+    pub(crate) fn register_worker_connection(
+        &self,
+        worker_idx: usize,
+        conn: Arc<Mutex<Option<Connection>>>,
+    ) {
+        if let Ok(mut map) = self.worker_connections.lock() {
+            map.insert(worker_idx, conn);
+        }
+    }
+
+    pub(crate) fn invalidate_provenance_watermark(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.provenance_watermark = None;
+        }
+    }
+
+    /// Fail-closed, deadlock-free check that no external connection committed since
+    /// `wm.last_committer` established `wm`. Uses `try_lock()` exclusively so it can
+    /// never block or deadlock against an active writer.
+    fn verify_no_external_commit_since(
+        &self,
+        wm: &ProvenanceVerifiedWatermark,
+        current_conn: Option<(TrustedCommitter, &Connection)>,
+    ) -> bool {
+        if let Some((committer, conn)) = current_conn {
+            if committer == wm.last_committer {
+                let Ok(dv) =
+                    conn.pragma_query_value::<u64, _>(Some("main"), "data_version", |r| r.get(0))
+                else {
+                    return false;
+                };
+                return dv == wm.last_committer_data_version
+                    && conn.total_changes() == wm.last_committer_total_changes;
+            }
+        }
+        let target_arc = match wm.last_committer {
+            TrustedCommitter::Primary => {
+                self.primary_connection.lock().ok().and_then(|slot| slot.clone())
+            }
+            TrustedCommitter::ProjectionWorker(idx) => {
+                self.worker_connections.lock().ok().and_then(|map| map.get(&idx).cloned())
+            }
+        };
+        let Some(conn_arc) = target_arc else {
+            return false;
+        };
+        let Ok(guard) = conn_arc.try_lock() else {
+            return false;
+        };
+        let Some(conn) = guard.as_ref() else {
+            return false;
+        };
+        let Ok(dv) = conn.pragma_query_value::<u64, _>(Some("main"), "data_version", |r| r.get(0))
+        else {
+            return false;
+        };
+        dv == wm.last_committer_data_version
+            && conn.total_changes() == wm.last_committer_total_changes
+    }
+
+    /// Pre-mutation verification inside `BEGIN IMMEDIATE`. If the watermark is absent,
+    /// custom triggers prevent coalescing, or ANY field/external-commit check fails,
+    /// immediately invalidates `provenance_watermark = None` so external tamper can
+    /// never be laundered by a subsequent engine commit.
+    pub(crate) fn prepare_trusted_commit(
+        &self,
+        tx: &Connection,
+        committer: TrustedCommitter,
+        coalesce_visibility: bool,
+    ) -> Option<TrustedCommitToken> {
+        if !self.is_writable_handle || !coalesce_visibility {
+            self.invalidate_provenance_watermark();
+            return None;
+        }
+        let wm = {
+            let state = self.state.lock().ok()?;
+            state.provenance_watermark.clone()
+        }?;
+        let Ok(pre_vis) = read_visibility_snapshot(tx) else {
+            self.invalidate_provenance_watermark();
+            return None;
+        };
+        let Ok(pre_schema_version) =
+            tx.pragma_query_value::<u32, _>(Some("main"), "schema_version", |r| r.get(0))
+        else {
+            self.invalidate_provenance_watermark();
+            return None;
+        };
+        let Ok(pre_scope_watermarks) = read_validated_scope_watermarks(tx) else {
+            self.invalidate_provenance_watermark();
+            return None;
+        };
+        if pre_schema_version != wm.schema_version
+            || pre_vis.0 != wm.trusted_vis_gen
+            || pre_vis.1 != wm.trusted_vis_nonce
+            || pre_scope_watermarks != wm.expected_scope_watermarks
+            || !self.verify_no_external_commit_since(&wm, Some((committer, tx)))
+        {
+            self.invalidate_provenance_watermark();
+            return None;
+        }
+        Some(TrustedCommitToken { captured_epoch: wm.cache_epoch, pre_vis, committer })
+    }
+
+    /// Capture post-mutation visibility state and `committer_dv_in_tx` inside
+    /// `BEGIN IMMEDIATE` immediately before `tx.commit()`.
+    pub(crate) fn capture_trusted_commit_advance(
+        &self,
+        tx: &Connection,
+    ) -> Option<PreparedCommitAdvance> {
+        let post_vis = read_visibility_snapshot(tx).ok()?;
+        let post_schema_version =
+            tx.pragma_query_value::<u32, _>(Some("main"), "schema_version", |r| r.get(0)).ok()?;
+        let post_scope_watermarks = read_validated_scope_watermarks(tx).ok()?;
+        let committer_dv_in_tx =
+            tx.pragma_query_value::<u64, _>(Some("main"), "data_version", |r| r.get(0)).ok()?;
+        let post_total_changes = tx.total_changes();
+        Some(PreparedCommitAdvance {
+            post_schema_version,
+            post_vis,
+            post_scope_watermarks,
+            committer_dv_in_tx,
+            post_total_changes,
+        })
+    }
+
+    /// Post-commit CAS transition (called ONLY after `tx.commit()` returns `Ok(())`).
+    pub(crate) fn complete_trusted_commit(
+        &self,
+        token: TrustedCommitToken,
+        advance: PreparedCommitAdvance,
+    ) {
+        if let Ok(mut state) = self.state.lock() {
+            if let Some(wm) = state.provenance_watermark.as_mut() {
+                if wm.cache_epoch == token.captured_epoch
+                    && wm.trusted_vis_gen == token.pre_vis.0
+                    && wm.trusted_vis_nonce == token.pre_vis.1
+                {
+                    wm.schema_version = advance.post_schema_version;
+                    wm.trusted_vis_gen = advance.post_vis.0;
+                    wm.trusted_vis_nonce = advance.post_vis.1;
+                    wm.expected_scope_watermarks = advance.post_scope_watermarks;
+                    wm.last_committer = token.committer;
+                    wm.last_committer_data_version = advance.committer_dv_in_tx;
+                    wm.last_committer_total_changes = advance.post_total_changes;
+                } else {
+                    state.provenance_watermark = None;
+                }
+            }
         }
     }
 
@@ -340,11 +645,11 @@ impl ProjectionGenerationStatusCache {
         let slot_idx = slot.index(self.reader_worker_count);
 
         // Step 2: Slot-verified cache probe (brief mutex hold).
-        let (miss_epoch, allow_insert) = {
+        let (miss_epoch, allow_insert, wm_candidate) = {
             let mut state = self.state.lock().map_err(|_| EngineError::Storage)?;
             if observed_epoch != state.cache_epoch {
                 // `tx` may have been pinned before `cache_epoch` bumped; uncached pass-through.
-                (state.cache_epoch, false)
+                (state.cache_epoch, false, None)
             } else {
                 let prev_matches_vis = state.slots[slot_idx].as_ref().is_some_and(|prev| {
                     prev.visibility_generation == visibility_generation
@@ -356,6 +661,7 @@ impl ProjectionGenerationStatusCache {
                         // Subcase A1: out-of-band external tamper or same-connection mutation.
                         state.cache_epoch = state.cache_epoch.wrapping_add(1);
                         state.entries.clear();
+                        state.provenance_watermark = None;
                         let next_epoch = state.cache_epoch;
                         state.slots[slot_idx] = Some(SlotObservation {
                             data_version,
@@ -364,10 +670,10 @@ impl ProjectionGenerationStatusCache {
                             state_nonce: state_nonce.clone(),
                             epoch: next_epoch,
                         });
-                        (next_epoch, true)
+                        (next_epoch, true, None)
                     } else if prev.epoch != state.cache_epoch {
                         // Subcase A2: pinned to a pre-tamper snapshot; uncached pass-through.
-                        (state.cache_epoch, false)
+                        (state.cache_epoch, false, None)
                     } else {
                         // Subcase A3: slot verified clean for (vis_gen, nonce, cache_epoch).
                         let cache_epoch = state.cache_epoch;
@@ -411,26 +717,110 @@ impl ProjectionGenerationStatusCache {
                             };
                             return Ok((status, coverage));
                         }
-                        (cache_epoch, true)
+                        let wm = if self.is_writable_handle {
+                            state.provenance_watermark.clone()
+                        } else {
+                            None
+                        };
+                        (cache_epoch, true, wm)
                     }
                 } else {
                     // Case B: first visit by this slot to this (vis_gen, nonce); force verification.
-                    (state.cache_epoch, true)
+                    let wm = if self.is_writable_handle {
+                        state.provenance_watermark.clone()
+                    } else {
+                        None
+                    };
+                    (state.cache_epoch, true, wm)
                 }
             }
         };
 
-        // Step 3: Full snapshot computation (unlocked).
+        // Step 3: Snapshot computation (unlocked) with zero-blind-window watermarked
+        // incremental provenance verification (Gate 1 Ruling #4).
         #[cfg(feature = "test-hooks")]
         self.full_owner_scan_count.fetch_add(1, Ordering::Relaxed);
-        let (status, counts) = status_with_capture_in_snapshot(
+
+        let current_scope_watermarks = if self.is_writable_handle {
+            match read_validated_scope_watermarks(tx) {
+                Ok(map) => Some(map),
+                Err(err) => {
+                    self.invalidate_provenance_watermark();
+                    return Err(err);
+                }
+            }
+        } else {
+            None
+        };
+
+        let watermark_hit = if self.is_writable_handle && allow_insert {
+            match (wm_candidate.as_ref(), current_scope_watermarks.as_ref()) {
+                (Some(wm), Some(cur_sw))
+                    if wm.cache_epoch == miss_epoch
+                        && wm.schema_version == schema_version
+                        && wm.trusted_vis_gen == visibility_generation
+                        && wm.trusted_vis_nonce == state_nonce
+                        && wm.expected_scope_watermarks == *cur_sw
+                        && self.verify_no_external_commit_since(
+                            wm,
+                            matches!(slot, StatusCacheConnectionSlot::Primary)
+                                .then_some((TrustedCommitter::Primary, tx)),
+                        ) =>
+                {
+                    Some(wm)
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+
+        let (provenance_mode, used_incremental) = if let Some(wm) = watermark_hit {
+            #[cfg(feature = "test-hooks")]
+            self.provenance_incremental_scan_count.fetch_add(1, Ordering::Relaxed);
+            if let Err(err) = validate_incremental_provenance_integrity(
+                tx,
+                wm.verified_max_dep_rowid,
+                wm.verified_max_link_rowid,
+                wm.verified_max_artifact_rowid,
+            ) {
+                self.invalidate_provenance_watermark();
+                return Err(err);
+            }
+            (ProvenanceValidationMode::AlreadyVerified, true)
+        } else {
+            #[cfg(feature = "test-hooks")]
+            self.provenance_full_scan_count.fetch_add(1, Ordering::Relaxed);
+            (ProvenanceValidationMode::Full, false)
+        };
+
+        let (status, counts) = match status_with_capture_in_snapshot(
             tx,
             scope,
             runtime_state,
             effective_at_epoch_s,
             boundary,
             true,
-        )?;
+            provenance_mode,
+        ) {
+            Ok(res) => res,
+            Err(err) => {
+                // Never re-seed or retain a watermark when snapshot verification fails
+                // (including after Subcase A1).
+                self.invalidate_provenance_watermark();
+                return Err(err);
+            }
+        };
+
+        let verified_rowids = if self.is_writable_handle
+            && allow_insert
+            && (used_incremental || matches!(slot, StatusCacheConnectionSlot::Primary))
+        {
+            Some(read_max_provenance_rowids(tx)?)
+        } else {
+            None
+        };
+
         let coverage = if capture_coverage {
             match counts.as_ref() {
                 Some(counts) => crate::stored_coverage::token(tx)?.map(|token| {
@@ -489,6 +879,45 @@ impl ProjectionGenerationStatusCache {
                 status: status.clone(),
                 coverage_counts: counts,
             });
+            if let Some((dep_max, link_max, art_max)) = verified_rowids {
+                if used_incremental {
+                    if let Some(cur) = state.provenance_watermark.as_mut() {
+                        if cur.cache_epoch == miss_epoch
+                            && cur.trusted_vis_gen == visibility_generation
+                            && cur.trusted_vis_nonce == state_nonce
+                        {
+                            cur.verified_max_dep_rowid = dep_max;
+                            cur.verified_max_link_rowid = link_max;
+                            cur.verified_max_artifact_rowid = art_max;
+                            if matches!(slot, StatusCacheConnectionSlot::Primary) {
+                                cur.last_committer = TrustedCommitter::Primary;
+                                cur.last_committer_data_version = data_version;
+                                cur.last_committer_total_changes = total_changes;
+                            }
+                        }
+                    }
+                } else if matches!(slot, StatusCacheConnectionSlot::Primary) {
+                    if let Some(cur_sw) = current_scope_watermarks {
+                        if state.provenance_watermark.as_ref().is_none_or(|existing| {
+                            existing.trusted_vis_gen <= visibility_generation
+                        }) {
+                            state.provenance_watermark = Some(ProvenanceVerifiedWatermark {
+                                cache_epoch: miss_epoch,
+                                schema_version,
+                                trusted_vis_gen: visibility_generation,
+                                trusted_vis_nonce: state_nonce.clone(),
+                                expected_scope_watermarks: cur_sw,
+                                verified_max_artifact_rowid: art_max,
+                                verified_max_link_rowid: link_max,
+                                verified_max_dep_rowid: dep_max,
+                                last_committer: TrustedCommitter::Primary,
+                                last_committer_data_version: data_version,
+                                last_committer_total_changes: total_changes,
+                            });
+                        }
+                    }
+                }
+            }
             state.slots[slot_idx] = Some(SlotObservation {
                 data_version,
                 total_changes,
@@ -1965,6 +2394,160 @@ fn registered_provenance_integrity_sql() -> &'static str {
              )"
 }
 
+const INCREMENTAL_PROVENANCE_DEP_ALL_SQL: &str = "SELECT EXISTS(
+               SELECT 1 FROM _fathomdb_source_dependencies d
+               LEFT JOIN _fathomdb_artifact_revisions derived
+                 ON derived.scope=d.scope AND derived.revision_id=d.derived_revision_id
+               LEFT JOIN _fathomdb_source_links link
+                 ON link.scope=d.scope AND link.artifact_revision_id=d.derived_revision_id
+               LEFT JOIN _fathomdb_artifact_revisions source
+                 ON source.scope=d.scope AND source.revision_id=link.source_revision_id
+               LEFT JOIN _fathomdb_source_versions version
+                 ON version.scope=d.scope
+                AND version.source_id=link.source_id
+                AND version.source_version_id=link.source_version_id
+                AND version.source_revision_id=link.source_revision_id
+               WHERE 1=1
+                 AND (derived.revision_id IS NULL
+                  OR derived.artifact_role!='derived_semantic'
+                  OR link.artifact_revision_id IS NULL
+                  OR source.revision_id IS NULL
+                  OR source.artifact_role!='canonical_source'
+                  OR version.source_revision_id IS NULL)
+               LIMIT 1
+             )";
+
+const INCREMENTAL_PROVENANCE_DEP_AFTER_SQL: &str = "SELECT EXISTS(
+               SELECT 1 FROM _fathomdb_source_dependencies d
+               LEFT JOIN _fathomdb_artifact_revisions derived
+                 ON derived.scope=d.scope AND derived.revision_id=d.derived_revision_id
+               LEFT JOIN _fathomdb_source_links link
+                 ON link.scope=d.scope AND link.artifact_revision_id=d.derived_revision_id
+               LEFT JOIN _fathomdb_artifact_revisions source
+                 ON source.scope=d.scope AND source.revision_id=link.source_revision_id
+               LEFT JOIN _fathomdb_source_versions version
+                 ON version.scope=d.scope
+                AND version.source_id=link.source_id
+                AND version.source_version_id=link.source_version_id
+                AND version.source_revision_id=link.source_revision_id
+               WHERE d.rowid > ?1
+                 AND (derived.revision_id IS NULL
+                  OR derived.artifact_role!='derived_semantic'
+                  OR link.artifact_revision_id IS NULL
+                  OR source.revision_id IS NULL
+                  OR source.artifact_role!='canonical_source'
+                  OR version.source_revision_id IS NULL)
+               LIMIT 1
+             )";
+
+const INCREMENTAL_PROVENANCE_LINK_ALL_SQL: &str = "SELECT EXISTS(
+               SELECT 1 FROM _fathomdb_source_links link
+               LEFT JOIN _fathomdb_artifact_revisions artifact
+                 ON artifact.scope=link.scope AND artifact.revision_id=link.artifact_revision_id
+               LEFT JOIN _fathomdb_artifact_revisions source
+                 ON source.scope=link.scope AND source.revision_id=link.source_revision_id
+               WHERE 1=1
+                 AND (artifact.revision_id IS NULL OR source.revision_id IS NULL)
+               LIMIT 1
+             )";
+
+const INCREMENTAL_PROVENANCE_LINK_AFTER_SQL: &str = "SELECT EXISTS(
+               SELECT 1 FROM _fathomdb_source_links link
+               LEFT JOIN _fathomdb_artifact_revisions artifact
+                 ON artifact.scope=link.scope AND artifact.revision_id=link.artifact_revision_id
+               LEFT JOIN _fathomdb_artifact_revisions source
+                 ON source.scope=link.scope AND source.revision_id=link.source_revision_id
+               WHERE link.rowid > ?1
+                 AND (artifact.revision_id IS NULL OR source.revision_id IS NULL)
+               LIMIT 1
+             )";
+
+const INCREMENTAL_PROVENANCE_ART_ALL_SQL: &str = "SELECT EXISTS(
+               SELECT 1 FROM _fathomdb_artifact_revisions artifact
+               LEFT JOIN canonical_nodes node
+                 ON artifact.artifact_class='node'
+                AND node.scope=artifact.scope
+                AND node.write_cursor=artifact.write_cursor
+               LEFT JOIN canonical_edges edge
+                 ON artifact.artifact_class='edge'
+                AND edge.scope=artifact.scope
+                AND edge.write_cursor=artifact.write_cursor
+               WHERE 1=1
+                 AND ((artifact.artifact_class='node' AND node.write_cursor IS NULL)
+                  OR (artifact.artifact_class='edge' AND edge.write_cursor IS NULL))
+               LIMIT 1
+             )";
+
+const INCREMENTAL_PROVENANCE_ART_AFTER_SQL: &str = "SELECT EXISTS(
+               SELECT 1 FROM _fathomdb_artifact_revisions artifact
+               LEFT JOIN canonical_nodes node
+                 ON artifact.artifact_class='node'
+                AND node.scope=artifact.scope
+                AND node.write_cursor=artifact.write_cursor
+               LEFT JOIN canonical_edges edge
+                 ON artifact.artifact_class='edge'
+                AND edge.scope=artifact.scope
+                AND edge.write_cursor=artifact.write_cursor
+               WHERE artifact.rowid > ?1
+                 AND ((artifact.artifact_class='node' AND node.write_cursor IS NULL)
+                  OR (artifact.artifact_class='edge' AND edge.write_cursor IS NULL))
+               LIMIT 1
+             )";
+
+fn validate_incremental_provenance_integrity(
+    connection: &Connection,
+    verified_max_dep_rowid: Option<i64>,
+    verified_max_link_rowid: Option<i64>,
+    verified_max_artifact_rowid: Option<i64>,
+) -> Result<(), EngineError> {
+    let dep_corrupt: bool = match verified_max_dep_rowid {
+        Some(r) => connection
+            .prepare_cached(INCREMENTAL_PROVENANCE_DEP_AFTER_SQL)
+            .map_err(|_| EngineError::Storage)?
+            .query_row([r], |row| row.get(0))
+            .map_err(|_| EngineError::Storage)?,
+        None => connection
+            .prepare_cached(INCREMENTAL_PROVENANCE_DEP_ALL_SQL)
+            .map_err(|_| EngineError::Storage)?
+            .query_row([], |row| row.get(0))
+            .map_err(|_| EngineError::Storage)?,
+    };
+    if dep_corrupt {
+        return Err(corruption());
+    }
+    let link_corrupt: bool = match verified_max_link_rowid {
+        Some(r) => connection
+            .prepare_cached(INCREMENTAL_PROVENANCE_LINK_AFTER_SQL)
+            .map_err(|_| EngineError::Storage)?
+            .query_row([r], |row| row.get(0))
+            .map_err(|_| EngineError::Storage)?,
+        None => connection
+            .prepare_cached(INCREMENTAL_PROVENANCE_LINK_ALL_SQL)
+            .map_err(|_| EngineError::Storage)?
+            .query_row([], |row| row.get(0))
+            .map_err(|_| EngineError::Storage)?,
+    };
+    if link_corrupt {
+        return Err(corruption());
+    }
+    let art_corrupt: bool = match verified_max_artifact_rowid {
+        Some(r) => connection
+            .prepare_cached(INCREMENTAL_PROVENANCE_ART_AFTER_SQL)
+            .map_err(|_| EngineError::Storage)?
+            .query_row([r], |row| row.get(0))
+            .map_err(|_| EngineError::Storage)?,
+        None => connection
+            .prepare_cached(INCREMENTAL_PROVENANCE_ART_ALL_SQL)
+            .map_err(|_| EngineError::Storage)?
+            .query_row([], |row| row.get(0))
+            .map_err(|_| EngineError::Storage)?,
+    };
+    if art_corrupt {
+        return Err(corruption());
+    }
+    Ok(())
+}
+
 fn validate_registered_provenance_integrity(connection: &Connection) -> Result<(), EngineError> {
     let corrupt: bool = connection
         .query_row(registered_provenance_integrity_sql(), [], |row| row.get(0))
@@ -2040,6 +2623,7 @@ fn physical_completion(
     runtime_state: ProjectionRuntimeStateV1,
     observed_boundary: u64,
     capture_coverage: bool,
+    provenance_mode: ProvenanceValidationMode,
 ) -> Result<(CompletionSummary, Option<crate::StoredHeadCoverageCounts>), EngineError> {
     let coverage = if capture_coverage {
         Some(crate::vector_spans::capture(connection)?)
@@ -2047,7 +2631,9 @@ fn physical_completion(
         crate::vector_spans::validate(connection, None)?;
         None
     };
-    validate_registered_provenance_integrity(connection)?;
+    if provenance_mode == ProvenanceValidationMode::Full {
+        validate_registered_provenance_integrity(connection)?;
+    }
     let cross_owner_cursor: bool = connection
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM canonical_nodes n \
@@ -2126,6 +2712,7 @@ fn status_with_capture_in_snapshot(
     effective_at_epoch_s: i64,
     observed_boundary: u64,
     capture_coverage: bool,
+    provenance_mode: ProvenanceValidationMode,
 ) -> Result<(ProjectionGenerationStatusV1, Option<crate::StoredHeadCoverageCounts>), EngineError> {
     let generation = current_generation(connection)?;
     let (completion, coverage) = physical_completion(
@@ -2135,6 +2722,7 @@ fn status_with_capture_in_snapshot(
         runtime_state,
         observed_boundary,
         capture_coverage,
+        provenance_mode,
     )?;
     let readiness = if generation.origin == ProjectionGenerationOriginV1::LegacyUnverified
         || completion.failed_count != 0
@@ -2290,6 +2878,54 @@ impl Engine {
         effective_at_epoch_s: i64,
     ) -> Result<ProjectionGenerationStatusV1, EngineError> {
         self.read_projection_generation_status_at(effective_at_epoch_s)
+    }
+
+    /// Number of full `validate_registered_provenance_integrity` scans executed on
+    /// `status()` cache misses since this `Engine` was opened (`Gate 1 Ruling #4`).
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn provenance_full_scan_count(&self) -> u64 {
+        self.projection_generation_status_cache.provenance_full_scan_count.load(Ordering::Relaxed)
+    }
+
+    /// Number of `O(delta)` incremental provenance scans executed on watermarked
+    /// `status()` cache misses since this `Engine` was opened (`Gate 1 Ruling #4`).
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn provenance_incremental_scan_count(&self) -> u64 {
+        self.projection_generation_status_cache
+            .provenance_incremental_scan_count
+            .load(Ordering::Relaxed)
+    }
+
+    /// Return `EXPLAIN QUERY PLAN` lines for all 3 incremental `Some(r)` provenance
+    /// verification queries so tests verify `SEARCH ... USING INTEGER PRIMARY KEY (rowid>?)`
+    /// both pre- and post-`ANALYZE`.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn explain_incremental_provenance_queries_for_test(
+        &self,
+    ) -> Result<Vec<(String, Vec<String>)>, EngineError> {
+        let _operation = self.ensure_open()?;
+        let guard = self.connection.lock().map_err(|_| EngineError::Storage)?;
+        let connection = guard.as_ref().ok_or(EngineError::Closing)?;
+        let mut out = Vec::new();
+        for (label, sql) in [
+            ("dep_after", INCREMENTAL_PROVENANCE_DEP_AFTER_SQL),
+            ("link_after", INCREMENTAL_PROVENANCE_LINK_AFTER_SQL),
+            ("art_after", INCREMENTAL_PROVENANCE_ART_AFTER_SQL),
+        ] {
+            let mut stmt = connection
+                .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                .map_err(|_| EngineError::Storage)?;
+            let rows = stmt
+                .query_map([1_i64], |row| row.get::<_, String>(3))
+                .map_err(|_| EngineError::Storage)?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(|_| EngineError::Storage)?;
+            out.push((label.to_string(), rows));
+        }
+        Ok(out)
     }
 
     /// Read readiness for one cursor already recorded by a Slice-25 receipt.
@@ -3073,6 +3709,11 @@ mod tests {
         // (allow_insert = false) and must NOT poison post-tamper epoch or overwrite slot 0.
         let cache = std::sync::Arc::new(ProjectionGenerationStatusCache::new(
             2,
+            false,
+            #[cfg(feature = "test-hooks")]
+            std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            #[cfg(feature = "test-hooks")]
+            std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             #[cfg(feature = "test-hooks")]
             std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
         ));
@@ -3187,6 +3828,11 @@ mod tests {
         .unwrap();
         let cache2 = std::sync::Arc::new(ProjectionGenerationStatusCache::new(
             2,
+            false,
+            #[cfg(feature = "test-hooks")]
+            std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            #[cfg(feature = "test-hooks")]
+            std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             #[cfg(feature = "test-hooks")]
             std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
         ));
@@ -3298,6 +3944,11 @@ mod tests {
 
         let cache3 = std::sync::Arc::new(ProjectionGenerationStatusCache::new(
             2,
+            false,
+            #[cfg(feature = "test-hooks")]
+            std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            #[cfg(feature = "test-hooks")]
+            std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             #[cfg(feature = "test-hooks")]
             std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
         ));

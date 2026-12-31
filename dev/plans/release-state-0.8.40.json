@@ -70,10 +70,14 @@
       "depends_on": [
         10
       ],
-      "status": "NOT_STARTED",
+      "status": "LANDED",
+      "sha": "351807569",
       "design_refs": [
         "dev/plans/0.8.40/plan.md",
-        "dev/plans/0.8.40/research/spike-s1-superseded-vectors.md"
+        "dev/plans/0.8.40/slice-20/plan.md",
+        "dev/plans/0.8.40/slice-20/review.md",
+        "dev/plans/0.8.40/research/spike-s1-superseded-vectors.md",
+        "dev/adr/ADR-0.8.40-superseded-vector-hygiene-and-active-only-retention.md"
       ]
     },
     {
@@ -145,17 +149,17 @@
     }
   ],
   "landed": [
-    10
+    10,
+    20
   ],
   "remaining_ladder": [
-    20,
     30,
     40,
     50,
     65,
     70
   ],
-  "next_slice": 20,
+  "next_slice": 30,
   "decisions": {
     "ruled": [
       {

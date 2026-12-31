@@ -133,9 +133,9 @@ date: 2026-12-30
 ## 6. Immediate Next Slice
 
 <!-- BEGIN GENERATED release-state:0.8.40:plan-immediate-next -->
-**IMMEDIATE NEXT: Slice 20** (`SUPERSEDED-VECTOR-HYGIENE-1H2`) — Implement ADR #116: grouped.rs P0 recall & 100k off-by-one fixes, default-on P3 unchanged-body vector reuse (5 edge guards), opt-in P2 VectorRetentionMode::ActiveOnly + lifted-cap chunk compaction + secure_delete zeroing + logical-export/v2 & doctor parity, P1 active_head_count zone map, and batched backfill_node_vector_attrs
+**IMMEDIATE NEXT: Slice 30** (`HIGH-SCALE-GRAPH-AND-OPS-1F`) — Implement ADR #117: UNION ALL + INDEXED BY graph traversals, bounded iterative Rust BFS, covering-index graph.expand keyset pushdown, doctor + check_integrity(full=true) streaming provenance check + watermarked status() with exhaustive happy-path/failure-mode unit & E2E reliability/perf tests, and streaming Day-2 ops
 
-**Remaining ladder:** 20 → 30 → 40 → 50 → 65 → 70.<!-- END GENERATED release-state:0.8.40:plan-immediate-next -->
+**Remaining ladder:** 30 → 40 → 50 → 65 → 70.<!-- END GENERATED release-state:0.8.40:plan-immediate-next -->
 
 <!-- BEGIN GENERATED release-state:0.8.40:plan-landed-roll-up -->
-**LANDED on `origin/main`, in full:** Slices 10 (`d211548df`). local candidate SCHEMA is 42; `origin/main` remains at 41 until the candidate's unlanded schema migration lands; remaining ladder = 20 → 30 → 40 → 50 → 65 → 70.<!-- END GENERATED release-state:0.8.40:plan-landed-roll-up -->
+**LANDED on `origin/main`, in full:** Slices 10 (`d211548df`) · 20 (`351807569`). local candidate SCHEMA is 42; `origin/main` remains at 41 until the candidate's unlanded schema migration lands; remaining ladder = 30 → 40 → 50 → 65 → 70.<!-- END GENERATED release-state:0.8.40:plan-landed-roll-up -->

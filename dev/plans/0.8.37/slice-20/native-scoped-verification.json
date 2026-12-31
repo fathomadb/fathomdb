@@ -1,0 +1,148 @@
+{
+  "candidate": "8650332c7c8c8a0e802e0c8a21730acc9b3cbe80",
+  "scope": "only required actual low-core and feature-enabled tokenizer tests; separate from failed aggregate",
+  "started_utc": "2026-12-13T20:40:31.055077+00:00",
+  "source_objects": {
+    "src/rust": "6b3f3b8a8c22bebf45fa84180f88b4e2c3f89ea6",
+    "src/inspector": "59fa50289013757cf7bfd2929cf55c2f816c8b52",
+    "Cargo.toml": "53c57ead5bebb667c454041a8cc1f499edf5ae45",
+    "Cargo.lock": "d9e244ab433bfa226f5165bd5d4d7e6d2a6651ed",
+    "tests": "fff4f4b134de52b78af9840d23f848fa33dafc86",
+    "scripts/check-low-core-concurrency.sh": "99dd3d8a9ed99ec72967d2d751279b9a2ea36e8c"
+  },
+  "allowed_cpus": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23
+  ],
+  "selected_low_core_cpus": [
+    0,
+    1
+  ],
+  "cpu_selection_reason": "default0,1available",
+  "checks": [
+    {
+      "name": "low-core",
+      "command": [
+        "bash",
+        "scripts/check-low-core-concurrency.sh",
+        "--require-taskset"
+      ],
+      "log": "/tmp/fathomdb-037-s20-independent-low-core.log",
+      "status": "passed",
+      "pid": 1457730,
+      "exit_code": 0,
+      "elapsed_seconds": 12.968839105998995,
+      "log_sha256": "69926a365459ec35df4c761ddf490fee0cb07322f420fc21c18c1c599f896a12",
+      "test_result_blocks": [
+        {
+          "passed": 7,
+          "failed": 0,
+          "ignored": 0
+        },
+        {
+          "passed": 7,
+          "failed": 0,
+          "ignored": 0
+        },
+        {
+          "passed": 7,
+          "failed": 0,
+          "ignored": 0
+        },
+        {
+          "passed": 7,
+          "failed": 0,
+          "ignored": 0
+        },
+        {
+          "passed": 7,
+          "failed": 0,
+          "ignored": 0
+        },
+        {
+          "passed": 7,
+          "failed": 0,
+          "ignored": 0
+        }
+      ]
+    },
+    {
+      "name": "tokenizer",
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "fathomdb-embedder",
+        "--features",
+        "default-reranker",
+        "--lib",
+        "ce_windows::tests"
+      ],
+      "log": "/tmp/fathomdb-037-s20-independent-tokenizer.log",
+      "status": "passed",
+      "pid": 1459856,
+      "exit_code": 0,
+      "elapsed_seconds": 25.32898877700063,
+      "log_sha256": "8de5752c3b901c0a13043291e873564d157ee3473fde4390a64aa0049df8c4df",
+      "test_result_blocks": [
+        {
+          "passed": 7,
+          "failed": 0,
+          "ignored": 0
+        }
+      ]
+    }
+  ],
+  "status": "passed",
+  "candidate_after": "8650332c7c8c8a0e802e0c8a21730acc9b3cbe80",
+  "status_after": "",
+  "source_objects_after": {
+    "src/rust": "6b3f3b8a8c22bebf45fa84180f88b4e2c3f89ea6",
+    "src/inspector": "59fa50289013757cf7bfd2929cf55c2f816c8b52",
+    "Cargo.toml": "53c57ead5bebb667c454041a8cc1f499edf5ae45",
+    "Cargo.lock": "d9e244ab433bfa226f5165bd5d4d7e6d2a6651ed",
+    "tests": "fff4f4b134de52b78af9840d23f848fa33dafc86",
+    "scripts/check-low-core-concurrency.sh": "99dd3d8a9ed99ec72967d2d751279b9a2ea36e8c"
+  },
+  "source_unchanged": true,
+  "source_object_algorithm": "git SHA1 object/tree identity on clean source",
+  "affinity_probe": "/tmp/fathomdb-037-s20-independent-low-core-affinity-probe.json",
+  "affinity_probe_sha256": "1cd434cf58c483795d05c8330db107e9c94c59d671b5e1153599615f21466451",
+  "execution_ownership_released": true,
+  "aggregate_attempt3_still_failed": true,
+  "carry_forward_condition": "explicit equality of native source/config/test inputs after Python-only catalog integration; no full-gate pass inferred",
+  "carried_to_catalog_integration": "c65229196f127da0bdb7a70285277b567e32458e",
+  "source_objects_at_integration": {
+    "src/rust": "6b3f3b8a8c22bebf45fa84180f88b4e2c3f89ea6",
+    "src/inspector": "59fa50289013757cf7bfd2929cf55c2f816c8b52",
+    "Cargo.toml": "53c57ead5bebb667c454041a8cc1f499edf5ae45",
+    "Cargo.lock": "d9e244ab433bfa226f5165bd5d4d7e6d2a6651ed",
+    "tests": "fff4f4b134de52b78af9840d23f848fa33dafc86",
+    "scripts/check-low-core-concurrency.sh": "99dd3d8a9ed99ec72967d2d751279b9a2ea36e8c"
+  },
+  "native_source_equality_at_integration": true
+}

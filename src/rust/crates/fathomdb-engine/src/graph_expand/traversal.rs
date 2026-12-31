@@ -939,3 +939,33 @@ pub(crate) fn explain_graph_neighbors_in_tx(
     }
     Ok(out)
 }
+
+/// Slice 10 (`A-P2-4`) test seam — run `EXPLAIN QUERY PLAN` on the production
+/// `build_bfs_with_depth_sql` query (`search_expand` BFS CTE) with either
+/// `include_superseded = false` or `include_superseded = true`.
+#[cfg(any(test, feature = "test-hooks"))]
+pub(crate) fn explain_bfs_with_depth_query(
+    connection: &Connection,
+    root_logical_id: &str,
+    depth: u32,
+    scope: &str,
+    include_superseded: bool,
+) -> rusqlite::Result<Vec<String>> {
+    let view = ReadView { include_superseded, ..ReadView::default() };
+    let frozen = view.freeze();
+    let now = frozen.now_param().unwrap_or(1_750_000_000);
+    let (sql, mut params) = build_bfs_with_depth_sql(connection, frozen, None)?;
+    params[0] = rusqlite::types::Value::Text(root_logical_id.to_string());
+    params[1] = rusqlite::types::Value::Integer(i64::from(depth));
+    params[2] = rusqlite::types::Value::Integer(now);
+    params[3] = rusqlite::types::Value::Text(scope.to_string());
+    let explain_sql = format!("EXPLAIN QUERY PLAN {sql}");
+    let mut statement = connection.prepare(&explain_sql)?;
+    let rows = statement
+        .query_map(rusqlite::params_from_iter(params.iter()), |row| row.get::<_, String>(3))?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row?);
+    }
+    Ok(out)
+}

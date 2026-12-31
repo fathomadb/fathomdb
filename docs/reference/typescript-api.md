@@ -977,15 +977,16 @@ G5 — bounded BFS from `logicalId` over `canonical_edges` with keyset paginatio
   direction to follow.
 - `view` (`ReadView | undefined`) — optional validity/lifecycle `ReadView`.
 - `options` (`NeighborsOptions | undefined`) — optional `{ limit?: number; cursor?: string }`
-  for bounded page sizing (`1..=500`, default `50`) and authenticated `fdbgc1.`
+  for bounded page sizing (`1..=250`, default `50`) and authenticated `fdbgc1.`
   (`<= 2,048 B`) continuation cursors.
 
 Returns a `GraphNeighborsPageV1` (`schemaVersion`, `nodes: NodeRecord[]`,
-`complete: boolean`, `truncationReason?: "result_limit" | "work_limit" | "cte_cap"`,
-`nextCursor?: string`) of reachable nodes within `depth` hops (root excluded).
-Edges with `t_invalid` in the past are silently skipped (valid-time filter).
-Returns an empty page (`nodes: []`, `complete: true`) when the root has no
-reachable neighbors.
+`complete: boolean`, `truncationReason: GraphTruncationReasonV1 | null`,
+`nextCursor: string | null`) of reachable nodes within `depth` hops (root
+excluded). Edges with `t_invalid` in the past are silently skipped (valid-time
+filter). Returns an empty page (`nodes: []`, `complete: true`,
+`truncationReason: null`, `nextCursor: null`) when the root has no reachable
+neighbors.
 
 ### `graph.searchExpand(engine, query, depth, filter?, options?): Promise<SearchExpandResult>`
 
@@ -1024,7 +1025,7 @@ interface SearchExpandResult {
   expanded: ExpandedNode[];                                       // nodes reachable by traversal, not in searchHits
   allLogicalIds: string[];                                        // deduplicated union of both sets
   complete: boolean;                                              // true unless graph expansion hit a cap (0.8.39)
-  truncationReason?: "result_limit" | "work_limit" | "cte_cap";   // set when complete === false
+  truncationReason: GraphTruncationReasonV1 | null;               // bounded reason when complete === false; null otherwise
 }
 ```
 

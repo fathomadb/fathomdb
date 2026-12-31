@@ -1254,32 +1254,44 @@ fn verify_path_a_post(conn: &Connection, expected_schema_version: u32) -> Result
                  WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
                  ORDER BY name ASC",
             )
-            .map_err(|err| format!("Schema 41 post-verify sqlite_master query failed: {err}"))?;
+            .map_err(|err| {
+                format!(
+                    "Schema {expected_schema_version} post-verify sqlite_master query failed: {err}"
+                )
+            })?;
         let res = stmt
             .query_map([], |row| row.get::<_, String>(0))
-            .map_err(|err| format!("Schema 41 post-verify sqlite_master read failed: {err}"))?
+            .map_err(|err| {
+                format!(
+                    "Schema {expected_schema_version} post-verify sqlite_master read failed: {err}"
+                )
+            })?
             .collect::<rusqlite::Result<BTreeSet<_>>>()
-            .map_err(|err| format!("Schema 41 post-verify sqlite_master collect failed: {err}"))?;
+            .map_err(|err| {
+                format!(
+                    "Schema {expected_schema_version} post-verify sqlite_master collect failed: {err}"
+                )
+            })?;
         res
     };
 
     for name in &actual_tables {
         if name == "vector_default" || fathomdb_schema::is_vec0_shadow_table(name) {
             return Err(format!(
-                "Schema 41 post-verify failed: legacy vec0 table {name:?} remained in sqlite_master"
+                "Schema {expected_schema_version} post-verify failed: legacy vec0 table {name:?} remained in sqlite_master"
             ));
         }
         if !expected_tables.contains(name.as_str()) && !fathomdb_schema::is_fts5_shadow_table(name)
         {
             return Err(format!(
-                "Schema 41 post-verify failed: unclassified table {name:?} in sqlite_master"
+                "Schema {expected_schema_version} post-verify failed: unclassified table {name:?} in sqlite_master"
             ));
         }
     }
     for required in &expected_tables {
         if !actual_tables.contains(*required) {
             return Err(format!(
-                "Schema 41 post-verify failed: required Schema 41 table {required:?} missing from sqlite_master"
+                "Schema {expected_schema_version} post-verify failed: required Schema {expected_schema_version} table {required:?} missing from sqlite_master"
             ));
         }
     }
@@ -1303,7 +1315,7 @@ fn verify_path_a_post(conn: &Connection, expected_schema_version: u32) -> Result
     for col in ["chunk_rows", "quant_mode", "model_blob"] {
         if !profile_cols.contains(col) {
             return Err(format!(
-                "Schema 41 post-verify failed: _fathomdb_embedder_profiles missing column {col:?}"
+                "Schema {expected_schema_version} post-verify failed: _fathomdb_embedder_profiles missing column {col:?}"
             ));
         }
     }
@@ -1317,7 +1329,7 @@ fn verify_path_a_post(conn: &Connection, expected_schema_version: u32) -> Result
             .map_err(|err| format!("failed to inspect trigger {trigger_name}: {err}"))?;
         if !exists {
             return Err(format!(
-                "Schema 41 post-verify failed: missing built-in trigger {trigger_name:?}"
+                "Schema {expected_schema_version} post-verify failed: missing built-in trigger {trigger_name:?}"
             ));
         }
     }
@@ -1335,7 +1347,7 @@ fn verify_path_a_post(conn: &Connection, expected_schema_version: u32) -> Result
         .map_err(|err| format!("failed to count _fathomdb_vector_f32: {err}"))?;
     if rows_count != loc_count || rows_count != f32_count {
         return Err(format!(
-            "Schema 41 post-verify row count bijection mismatch: _fathomdb_vector_rows={rows_count}, _fathomdb_vector_row_loc={loc_count}, _fathomdb_vector_f32={f32_count}"
+            "Schema {expected_schema_version} post-verify row count bijection mismatch: _fathomdb_vector_rows={rows_count}, _fathomdb_vector_row_loc={loc_count}, _fathomdb_vector_f32={f32_count}"
         ));
     }
 
@@ -1358,11 +1370,13 @@ fn verify_path_a_post(conn: &Connection, expected_schema_version: u32) -> Result
         ),
     ];
     for (label, sql) in anti_join_checks {
-        let mismatch: bool = conn
-            .query_row(sql, [], |r| r.get(0))
-            .map_err(|err| format!("Schema 41 bijection anti-join ({label}) failed: {err}"))?;
+        let mismatch: bool = conn.query_row(sql, [], |r| r.get(0)).map_err(|err| {
+            format!("Schema {expected_schema_version} bijection anti-join ({label}) failed: {err}")
+        })?;
         if mismatch {
-            return Err(format!("Schema 41 post-verify rowid bijection mismatch: {label}"));
+            return Err(format!(
+                "Schema {expected_schema_version} post-verify rowid bijection mismatch: {label}"
+            ));
         }
     }
 
@@ -1377,18 +1391,20 @@ fn verify_path_a_post(conn: &Connection, expected_schema_version: u32) -> Result
         .map_err(|err| format!("failed to check default embedder profile: {err}"))?;
     if has_default_profile {
         let report = PackedVectorStore::verify_integrity(conn).map_err(|err| {
-            format!("Schema 41 post-verify PackedVectorStore::verify_integrity failed: {err}")
+            format!(
+                "Schema {expected_schema_version} post-verify PackedVectorStore::verify_integrity failed: {err}"
+            )
         })?;
         if report.live_rows != usize::try_from(rows_count).unwrap_or(usize::MAX) {
             return Err(format!(
-                "Schema 41 post-verify live_rows mismatch: packed {} != _fathomdb_vector_rows {rows_count}",
+                "Schema {expected_schema_version} post-verify live_rows mismatch: packed {} != _fathomdb_vector_rows {rows_count}",
                 report.live_rows
             ));
         }
     } else {
         if rows_count != 0 {
             return Err(format!(
-                "Schema 41 post-verify failed: no 'default' embedder profile but _fathomdb_vector_rows has {rows_count} row(s)"
+                "Schema {expected_schema_version} post-verify failed: no 'default' embedder profile but _fathomdb_vector_rows has {rows_count} row(s)"
             ));
         }
         for entry in fathomdb_schema::PATH_A_TABLE_MANIFEST {
@@ -1397,7 +1413,7 @@ fn verify_path_a_post(conn: &Connection, expected_schema_version: u32) -> Result
                 .map_err(|err| format!("failed to count {}: {err}", entry.name))?;
             if count != 0 {
                 return Err(format!(
-                    "Schema 41 post-verify failed: no 'default' embedder profile but {} has {count} row(s)",
+                    "Schema {expected_schema_version} post-verify failed: no 'default' embedder profile but {} has {count} row(s)",
                     entry.name
                 ));
             }
@@ -1637,25 +1653,66 @@ pub(crate) fn verify_42_post(conn: &Connection) -> Result<(), String> {
         }
     }
 
-    // 4. Verify new partial indexes exist.
-    for required_idx in [
-        "_fathomdb_vector_chunks_active_head_idx",
-        "canonical_edges_scope_cursor_body_idx",
-        "canonical_edges_scope_tinvalid_body_idx",
-        "canonical_edges_write_cursor_body_idx",
+    // 4. Verify new partial indexes exist with exact WHERE predicates and column orders.
+    for (idx_name, expected_cols, expected_where) in [
+        (
+            "_fathomdb_vector_chunks_active_head_idx",
+            &["scope", "kind", "source_type"][..],
+            "WHERE active_head_count > 0",
+        ),
+        (
+            "canonical_edges_scope_cursor_body_idx",
+            &["scope", "write_cursor"][..],
+            "WHERE body IS NOT NULL",
+        ),
+        (
+            "canonical_edges_scope_tinvalid_body_idx",
+            &["scope", "t_invalid"][..],
+            "WHERE body IS NOT NULL AND t_invalid IS NOT NULL",
+        ),
+        ("canonical_edges_write_cursor_body_idx", &["write_cursor"][..], "WHERE body IS NOT NULL"),
     ] {
-        let exists: bool = conn
+        let sql: Option<String> = conn
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?1)",
-                [required_idx],
+                "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?1",
+                [idx_name],
                 |row| row.get(0),
             )
-            .map_err(|err| {
-                format!("Schema 42 post-verify failed checking index {required_idx}: {err}")
-            })?;
-        if !exists {
+            .optional()
+            .map_err(|err| format!("Schema 42 post-verify failed inspecting {idx_name}: {err}"))?;
+        let Some(sql) = sql else {
             return Err(format!(
-                "Schema 42 post-verify failed: missing required index {required_idx:?}"
+                "Schema 42 post-verify failed: missing required index {idx_name:?}"
+            ));
+        };
+        if !sql.contains(expected_where) {
+            return Err(format!(
+                "Schema 42 post-verify failed: {idx_name:?} SQL {sql:?} missing required predicate {expected_where:?}"
+            ));
+        }
+        let cols: Vec<String> = {
+            let mut stmt = conn
+                .prepare(&format!(
+                    "SELECT name FROM pragma_index_info('{idx_name}') ORDER BY seqno ASC"
+                ))
+                .map_err(|err| {
+                    format!(
+                        "Schema 42 post-verify failed reading pragma_index_info({idx_name}): {err}"
+                    )
+                })?;
+            let res = stmt
+                .query_map([], |row| row.get::<_, String>(0))
+                .map_err(|err| format!("Schema 42 post-verify failed querying index info: {err}"))?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(|err| {
+                    format!("Schema 42 post-verify failed collecting index info: {err}")
+                })?;
+            res
+        };
+        let actual_refs: Vec<&str> = cols.iter().map(String::as_str).collect();
+        if actual_refs.as_slice() != expected_cols {
+            return Err(format!(
+                "Schema 42 post-verify failed: {idx_name:?} columns {actual_refs:?} != expected {expected_cols:?}"
             ));
         }
     }
@@ -4536,6 +4593,12 @@ mod tests {
             msg_pre41.contains("fathomdb migrate --backup-dir"),
             "expected CLI upgrade guidance in pre-41 open error: {msg_pre41}"
         );
+        let msg_v41 =
+            EngineOpenError::IncompatibleSchemaVersion { seen: 41, supported: 42 }.to_string();
+        assert!(
+            msg_v41.contains("migrate = true") && msg_v41.contains("fathomdb migrate --backup-dir"),
+            "expected SDK opt-in + CLI upgrade guidance in 41->42 open error: {msg_v41}"
+        );
         let msg_v40 =
             EngineOpenError::IncompatibleSchemaVersion { seen: 39, supported: 40 }.to_string();
         assert_eq!(msg_v40, "database schema version 39 is incompatible with supported version 40");
@@ -4549,7 +4612,7 @@ mod tests {
 
     #[cfg(feature = "legacy-vec0-migrate")]
     #[test]
-    fn live_migration_chain_runner_upgrades_golden_37_and_40_to_41() {
+    fn live_migration_chain_runner_upgrades_golden_37_40_and_41_to_42() {
         crate::configure_runtime(crate::RuntimeSqliteMode::Performance).unwrap();
         let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
         for (name, start_ver) in [
@@ -5770,6 +5833,30 @@ mod tests {
         let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
         let golden41 = repo_root.join("dev/fixtures/golden-0.8.39-schema41.sqlite");
 
+        let assert_rolled_back_to_41 = |conn: &Connection, label: &str| {
+            let uv: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+            assert_eq!(uv, 41, "{label}: rolled back 41->42 must remain at user_version 41");
+            let has_ahc: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM pragma_table_info('_fathomdb_vector_chunks') WHERE name='active_head_count')",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(!has_ahc, "{label}: rolled back 41->42 must not leave partial DDL columns");
+            let has_from_id_idx: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name='canonical_edges_scope_from_id_idx')",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(
+                has_from_id_idx,
+                "{label}: rolled back 41->42 must preserve canonical_edges_scope_from_id_idx"
+            );
+        };
+
         // 1. Fault-injection rollback on 41 -> 42 leaves DB cleanly at user_version == 41.
         {
             let dir = tempfile::TempDir::new().unwrap();
@@ -5783,16 +5870,7 @@ mod tests {
                 .expect_err("fault hook must abort 41->42");
             assert_eq!(err.code, MigrateErrorCode::RollbackFailedOrDdlAborted);
             let conn = Connection::open(&db).unwrap();
-            let uv: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-            assert_eq!(uv, 41, "rolled back 41->42 must remain at user_version 41");
-            let has_ahc: bool = conn
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM pragma_table_info('_fathomdb_vector_chunks') WHERE name='active_head_count')",
-                    [],
-                    |r| r.get(0),
-                )
-                .unwrap();
-            assert!(!has_ahc, "rolled back 41->42 must not leave partial DDL columns");
+            assert_rolled_back_to_41(&conn, "fault-hook");
         }
 
         // 2. Corrupt active_mask trailing padding bit fails closed and rolls back to 41.
@@ -5822,8 +5900,7 @@ mod tests {
             assert_eq!(err.code, MigrateErrorCode::RollbackFailedOrDdlAborted);
             assert!(err.message.contains("trailing padding"), "{}", err.message);
             let conn = Connection::open(&db).unwrap();
-            let uv: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-            assert_eq!(uv, 41);
+            assert_rolled_back_to_41(&conn, "corrupt-mask");
         }
 
         // 3. Corrupt lifecycle_blob byte fails closed and rolls back to 41.
@@ -5853,8 +5930,7 @@ mod tests {
             assert_eq!(err.code, MigrateErrorCode::RollbackFailedOrDdlAborted);
             assert!(err.message.contains("invalid lifecycle_blob"), "{}", err.message);
             let conn = Connection::open(&db).unwrap();
-            let uv: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-            assert_eq!(uv, 41);
+            assert_rolled_back_to_41(&conn, "corrupt-lifecycle");
         }
 
         // 4. Clean 41 -> 42 upgrade backfills exact active_head_count & refreshes declaration_sha256,

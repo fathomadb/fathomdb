@@ -212,9 +212,12 @@ class CheckVersionPinsTests(unittest.TestCase):
             (repo / "docs/operations/index.md").write_text(
                 "Operations docs cover FathomDB **0.8.39**.\n"
                 "Before opening under `0.8.39`, run migrate.\n"
+                "Sentence-final plain under 0.8.39.\n"
+                "Sentence-final backtick under `0.8.39`.\n"
+                "Sentence-final rc under 0.8.39-rc.1.\n"
                 "Excluded from 0.8.39 qualification.\n"
                 "Historical range: Schema 41 under `0.8.36`–`0.8.39`; Schema 40 under `0.8.34`/`0.8.35`.\n"
-                "Historical range plain: 0.8.36–0.8.39.\n",
+                "Historical range plain: under 0.8.36–0.8.39.\n",
                 encoding="utf-8",
             )
             _git_add_all(repo)
@@ -241,9 +244,18 @@ class CheckVersionPinsTests(unittest.TestCase):
                     "qualification_version_pin",
                 },
             )
+            under_findings = [
+                item["found"]
+                for item in payload["findings"]
+                if item["kind"] == "under_version_pin"
+            ]
+            self.assertEqual(
+                under_findings,
+                ["0.8.39", "0.8.39", "0.8.39", "0.8.39-rc.1"],
+            )
             # Historical ranges (`0.8.36`–`0.8.39`, `0.8.34`/`0.8.35`, `0.8.36–0.8.39`)
             # must NOT trigger false positives.
-            self.assertEqual(len(payload["findings"]), 5)
+            self.assertEqual(len(payload["findings"]), 8)
 
     def test_real_repo_passes_on_current_main(self) -> None:
         proc = subprocess.run(

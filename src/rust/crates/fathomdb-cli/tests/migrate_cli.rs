@@ -991,6 +991,18 @@ fn migrate_golden_schema_41_to_42_cli_end_to_end() {
     let dir = TempDir::new().unwrap();
     let db = dir.path().join("golden41_e2e.sqlite");
     fs::copy(&fixture, &db).unwrap();
+    let pre_declaration_sha256: String = {
+        let conn = Connection::open(&db).unwrap();
+        conn.query_row(
+            "SELECT g.declaration_sha256 \
+             FROM _fathomdb_projection_generation_current c \
+             JOIN _fathomdb_projection_generations g ON g.generation_id = c.generation_id \
+             WHERE c.singleton = 1 AND g.role = 'serving'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
     let backup_dir = dir.path().join("backups_41");
 
     let (code, body) = run_cli_json(&[
@@ -1015,6 +1027,32 @@ fn migrate_golden_schema_41_to_42_cli_end_to_end() {
         let conn = Connection::open(&db).unwrap();
         let uv: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
         assert_eq!(uv, 42);
+        let vector_retention: String = conn
+            .query_row(
+                "SELECT vector_retention FROM _fathomdb_embedder_profiles WHERE profile = 'default'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(vector_retention, "all_revisions");
+        let edge_count: i64 =
+            conn.query_row("SELECT COUNT(*) FROM canonical_edges", [], |r| r.get(0)).unwrap();
+        assert_eq!(edge_count, 5, "all 5 golden Schema-41 canonical edges must survive 41->42");
+        let post_declaration_sha256: String = conn
+            .query_row(
+                "SELECT g.declaration_sha256 \
+                 FROM _fathomdb_projection_generation_current c \
+                 JOIN _fathomdb_projection_generations g ON g.generation_id = c.generation_id \
+                 WHERE c.singleton = 1 AND g.role = 'serving'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(post_declaration_sha256.len(), 64);
+        assert_ne!(
+            post_declaration_sha256, pre_declaration_sha256,
+            "serving declaration_sha256 must refresh to include Schema-42 vector_retention"
+        );
         let mut stmt = conn
             .prepare(
                 "SELECT kind, live_count, active_head_count FROM _fathomdb_vector_chunks ORDER BY chunk_id ASC",

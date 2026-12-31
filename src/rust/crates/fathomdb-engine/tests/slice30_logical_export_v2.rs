@@ -1699,3 +1699,172 @@ proptest! {
         prop_assert!(verify_ustar_archive_bytes(&flipped).is_err());
     }
 }
+
+#[test]
+fn slice10_logical_export_v2_vector_retention_roundtrip_and_validation() {
+    let dir = TempDir::new().unwrap();
+
+    // (a.1) Build a DB with vectors (`vec_count > 0`) and `vector_retention = 'active_only'`.
+    let db_with_vecs = dir.path().join("with_vecs.sqlite");
+    {
+        let eng = open_bge_scoped(&db_with_vecs, ScopePolicy::single("default"));
+        eng.configure_vector_kind_for_test("note").expect("enroll note vector kind");
+        eng.write(&[PreparedWrite::Node {
+            kind: "note".into(),
+            body: "active_only vector retention payload".into(),
+            source_id: SourceId::new("src:vr").unwrap(),
+            logical_id: Some("vr-1".into()),
+            state: InitialState::Active,
+            reason: None,
+            valid_from: None,
+            valid_until: None,
+            properties: None,
+        }])
+        .unwrap();
+        eng.drain(10_000).expect("drain vector projection");
+        eng.close().unwrap();
+    }
+    {
+        let conn = Connection::open(&db_with_vecs).unwrap();
+        let updated = conn
+            .execute(
+                "UPDATE _fathomdb_embedder_profiles SET vector_retention = 'active_only' WHERE profile = 'default'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(updated, 1);
+    }
+
+    // (a.2) Build a DB with embedder profile (`vec_count == 0`) and `vector_retention = 'active_only'`.
+    let db_empty_vecs = dir.path().join("empty_vecs.sqlite");
+    {
+        let eng = open_bge_scoped(&db_empty_vecs, ScopePolicy::single("default"));
+        eng.close().unwrap();
+    }
+    {
+        let conn = Connection::open(&db_empty_vecs).unwrap();
+        let updated = conn
+            .execute(
+                "UPDATE _fathomdb_embedder_profiles SET vector_retention = 'active_only' WHERE profile = 'default'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(updated, 1);
+    }
+
+    let arch_with_vecs = dir.path().join("arch_with_vecs");
+    let _exp_with = export_logical_archive_v2(
+        &db_with_vecs,
+        &arch_with_vecs,
+        LogicalExportV2Options { include_vectors: true, include_audit: false },
+    )
+    .expect("export with_vecs");
+    let mf_with: ManifestV2 =
+        decode_manifest_v2(&fs::read(arch_with_vecs.join("manifest.json")).unwrap()).unwrap();
+    let with_vec_count =
+        mf_with.files.iter().find(|f| f.path == "vectors.f32.bin").map_or(0, |f| f.row_count);
+    assert!(with_vec_count > 0, "expected non-empty exported vector rows");
+    assert_eq!(
+        mf_with.embedder_identity.as_ref().map(|id| id.vector_retention.as_str()),
+        Some("active_only")
+    );
+
+    let arch_empty_vecs = dir.path().join("arch_empty_vecs");
+    let _exp_empty = export_logical_archive_v2(
+        &db_empty_vecs,
+        &arch_empty_vecs,
+        LogicalExportV2Options { include_vectors: true, include_audit: false },
+    )
+    .expect("export empty_vecs");
+    let mf_empty: ManifestV2 =
+        decode_manifest_v2(&fs::read(arch_empty_vecs.join("manifest.json")).unwrap()).unwrap();
+    let empty_vec_count =
+        mf_empty.files.iter().find(|f| f.path == "vectors.f32.bin").map_or(0, |f| f.row_count);
+    assert_eq!(empty_vec_count, 0, "expected zero exported vector rows");
+    assert_eq!(
+        mf_empty.embedder_identity.as_ref().map(|id| id.vector_retention.as_str()),
+        Some("active_only")
+    );
+
+    let read_retention = |db_path: &Path| -> String {
+        let conn = Connection::open(db_path).unwrap();
+        conn.query_row(
+            "SELECT vector_retention FROM _fathomdb_embedder_profiles WHERE profile = 'default'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+
+    // Branch 1: `!reuse_vectors`
+    let imp_no_reuse = dir.path().join("imp_no_reuse.sqlite");
+    import_logical_archive_v2(
+        &arch_with_vecs,
+        &imp_no_reuse,
+        LogicalImportV2Options { reuse_vectors: false, ..LogicalImportV2Options::default() },
+    )
+    .expect("import !reuse_vectors");
+    assert_eq!(read_retention(&imp_no_reuse), "active_only");
+
+    // Branch 2: `reuse_vectors && vec_count == 0`
+    let imp_reuse_empty = dir.path().join("imp_reuse_empty.sqlite");
+    import_logical_archive_v2(
+        &arch_empty_vecs,
+        &imp_reuse_empty,
+        LogicalImportV2Options { reuse_vectors: true, ..LogicalImportV2Options::default() },
+    )
+    .expect("import reuse_vectors with vec_count == 0");
+    assert_eq!(read_retention(&imp_reuse_empty), "active_only");
+
+    // Branch 3: `reuse_vectors && vec_count > 0`
+    let imp_reuse_vecs = dir.path().join("imp_reuse_vecs.sqlite");
+    import_logical_archive_v2(
+        &arch_with_vecs,
+        &imp_reuse_vecs,
+        LogicalImportV2Options { reuse_vectors: true, ..LogicalImportV2Options::default() },
+    )
+    .expect("import reuse_vectors with vec_count > 0");
+    assert_eq!(read_retention(&imp_reuse_vecs), "active_only");
+
+    // (b) `validate_manifest_v2` rejects invalid `vector_retention` ("bogus") with `MalformedArchive`.
+    let bad_arch = dir.path().join("arch_bad_vr");
+    fs::create_dir(&bad_arch).unwrap();
+    for entry in fs::read_dir(&arch_with_vecs).unwrap() {
+        let entry = entry.unwrap();
+        fs::copy(entry.path(), bad_arch.join(entry.file_name())).unwrap();
+    }
+    let bad_mf_path = bad_arch.join("manifest.json");
+    let mut bad_val: serde_json::Value =
+        serde_json::from_slice(&fs::read(&bad_mf_path).unwrap()).unwrap();
+    bad_val["embedder_identity"]["vector_retention"] = serde_json::json!("bogus");
+    fs::write(&bad_mf_path, serde_json::to_vec_pretty(&bad_val).unwrap()).unwrap();
+    let bad_target = dir.path().join("imp_bad_vr.sqlite");
+    let bad_err = import_logical_archive_v2(
+        &bad_arch,
+        &bad_target,
+        LogicalImportV2Options { reuse_vectors: true, ..LogicalImportV2Options::default() },
+    )
+    .expect_err("bogus vector_retention must fail validation");
+    assert_eq!(bad_err.code, LogicalExportV2ErrorCode::MalformedArchive);
+    assert!(
+        bad_err.message.contains("vector_retention"),
+        "expected vector_retention in error message: {}",
+        bad_err.message
+    );
+    assert!(!bad_target.exists());
+    assert!(!PathBuf::from(format!("{}.lock", bad_target.display())).exists());
+    assert!(!PathBuf::from(format!("{}.import.part", bad_target.display())).exists());
+
+    // (c) Pre-42 `manifest.json` omitting `vector_retention` decodes cleanly under
+    // `#[serde(deny_unknown_fields)]` with default `"all_revisions"`.
+    let mut pre42_val: serde_json::Value =
+        serde_json::from_slice(&fs::read(arch_with_vecs.join("manifest.json")).unwrap()).unwrap();
+    pre42_val["embedder_identity"].as_object_mut().unwrap().remove("vector_retention");
+    let pre42_bytes = serde_json::to_vec(&pre42_val).unwrap();
+    let pre42_decoded = decode_manifest_v2(&pre42_bytes)
+        .expect("pre-42 manifest without vector_retention must decode");
+    assert_eq!(
+        pre42_decoded.embedder_identity.as_ref().map(|id| id.vector_retention.as_str()),
+        Some("all_revisions")
+    );
+}

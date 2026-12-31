@@ -109,8 +109,18 @@ mod embedding;
 mod erasure;
 mod erasure_maintenance;
 mod erasure_queue;
+#[cfg(any(test, feature = "test-hooks"))]
+#[doc(hidden)]
+pub use erasure::{
+    ERASURE_DELETE_EDGE_ARMS_SQL, ERASURE_TOUCHING_EDGES_SQL, ERASURE_TOUCHING_EDGE_CURSORS_SQL,
+};
 pub use erasure_maintenance::{
     ErasureMaintenance, ErasureServiceState, MaintenanceError, PhysicalErasurePolicy,
+};
+#[cfg(any(test, feature = "test-hooks"))]
+#[doc(hidden)]
+pub use erasure_queue::{
+    preview_deleted_logical_cursors_for_test, ERASURE_QUEUE_DELETED_LOGICAL_EDGES_SQL,
 };
 pub use erasure_queue::{
     CleanupResult, ErasureBlocker, ErasureLogicalState, ErasurePhase, ErasureStatus,

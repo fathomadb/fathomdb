@@ -608,6 +608,30 @@ impl Engine {
         Ok(result)
     }
 
+    /// Return the production query plan for `search_expand` BFS (`build_bfs_with_depth_sql`).
+    #[cfg(any(test, feature = "test-hooks"))]
+    #[doc(hidden)]
+    pub fn explain_bfs_with_depth_for_test(
+        &self,
+        root_logical_id: &str,
+        depth: u32,
+        include_superseded: bool,
+    ) -> Result<Vec<String>, EngineError> {
+        let _operation = self.ensure_open()?;
+        let scope_pred = self.scope_predicate();
+        let hop_scope = scope_pred.read_scopes().first().map(String::as_str).unwrap_or("");
+        let connection = self.connection.lock().map_err(|_| EngineError::Storage)?;
+        let connection = connection.as_ref().ok_or(EngineError::Closing)?;
+        crate::graph_expand::explain_bfs_with_depth_query(
+            connection,
+            root_logical_id,
+            depth,
+            hop_scope,
+            include_superseded,
+        )
+        .map_err(|_| EngineError::Storage)
+    }
+
     /// Return endpoint-index query plans used by graph expansion.
     #[cfg(any(test, feature = "test-hooks"))]
     #[doc(hidden)]

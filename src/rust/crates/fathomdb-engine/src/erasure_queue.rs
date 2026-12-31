@@ -503,6 +503,35 @@ fn by_key(
     Ok(Some(QueueResult::Accepted { ticket, logical_state: r.status.logical_state }))
 }
 
+/// Production SQL collecting touching edge cursors for `PhysicalErasureSelector::DeletedLogicalAllAtCut`.
+pub const ERASURE_QUEUE_DELETED_LOGICAL_EDGES_SQL: &str =
+    "SELECT write_cursor FROM canonical_edges INDEXED BY canonical_edges_scope_from_active_idx \
+      WHERE scope=?1 AND from_id=?2 AND superseded_at IS NULL \
+     UNION ALL \
+     SELECT write_cursor FROM canonical_edges INDEXED BY canonical_edges_scope_from_sup_kind_idx \
+      WHERE scope=?1 AND from_id=?2 AND superseded_at IS NOT NULL \
+     UNION ALL \
+     SELECT write_cursor FROM canonical_edges INDEXED BY canonical_edges_scope_to_active_idx \
+      WHERE scope=?1 AND to_id=?2 AND from_id!=?2 AND superseded_at IS NULL \
+     UNION ALL \
+     SELECT write_cursor FROM canonical_edges INDEXED BY canonical_edges_scope_to_sup_kind_idx \
+      WHERE scope=?1 AND to_id=?2 AND from_id!=?2 AND superseded_at IS NOT NULL";
+
+#[cfg(any(test, feature = "test-hooks"))]
+#[doc(hidden)]
+pub fn preview_deleted_logical_cursors_for_test(
+    c: &Connection,
+    scope_name: &str,
+    logical_id: &str,
+) -> Result<Vec<i64>, EngineError> {
+    let scope = preview(
+        c,
+        scope_name,
+        &PhysicalErasureSelector::DeletedLogicalAllAtCut { logical_id: logical_id.to_string() },
+    )?;
+    Ok(scope.cursors)
+}
+
 pub(crate) fn preview(
     c: &Connection,
     scope_name: &str,
@@ -537,17 +566,7 @@ pub(crate) fn preview(
             (
                 logical_id.as_str(),
                 "SELECT write_cursor FROM canonical_nodes WHERE scope=?1 AND logical_id=?2",
-                "SELECT write_cursor FROM canonical_edges INDEXED BY canonical_edges_scope_from_active_idx \
-                  WHERE scope=?1 AND from_id=?2 AND superseded_at IS NULL \
-                 UNION ALL \
-                 SELECT write_cursor FROM canonical_edges INDEXED BY canonical_edges_scope_from_sup_kind_idx \
-                  WHERE scope=?1 AND from_id=?2 AND superseded_at IS NOT NULL \
-                 UNION ALL \
-                 SELECT write_cursor FROM canonical_edges INDEXED BY canonical_edges_scope_to_active_idx \
-                  WHERE scope=?1 AND to_id=?2 AND from_id!=?2 AND superseded_at IS NULL \
-                 UNION ALL \
-                 SELECT write_cursor FROM canonical_edges INDEXED BY canonical_edges_scope_to_sup_kind_idx \
-                  WHERE scope=?1 AND to_id=?2 AND from_id!=?2 AND superseded_at IS NOT NULL",
+                ERASURE_QUEUE_DELETED_LOGICAL_EDGES_SQL,
             )
         }
     };

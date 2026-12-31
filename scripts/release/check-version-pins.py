@@ -109,7 +109,7 @@ TARGET_PIN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "under_version_pin",
         re.compile(
-            r"""\bunder\s+`?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)`?(?!`|[0-9A-Za-z.-]|\s*[–\-/])"""
+            r"""\bunder\s+`?(\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)`?(?!`|[0-9A-Za-z\-]|\.[0-9A-Za-z]|\s*[–\-/])"""
         ),
     ),
     (

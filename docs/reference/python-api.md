@@ -802,19 +802,21 @@ G5 — bounded BFS from `logical_id` over `canonical_edges` with keyset paginati
 - `direction` (`str`) — edge direction to follow: `"outgoing"` (from→to),
   `"incoming"` (to→from), or `"both"`.
 - `view` (`ReadView | None`) — optional validity/lifecycle `ReadView`.
-- `limit` (`int | None`) — optional page size (default `50`, bounded `1..=500`).
+- `limit` (`int | None`) — optional page size (default `50`, bounded `1..=250`).
 - `cursor` (`str | None`) — optional authenticated `fdbgc1.` (`<= 2,048 B`)
   continuation cursor from a prior `GraphNeighborsPageV1.next_cursor`.
 
-Returns a `GraphNeighborsPageV1` (`schema_version`, `nodes: list[NodeRecord]`,
+Returns a `GraphNeighborsPageV1` (`schema_version`, `nodes: tuple[NodeRecord, ...]`,
 `complete: bool`, `truncation_reason: str | None`, `next_cursor: str | None`)
 of reachable nodes within `depth` hops (root excluded). Edges with `t_invalid`
 in the past are silently skipped (valid-time filter). Returns an empty page
-(`nodes=[]`, `complete=True`, `next_cursor=None`) when the root has no
+(`nodes=()`, `complete=True`, `next_cursor=None`) when the root has no
 reachable neighbors.
 
-Raises `InvalidArgumentError` for depth > 3, an unrecognised direction, or an
-invalid/mismatched continuation cursor.
+Raises `InvalidArgumentError` for depth > 3, an out-of-range limit, or an
+unrecognised direction; raises `PageError` for an invalid or mismatched
+continuation cursor; and raises `FrozenReadError` on mid-pagination snapshot
+drift.
 
 ### `graph.search_expand(engine, query, depth, *, source_type=None, kind=None, created_after=None, status=None, search_limit=10, view=None) -> SearchExpandResult`
 

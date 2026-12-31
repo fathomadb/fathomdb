@@ -15,15 +15,16 @@ desc: Engineering design note defining how FathomDB manages on-disk SQLite schem
 
 ---
 
-## 1. Historical Pre-`0.8.34` Baseline (Schema `39`) & Current Schema `41` State
+## 1. Historical Pre-`0.8.34` Baseline (Schema `39`) & Current Schema `42` State
 
-> **Current state (`0.8.36` / `0.8.37`, `SCHEMA_VERSION = 41`):** All seven
+> **Current state (`0.8.40`, `SCHEMA_VERSION = 42`):** All seven
 > pre-`0.8.34` gaps cataloged below are **closed**. FathomDB ships
 > `MigrationChainRunner` (`37..=41 -> 42`, `40` `TABLE_MANIFEST` tables,
 > `_fathomdb_schema_migrations` audit ledger, `O_NOFOLLOW`/`FILE_ATTRIBUTE_REPARSE_POINT`
 > lock hardening, atomic `.part` backups, streaming `fathomdb.logical-export/v2`,
-> Rust-backed `scripts/agent-lint-migrations.sh`, `ADR-0.8.34 #104`, and
-> `ADR-0.8.36 #105` Path A vector storage with CLI-only `legacy-vec0-migrate`).
+> Rust-backed `scripts/agent-lint-migrations.sh`, `ADR-0.8.34 #104`,
+> `ADR-0.8.36 #105` Path A vector storage with CLI-only `legacy-vec0-migrate`,
+> and `ADR-0.8.40 #116`/`#117` additive Step `42` `S42-SCALE-RETENTION`).
 > The historical pre-`0.8.34` (Schema `39`) baseline below is preserved for
 > provenance.
 

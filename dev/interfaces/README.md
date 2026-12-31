@@ -42,6 +42,6 @@ loud warnings by `scripts/check-dev-hygiene.sh`.
 | Python SDK (`fathomdb`) | [`python.md`](python.md) | GIL/blocking rules, `TypedDict`/`@dataclass`, `.pyi` stub, `default-embedder` & `test-hooks` boundary |
 | TypeScript SDK (`fathomdb`) | [`typescript.md`](typescript.md) | Async Promise API, `camelCase`, `FathomDbError.code`, `bigint` 64-bit integers, `default-embedder` & `test-hooks` |
 | Operator CLI (`fathomdb`) | [`cli.md`](cli.md) | `doctor` (`23` verbs + 12-row `doctor gpu` matrix), `recover`, `migrate`, `export`, `import`, exit codes, JSON wrapping |
-| On-disk wire format | [`wire.md`](wire.md) | `SCHEMA_VERSION = 41`, `TABLE_MANIFEST` (`40` tables), `0x53 0x39` frozen trailers, token grammars |
+| On-disk wire format | [`wire.md`](wire.md) | `SCHEMA_VERSION = 42`, `TABLE_MANIFEST` (`40` tables), `0x53 0x39` frozen trailers, token grammars |
 | MCP server (`fathomdb-mcp`) | [`mcp.md`](mcp.md) | Launch, JSON config, `SC-01`–`SC-11` startup matrix, continuations, errors, embedded Rust `Adapter` API |
 | MCP tools & envelope | [`mcp-tools.md`](mcp-tools.md) | Common args, compact text grammar, field census, hints vocabulary, `7` read + `2` opt-in write tools |

@@ -1,0 +1,261 @@
+{
+  "schema_version": "release037.slice20.verification.v1",
+  "approval": "dev/steward/steward-ledger.jsonl seq-428",
+  "feature_commit": "c33b94b04092c59bf6d2a1298a3a011bb03678e6",
+  "integration_commit": "29d03190ed50086f81394270873d0455901171f7",
+  "reviewed_patch_sha256": "781a868af45bdf6556d7feb5a290d1d16778424a78cefd34ce422a245c077cad",
+  "independent_code_review": "APPROVE_NO_P0_P1_P2",
+  "scoped_results": {
+    "native_scorer": {
+      "passed": 26,
+      "log": "/tmp/fathomdb-037-s20-native-final.log"
+    },
+    "closed_codec_property": {
+      "passed": 1,
+      "log": "/tmp/fathomdb-037-s20-property-final.log"
+    },
+    "tokenizer": {
+      "passed": 7,
+      "log": "/tmp/fathomdb-037-s20-o1-tokenizer-green2.log"
+    },
+    "real_db_current_frozen_evidence_graph": {
+      "passed": 2,
+      "log": "/tmp/fathomdb-037-s20-o1-routes-green2.log"
+    },
+    "sdk_options": {
+      "passed": 1,
+      "log": "/tmp/fathomdb-037-s20-sdk-final.log"
+    },
+    "facade": {
+      "passed": 6,
+      "log": "/tmp/fathomdb-037-s20-facade-final.log"
+    },
+    "python_ce": {
+      "passed": 7,
+      "skipped": 0,
+      "log": "/tmp/fathomdb-037-s20-python-parity-green.log"
+    },
+    "python_frozen_surface": {
+      "passed": 4,
+      "log": "/tmp/fathomdb-037-s20-python-boundary-green2.log"
+    },
+    "typescript_ce_qualification": {
+      "passed": 7,
+      "skipped": 0,
+      "features": [
+        "default-embedder",
+        "default-reranker"
+      ],
+      "log": "/tmp/fathomdb-037-s20-ts-parity-green3.log"
+    },
+    "real_provider_long_body": "PASS_MECHANICAL_ONLY_900_LITERAL_TOKENS_TWO_PAIRS"
+  },
+  "all_feature_check": {
+    "status": "FAILED_HOST_PREREQUISITES_NOT_GREEN",
+    "log": "data/0.8.37/slice-20/verification/all-features-attempt.log",
+    "reasons": [
+      "objc2 Apple-platform-only dependency on Linux",
+      "nvcc executable absent"
+    ],
+    "log_sha256": "7669c427c5ddd8d9c44f6999af9b067c7315139b253b9fab42af16a619e24539"
+  },
+  "full_native_gate": {
+    "status": "PASS",
+    "candidate": "e485ed07105a5497dfbdd07ff5ff278ca0f18312",
+    "command": "./scripts/agent-verify.sh",
+    "exit": 0,
+    "elapsed_seconds": 1784.9442751089991,
+    "suite_counts": {
+      "registered": 70,
+      "passed": 68,
+      "failed": 0,
+      "skipped": 2,
+      "excluded": 0
+    },
+    "nonce": "agent-test-1595638",
+    "nonce_validation_exit": 0,
+    "report": "dev/plans/0.8.37/slice-20/full-verification.json",
+    "source_unchanged": true,
+    "new_gate_waiver": false
+  },
+  "quality_campaign": "NOT_STARTED_RESOURCE_LOCK_PENDING",
+  "default_changed": false,
+  "shipping_feature_policy_changed": false,
+  "artifact_note": "Child focused artifacts were explicitly dirty-delta qualifications; not a clean committed final artifact. Native gate must issue a fresh nonce-bound owned receipt.",
+  "stopped_attempts": [
+    {
+      "attempt": 1,
+      "status": "STOPPED_AFTER_FAST_FAILURE",
+      "cause": "Owned installed .36 control wrapper differed from current source; rebuilt canonically and exact two failed checks now pass",
+      "source_changed": false
+    },
+    {
+      "attempt": 2,
+      "status": "STOPPED_AFTER_DOC_HYGIENE_FAILURE",
+      "cause": "Task-created raw log under dev/plans triggers real-repository hygiene self-test",
+      "checker_or_test_changed": false
+    }
+  ],
+  "recovery_artifacts": [
+    {
+      "path": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-20/verification/fathomdb-037-s20-independent-full-verify.json",
+      "sha256": "292c77bea7437434406a8a25d9ec8f1917402416a424f1a51091adc4a4b79053"
+    },
+    {
+      "path": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-20/verification/fathomdb-037-s20-independent-full-verify.log",
+      "sha256": "80e1b8972996dfc5e0ae622942714b60ffc247521ca8304466fb94f3f9b62ea1"
+    },
+    {
+      "path": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-20/verification/fathomdb-037-s20-independent-full-verify-attempt2.json",
+      "sha256": "436c95006efa36e5a13ee3fcee41e9cabd9d64287c046b46b560b26ac6a5d99a"
+    },
+    {
+      "path": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-20/verification/fathomdb-037-s20-independent-full-verify-attempt2.log",
+      "sha256": "b79dfcffb4de0647fa078a31ed86dbf7107f650fd4621da8b88edf70f81560ca"
+    },
+    {
+      "path": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-20/verification/fathomdb-037-s20-root-wrapper-preflight.json",
+      "sha256": "7140da57c001543d2aa69964707881c9936661acfeb3ccff7d34d4bd479866d5"
+    },
+    {
+      "path": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-20/verification/fathomdb-037-s20-root-wrapper-regression.log",
+      "sha256": "a80cee8220ecc38db0d8f4c3c9a4c9950d246d5ed7169e9e191617413ff807fc"
+    },
+    {
+      "path": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-20/verification/fathomdb-037-s20-root-owned-build.log",
+      "sha256": "0a5b0f5e56e91128ef6eb8556d7849a4af9cc0f1e18a1f7d4717a9c79cc98920"
+    }
+  ],
+  "recovery_validation": {
+    "direct_hygiene_exit": 0,
+    "hygiene_self_test": {
+      "passed": 42,
+      "failed": 0
+    },
+    "complete_docs_plan_batch": {
+      "members": 13,
+      "exit": 0,
+      "log": "/tmp/fathomdb-037-s20-docs-recovery.log"
+    },
+    "markdown_exit": 0,
+    "release_state_views_exit": 0,
+    "independent_review": "dev/plans/0.8.37/slice-20/recovery-review.md"
+  },
+  "failed_aggregate_attempt3": {
+    "candidate": "8650332c7c8c8a0e802e0c8a21730acc9b3cbe80",
+    "exit": 1,
+    "elapsed_seconds": 2140.446,
+    "suites_passed": 67,
+    "suites_failed": 1,
+    "suites_skipped": 2,
+    "sole_failed_suite": "test-python",
+    "failure": "EARP catalog omitted new CE parameters",
+    "fresh_native_nonce_validated": true,
+    "raw_evidence": [
+      {
+        "path": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-20/verification/fathomdb-037-s20-independent-full-verify-attempt3.json",
+        "sha256": "4be773f2c11865a5a0f640a9c8db36ae7f0d629c516f3f7a4ceb0263cdb094a6"
+      },
+      {
+        "path": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-20/verification/fathomdb-037-s20-independent-full-verify-attempt3.log",
+        "sha256": "92cabbc8e4b57d1124c8b7c8eb8d16b4bb6a3251d45daf1209f489ce502b7528"
+      },
+      {
+        "path": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-20/verification/fathomdb-agent-test-python-1094177.log",
+        "sha256": "7c068c59eb5ff2d24234d415ee1640d5a2a28583d6ced7b830b19f8f0c78b2ef"
+      },
+      {
+        "path": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-20/verification/fathomdb-037-s20-independent-attempt3-python-receipt.json",
+        "sha256": "bb66cce131c0b5ede6d55a5f4a6dd2ab7575c3a4e9ba6cf9ba01fe3ff2529a0d"
+      },
+      {
+        "path": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-20/verification/fathomdb-037-s20-independent-attempt3-nonce-validation.log",
+        "sha256": "3769a781ae9c38ae8d89f0ea756ae4ca487e9bbf5d11f75793e49136fda9bdc6"
+      },
+      {
+        "path": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-20/verification/fathomdb-037-s20-independent-rust-scoped.json",
+        "sha256": "d3e337e34fe994279963cef1c7ae2d9a14fa8629bd98a6c2c57af6ed16bc7173"
+      },
+      {
+        "path": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-20/verification/fathomdb-037-s20-independent-low-core.log",
+        "sha256": "69926a365459ec35df4c761ddf490fee0cb07322f420fc21c18c1c599f896a12"
+      },
+      {
+        "path": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-20/verification/fathomdb-037-s20-independent-tokenizer.log",
+        "sha256": "8de5752c3b901c0a13043291e873564d157ee3473fde4390a64aa0049df8c4df"
+      }
+    ]
+  },
+  "earp_catalog_fix": {
+    "original_commit": "ae8e5344d64130dec00008c6589b956c17b36ce3",
+    "integration_commit": "c65229196f127da0bdb7a70285277b567e32458e",
+    "patch_sha256": "16560966eeadb687fd1613dbe7bad1c9eb66e672ad84103c87aafd1ee24cf4a2",
+    "independent_review": "dev/plans/0.8.37/slice-20/earp-fix-review.md",
+    "affected_tests_passed": 363,
+    "existing_opt_in_skips": 1,
+    "config_schema_or_runner_widened": false,
+    "original_coverage_oracle_changed": false,
+    "integration_record_review": "dev/plans/0.8.37/slice-20/earp-integration-review.md",
+    "metadata_markdown_state_hygiene_exit": 0
+  },
+  "native_scoped_proofs": "dev/plans/0.8.37/slice-20/native-scoped-verification.json",
+  "final_ce_napi": {
+    "status": "PASS",
+    "tests": 7,
+    "skipped": 0,
+    "report": "dev/plans/0.8.37/slice-20/ce-napi-verification.json",
+    "shipping_features_changed": false
+  },
+  "final_artifacts": [
+    {
+      "path": "data/0.8.37/slice-20/verification/fathomdb-037-s20-independent-full-verify-attempt4.json",
+      "sha256": "e827c4c34d19cecf4e1e9f23e356d55e387d5d8467d734a7edac4a80587061be"
+    },
+    {
+      "path": "data/0.8.37/slice-20/verification/fathomdb-037-s20-independent-full-verify-attempt4.log",
+      "sha256": "2a99f68d089f2857efa03f2648ff6c125534a30d0aa9532530cfa09dfc27ece9"
+    },
+    {
+      "path": "data/0.8.37/slice-20/verification/fathomdb-037-s20-independent-ce-napi.json",
+      "sha256": "6223e4add76cd3accea07ae6de071602a315ab382cfa4b5ae87c58ed1ce9866e"
+    },
+    {
+      "path": "data/0.8.37/slice-20/verification/fathomdb-037-s20-independent-attempt4-nonce-validation.log",
+      "sha256": "a3ceb6bf4457a2b6cf0bb06049737e35f855f5a991ba545e0ace2587885b1ddd"
+    },
+    {
+      "path": "data/0.8.37/slice-20/verification/fathomdb-037-s20-independent-attempt4-python-receipt.json",
+      "sha256": "e17e4c4c36318b8bb2f10640ecb7cfc919fa8d95a01681adbcf0b2ee0fa4b666"
+    },
+    {
+      "path": "data/0.8.37/slice-20/verification/fathomdb-037-s20-independent-attempt4-final-nonce-validation.log",
+      "sha256": "a3ceb6bf4457a2b6cf0bb06049737e35f855f5a991ba545e0ace2587885b1ddd"
+    },
+    {
+      "path": "data/0.8.37/slice-20/verification/fathomdb-037-s20-independent-ce-napi-tests.log",
+      "sha256": "882d5526f334dc06664860c895da9d86c68eb580e16148f4f247e62f2edb22c1"
+    },
+    {
+      "path": "data/0.8.37/slice-20/verification/fathomdb-037-s20-independent-ce-napi-build.log",
+      "sha256": "e64431ba0cd2b4a7205b09e91e6af125859c12a99882040a2bb8bd6a1f5dc53c"
+    },
+    {
+      "path": "data/0.8.37/slice-20/verification/fathomdb-037-s20-independent-ce-napi-loaded-artifact.log",
+      "sha256": "41121e62eed5b48e51faeb888567c04ca0dc3ca33785bd77c06305bdcf36a46e"
+    }
+  ],
+  "retained_nonce_module": {
+    "original_path": "/mnt/data/worktrees/fathomdb-0.8.37/src/python/fathomdb/_fathomdb.abi3.so",
+    "archive": "data/0.8.37/slice-20/verification/attempt4-python-1da521b3f81051e69b23b5f11dd461ebecc469dc0bac77faeaa73a7b5b46d825.abi3.so",
+    "sha256": "1da521b3f81051e69b23b5f11dd461ebecc469dc0bac77faeaa73a7b5b46d825"
+  },
+  "closure_scope": "MECHANICAL_CAPABILITY_COMPLETE_ON_LOCAL_RELEASE_BRANCH; QUALITY_AND_PLATFORM_QUALIFICATION_HELD",
+  "local_closure_review": "dev/plans/0.8.37/slice-20/closure-review.md",
+  "closure_scoped_checks": {
+    "markdown_exit": 0,
+    "release_state_views_exit": 0,
+    "dev_hygiene_exit": 0,
+    "state_regression_exit": 0,
+    "board_regression_exit": 0
+  }
+}

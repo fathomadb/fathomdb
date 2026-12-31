@@ -10,17 +10,28 @@ static FTS_WITNESS_ENV_LOCK: Mutex<()> = Mutex::new(());
 
 use fathomdb_embedder_api::{Embedder, EmbedderError, EmbedderIdentity, Vector};
 use fathomdb_engine::{
-    slice35_ranked_eligibility_sql_for_test, vector_phase1_sql_for_test, Engine, InitialState,
-    PreparedWrite, ProjectionRole, ProjectionSpec, PropertyComparisonOp, PropertyEntityClass,
-    PropertyPredicate, PropertyValue, ReadView, SearchFilter, SourceId, TraversalDirection,
+    preview_deleted_logical_cursors_for_test, slice35_ranked_eligibility_sql_for_test,
+    vector_phase1_sql_for_test, Engine, InitialState, PreparedWrite, ProjectionRole,
+    ProjectionSpec, PropertyComparisonOp, PropertyEntityClass, PropertyPredicate, PropertyValue,
+    ReadView, SearchFilter, SourceId, TraversalDirection, ERASURE_DELETE_EDGE_ARMS_SQL,
+    ERASURE_QUEUE_DELETED_LOGICAL_EDGES_SQL, ERASURE_TOUCHING_EDGES_SQL,
+    ERASURE_TOUCHING_EDGE_CURSORS_SQL,
 };
 use fathomdb_schema::SQLITE_SUFFIX;
-use rusqlite::Connection;
+use rusqlite::{params, Connection};
 use tempfile::TempDir;
 
 fn explain(conn: &Connection, sql: &str) -> Vec<String> {
     let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).expect("prepare explain");
     stmt.query_map([], |r| r.get::<_, String>(3))
+        .expect("query explain")
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .expect("collect explain")
+}
+
+fn explain_with_scope_id(conn: &Connection, sql: &str, scope: &str, id: &str) -> Vec<String> {
+    let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).expect("prepare explain");
+    stmt.query_map(params![scope, id], |r| r.get::<_, String>(3))
         .expect("query explain")
         .collect::<rusqlite::Result<Vec<_>>>()
         .expect("collect explain")
@@ -1438,7 +1449,7 @@ fn schema42_erasure_and_queue_edge_queries_seek_partial_indexes_pre_and_post_ana
         ])
         .unwrap();
 
-    // Verify all 4 engine erasure SQL queries (erasure.rs:1074, 1131, 1309 and erasure_queue.rs:535)
+    // Verify all 4 engine erasure production SQL constants (erasure.rs and erasure_queue.rs)
     // seek partial indexes with ZERO SCAN canonical_edges both before AND after ANALYZE.
     let conn = Connection::open(&path).unwrap();
     let expected_indexes = [
@@ -1447,62 +1458,20 @@ fn schema42_erasure_and_queue_edge_queries_seek_partial_indexes_pre_and_post_ana
         "canonical_edges_scope_to_active_idx",
         "canonical_edges_scope_to_sup_kind_idx",
     ];
-    let touching_sql = "SELECT EXISTS(\
-        SELECT 1 FROM canonical_edges INDEXED BY canonical_edges_scope_from_active_idx \
-         WHERE scope='' AND from_id='n-target' AND superseded_at IS NULL \
-        UNION ALL \
-        SELECT 1 FROM canonical_edges INDEXED BY canonical_edges_scope_from_sup_kind_idx \
-         WHERE scope='' AND from_id='n-target' AND superseded_at IS NOT NULL \
-        UNION ALL \
-        SELECT 1 FROM canonical_edges INDEXED BY canonical_edges_scope_to_active_idx \
-         WHERE scope='' AND to_id='n-target' AND superseded_at IS NULL \
-        UNION ALL \
-        SELECT 1 FROM canonical_edges INDEXED BY canonical_edges_scope_to_sup_kind_idx \
-         WHERE scope='' AND to_id='n-target' AND superseded_at IS NOT NULL\
-    )";
-    let edge_cursors_sql = "SELECT write_cursor FROM canonical_edges INDEXED BY canonical_edges_scope_from_active_idx \
-         WHERE scope='' AND from_id='n-target' AND superseded_at IS NULL \
-        UNION ALL \
-        SELECT write_cursor FROM canonical_edges INDEXED BY canonical_edges_scope_from_sup_kind_idx \
-         WHERE scope='' AND from_id='n-target' AND superseded_at IS NOT NULL \
-        UNION ALL \
-        SELECT write_cursor FROM canonical_edges INDEXED BY canonical_edges_scope_to_active_idx \
-         WHERE scope='' AND to_id='n-target' AND from_id!='n-target' AND superseded_at IS NULL \
-        UNION ALL \
-        SELECT write_cursor FROM canonical_edges INDEXED BY canonical_edges_scope_to_sup_kind_idx \
-         WHERE scope='' AND to_id='n-target' AND from_id!='n-target' AND superseded_at IS NOT NULL";
-    let delete_arms = [
-        (
-            "canonical_edges_scope_from_active_idx",
-            "DELETE FROM canonical_edges INDEXED BY canonical_edges_scope_from_active_idx \
-             WHERE scope='' AND from_id='n-target' AND superseded_at IS NULL",
-        ),
-        (
-            "canonical_edges_scope_from_sup_kind_idx",
-            "DELETE FROM canonical_edges INDEXED BY canonical_edges_scope_from_sup_kind_idx \
-             WHERE scope='' AND from_id='n-target' AND superseded_at IS NOT NULL",
-        ),
-        (
-            "canonical_edges_scope_to_active_idx",
-            "DELETE FROM canonical_edges INDEXED BY canonical_edges_scope_to_active_idx \
-             WHERE scope='' AND to_id='n-target' AND from_id!='n-target' AND superseded_at IS NULL",
-        ),
-        (
-            "canonical_edges_scope_to_sup_kind_idx",
-            "DELETE FROM canonical_edges INDEXED BY canonical_edges_scope_to_sup_kind_idx \
-             WHERE scope='' AND to_id='n-target' AND from_id!='n-target' AND superseded_at IS NOT NULL",
-        ),
-    ];
 
     for phase in ["pre-ANALYZE", "post-ANALYZE"] {
         if phase == "post-ANALYZE" {
             conn.execute_batch("ANALYZE;").unwrap();
         }
         for (label, sql) in [
-            ("erasure::touching", touching_sql),
-            ("erasure::edge_cursors / erasure_queue::DeletedLogicalAllAtCut", edge_cursors_sql),
+            ("erasure::ERASURE_TOUCHING_EDGES_SQL", ERASURE_TOUCHING_EDGES_SQL),
+            ("erasure::ERASURE_TOUCHING_EDGE_CURSORS_SQL", ERASURE_TOUCHING_EDGE_CURSORS_SQL),
+            (
+                "erasure_queue::ERASURE_QUEUE_DELETED_LOGICAL_EDGES_SQL",
+                ERASURE_QUEUE_DELETED_LOGICAL_EDGES_SQL,
+            ),
         ] {
-            let plan = explain(&conn, sql);
+            let plan = explain_with_scope_id(&conn, sql, "", "n-target");
             assert!(
                 !plan.iter().any(|l| l.contains("SCAN canonical_edges")),
                 "{phase} {label} must not SCAN canonical_edges:\n{}",
@@ -1512,8 +1481,8 @@ fn schema42_erasure_and_queue_edge_queries_seek_partial_indexes_pre_and_post_ana
                 assert_uses_index(&plan, idx);
             }
         }
-        for (idx, sql) in delete_arms {
-            let plan = explain(&conn, sql);
+        for (idx, sql) in ERASURE_DELETE_EDGE_ARMS_SQL {
+            let plan = explain_with_scope_id(&conn, sql, "", "n-target");
             assert!(
                 !plan.iter().any(|l| l.contains("SCAN canonical_edges")),
                 "{phase} DELETE ({idx}) must not SCAN canonical_edges:\n{}",
@@ -1523,9 +1492,47 @@ fn schema42_erasure_and_queue_edge_queries_seek_partial_indexes_pre_and_post_ana
         }
     }
 
-    // Functional purge verification: purging n-target removes all 6 touching edge revisions
-    // (active + superseded outgoing, incoming, AND self-loop) while leaving bg edges intact.
+    // Functional preview + purge verification: after transitioning n-target to Deleted,
+    // `erasure_queue::preview` on `DeletedLogicalAllAtCut` must return the exact node +
+    // all 6 touching edge revision cursors (active + superseded outgoing, incoming, AND
+    // self-loop) with zero duplicates and zero background edges.
     engine.transition("n-target", LifecycleState::Deleted, Some("test-purge".to_string())).unwrap();
+
+    let mut expected_preview_cursors: Vec<i64> = {
+        let mut out = Vec::new();
+        let mut n_stmt = conn
+            .prepare(
+                "SELECT write_cursor FROM canonical_nodes WHERE scope='' AND logical_id='n-target'",
+            )
+            .unwrap();
+        for row in n_stmt.query_map([], |r| r.get::<_, i64>(0)).unwrap() {
+            out.push(row.unwrap());
+        }
+        let mut e_stmt = conn
+            .prepare(
+                "SELECT write_cursor FROM canonical_edges WHERE scope='' AND (from_id='n-target' OR to_id='n-target')",
+            )
+            .unwrap();
+        let mut edge_count = 0usize;
+        for row in e_stmt.query_map([], |r| r.get::<_, i64>(0)).unwrap() {
+            out.push(row.unwrap());
+            edge_count += 1;
+        }
+        assert_eq!(
+            edge_count, 6,
+            "fixture must contain 6 touching edge revisions (active+sup out/in/self)"
+        );
+        out.sort_unstable();
+        out
+    };
+    let preview_cursors = preview_deleted_logical_cursors_for_test(&conn, "", "n-target")
+        .expect("erasure_queue::preview DeletedLogicalAllAtCut must succeed");
+    expected_preview_cursors.dedup();
+    assert_eq!(
+        preview_cursors, expected_preview_cursors,
+        "erasure_queue::preview must match exact node + active/superseded/self-loop edge cursors"
+    );
+
     engine.purge("n-target").unwrap();
     engine.close().unwrap();
 
@@ -1544,4 +1551,120 @@ fn schema42_erasure_and_queue_edge_queries_seek_partial_indexes_pre_and_post_ana
         .query_row("SELECT COUNT(*) FROM canonical_edges WHERE scope=''", [], |r| r.get(0))
         .unwrap();
     assert_eq!(remaining_bg_edges, 39, "unrelated edges must survive purge");
+}
+
+#[test]
+fn schema42_traversal_bfs_both_and_superseded_seek_partial_indexes_pre_and_post_analyze() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join(format!("qp-schema42-traversal{SQLITE_SUFFIX}"));
+    {
+        let opened = Engine::open(&path).expect("open");
+        let engine = opened.engine;
+        let mut nodes = Vec::new();
+        for idx in 0..40 {
+            nodes.push(PreparedWrite::Node {
+                kind: "note".into(),
+                body: format!("traversal node {idx}"),
+                source_id: SourceId::new("src:trav").unwrap(),
+                logical_id: Some(format!("tn-{idx}")),
+                state: InitialState::Active,
+                reason: None,
+                valid_from: None,
+                valid_until: None,
+                properties: None,
+            });
+        }
+        engine.write(&nodes).unwrap();
+
+        let mut edges = Vec::new();
+        for idx in 1..40 {
+            edges.push(PreparedWrite::Edge {
+                kind: "links".into(),
+                from: format!("tn-{}", idx - 1),
+                to: format!("tn-{idx}"),
+                source_id: SourceId::new("src:trav").unwrap(),
+                logical_id: Some(format!("te-{idx}")),
+                body: Some(format!("v1 edge {idx}")),
+                t_valid: None,
+                t_invalid: None,
+                confidence: None,
+                extractor_model_id: None,
+                temporal_fallback: None,
+                properties: None,
+            });
+        }
+        engine.write(&edges).unwrap();
+
+        // Supersede a slice of edges so both active and superseded partial indexes are populated.
+        let sup_edges: Vec<PreparedWrite> = (1..=10)
+            .map(|idx| PreparedWrite::Edge {
+                kind: "links".into(),
+                from: format!("tn-{}", idx - 1),
+                to: format!("tn-{idx}"),
+                source_id: SourceId::new("src:trav").unwrap(),
+                logical_id: Some(format!("te-{idx}")),
+                body: Some(format!("v2 edge {idx}")),
+                t_valid: None,
+                t_invalid: None,
+                confidence: None,
+                extractor_model_id: None,
+                temporal_fallback: None,
+                properties: None,
+            })
+            .collect();
+        engine.write(&sup_edges).unwrap();
+        engine.close().unwrap();
+    }
+
+    for phase in ["pre-ANALYZE", "post-ANALYZE"] {
+        if phase == "post-ANALYZE" {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch("ANALYZE;").unwrap();
+        }
+        let engine = Engine::open(&path).expect("reopen").engine;
+
+        // 1. build_bfs_sql (graph_neighbors depth=2, TraversalDirection::Both)
+        let bfs_both = engine
+            .explain_graph_neighbors_for_test("tn-5", 2, TraversalDirection::Both)
+            .expect("explain graph_neighbors depth=2 Both");
+        assert!(
+            !bfs_both.iter().any(|l| l.contains("SCAN canonical_edges") || l.contains("SCAN e")),
+            "{phase} build_bfs_sql(Both) must not SCAN canonical_edges:\n{}",
+            bfs_both.join("\n")
+        );
+        assert_uses_index(&bfs_both, "canonical_edges_scope_from_active_idx");
+        assert_uses_index(&bfs_both, "canonical_edges_scope_to_active_idx");
+
+        // 2. build_bfs_with_depth_sql (include_superseded = false)
+        let bfs_active = engine
+            .explain_bfs_with_depth_for_test("tn-5", 2, false)
+            .expect("explain build_bfs_with_depth_sql active");
+        assert!(
+            !bfs_active.iter().any(|l| l.contains("SCAN canonical_edges") || l.contains("SCAN e")),
+            "{phase} build_bfs_with_depth_sql(active) must not SCAN canonical_edges:\n{}",
+            bfs_active.join("\n")
+        );
+        assert_uses_index(&bfs_active, "canonical_edges_scope_from_active_idx");
+        assert_uses_index(&bfs_active, "canonical_edges_scope_to_active_idx");
+
+        // 3. build_bfs_with_depth_sql (include_superseded = true)
+        let bfs_sup = engine
+            .explain_bfs_with_depth_for_test("tn-5", 2, true)
+            .expect("explain build_bfs_with_depth_sql superseded");
+        assert!(
+            !bfs_sup.iter().any(|l| l.contains("SCAN canonical_edges") || l.contains("SCAN e")),
+            "{phase} build_bfs_with_depth_sql(include_superseded=true) must not SCAN canonical_edges:\n{}",
+            bfs_sup.join("\n")
+        );
+        for idx in [
+            "canonical_edges_scope_from_active_idx",
+            "canonical_edges_scope_from_sup_kind_idx",
+            "canonical_edges_scope_to_active_idx",
+            "canonical_edges_scope_to_sup_kind_idx",
+        ] {
+            assert_uses_index(&bfs_sup, idx);
+        }
+
+        engine.close().unwrap();
+    }
 }

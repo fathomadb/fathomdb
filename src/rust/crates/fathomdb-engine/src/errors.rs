@@ -279,6 +279,11 @@ impl Display for EngineOpenError {
                         f,
                         "database schema version {seen} is incompatible with supported version {supported}; use `fathomdb migrate --backup-dir <dir> <db_path>` to upgrade pre-41 databases"
                     )
+                } else if *seen == 41 && *supported >= 42 {
+                    write!(
+                        f,
+                        "database schema version {seen} is incompatible with supported version {supported}; reopen with `migrate = true` (with `migrate_backup_dir`) or run `fathomdb migrate --backup-dir <dir> <db_path>` to upgrade"
+                    )
                 } else {
                     write!(
                         f,

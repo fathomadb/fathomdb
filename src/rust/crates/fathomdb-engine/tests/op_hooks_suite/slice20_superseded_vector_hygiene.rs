@@ -9,12 +9,13 @@ use std::sync::{Arc, Barrier};
 use fathomdb_embedder_api::{Embedder, EmbedderError, EmbedderIdentity, Vector};
 use fathomdb_engine::{
     compact_offline, export_logical_archive_v2, import_logical_archive_v2,
-    inspect_data_plane_integrity, CeSearchOptions, CollapseOptions, DataPlaneIntegrityCheckV1,
-    DataPlaneIntegrityFindingCodeV1, DataPlaneIntegrityRequestV1, EmbedderChoice, Engine,
-    EngineConfig, EngineConfigurationError, EngineOpenError, GraphArmOptions, InitialState,
-    LogicalExportV2Options, LogicalImportV2Options, PreparedWrite, ProjectionRole, ProjectionSpec,
-    ProjectionVector, PropertyEntityClass, PropertyValue, ReadView, SearchFilter,
-    SoftFallbackBranch, SourceId, TestEmbedderChoice, VectorRetentionMode,
+    inspect_data_plane_integrity, ArtifactRevisionId, CeSearchOptions, CheckIntegrityOpts,
+    CollapseOptions, DataPlaneIntegrityCheckV1, DataPlaneIntegrityFindingCodeV1,
+    DataPlaneIntegrityRequestV1, EmbedderChoice, Engine, EngineConfig, EngineConfigurationError,
+    EngineOpenError, GraphArmOptions, InitialState, LogicalExportV2Options, LogicalImportV2Options,
+    PreparedWrite, ProjectionRole, ProjectionSpec, ProjectionVector, PropertyEntityClass,
+    PropertyValue, ProvenancedNodeV1, ReadView, SearchFilter, Section, SoftFallbackBranch,
+    SourceId, SourceVersionId, TestEmbedderChoice, VectorRetentionMode, WriteProvenanceV1,
 };
 use fathomdb_schema::SQLITE_SUFFIX;
 use tempfile::TempDir;
@@ -1061,5 +1062,511 @@ fn s20_p1_disabled_optimization_differential_oracle() {
                 b.score
             );
         }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct NamedDeterministicEmbedder {
+    name: String,
+    inner: DeterministicEmbedder,
+}
+
+impl NamedDeterministicEmbedder {
+    fn new(name: &str, dim: u32) -> Self {
+        Self { name: name.to_string(), inner: DeterministicEmbedder::new(dim) }
+    }
+
+    fn call_count(&self) -> usize {
+        self.inner.call_count()
+    }
+
+    fn reset_calls(&self) {
+        self.inner.reset_calls();
+    }
+}
+
+impl Embedder for NamedDeterministicEmbedder {
+    fn identity(&self) -> EmbedderIdentity {
+        EmbedderIdentity::new(self.name.clone(), "rev-1", self.inner.dim)
+    }
+
+    fn embed(&self, text: &str) -> Result<Vector, EmbedderError> {
+        self.inner.embed(text)
+    }
+}
+
+fn read_f32_vec(path: &Path, rowid: u64) -> Vec<f32> {
+    let conn = rusqlite::Connection::open(path).unwrap();
+    let blob: Vec<u8> = conn
+        .query_row(
+            "SELECT embedding FROM _fathomdb_vector_f32 WHERE rowid = ?1",
+            [rowid as i64],
+            |r| r.get(0),
+        )
+        .unwrap();
+    blob.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
+}
+
+#[test]
+fn s20_p3_unchanged_body_metadata_updates_reuse_with_zero_embed_calls() {
+    let dir = TempDir::new().unwrap();
+    let path = db_path(&dir, "p3_reuse_core");
+    let det = Arc::new(DeterministicEmbedder::new(8));
+    let emb: Arc<dyn Embedder> = det.clone();
+
+    let opened = Engine::open_with_embedder_for_test(&path, Arc::clone(&emb)).unwrap();
+    opened
+        .engine
+        .configure_projections(
+            &[
+                ProjectionSpec {
+                    name: "tag".into(),
+                    roles: BTreeSet::from([ProjectionRole::Filterable]),
+                    source: None,
+                    fts: None,
+                    vector: None,
+                    entity_class: PropertyEntityClass::Node,
+                },
+                ProjectionSpec {
+                    name: "body".into(),
+                    roles: BTreeSet::from([ProjectionRole::Searchable]),
+                    source: None,
+                    fts: None,
+                    vector: Some(ProjectionVector {
+                        embedder: None,
+                        dense_readiness: None,
+                        kinds: Some(vec!["doc".into()]),
+                    }),
+                    entity_class: PropertyEntityClass::Node,
+                },
+            ],
+            &[],
+        )
+        .unwrap();
+
+    // Write v1 and drain so v1's embedding is durably committed.
+    let mut p1 = BTreeMap::new();
+    p1.insert("tag".to_string(), PropertyValue::String("v1".to_string()));
+    let c1 = opened
+        .engine
+        .write(&[PreparedWrite::Node {
+            kind: "doc".to_string(),
+            body: "unchanged metadata reuse body".to_string(),
+            source_id: SourceId::new("test:s20:v1").unwrap(),
+            logical_id: Some("doc-p3".to_string()),
+            state: InitialState::Active,
+            reason: Some("initial".to_string()),
+            valid_from: Some(100),
+            valid_until: Some(500),
+            properties: Some(p1),
+        }])
+        .unwrap()
+        .cursor;
+    opened.engine.drain(10_000).unwrap();
+    assert_eq!(det.call_count(), 1, "initial write must embed once");
+    let vec_v1 = read_f32_vec(&path, c1);
+
+    // 1. Metadata-only update (properties, valid_from/valid_until with Some(2000) -> 1999, reason).
+    det.reset_calls();
+    let mut p2 = BTreeMap::new();
+    p2.insert("tag".to_string(), PropertyValue::String("v2".to_string()));
+    let c2 = opened
+        .engine
+        .write(&[PreparedWrite::Node {
+            kind: "doc".to_string(),
+            body: "unchanged metadata reuse body".to_string(),
+            source_id: SourceId::new("test:s20:v2").unwrap(),
+            logical_id: Some("doc-p3".to_string()),
+            state: InitialState::Active,
+            reason: Some("updated-meta".to_string()),
+            valid_from: Some(150),
+            valid_until: Some(2000),
+            properties: Some(p2),
+        }])
+        .unwrap()
+        .cursor;
+    // Immediately ready WITHOUT calling drain()!
+    assert_eq!(det.call_count(), 0, "P3 metadata-only update must invoke 0 .embed() calls");
+    let st = opened.engine.read_projection_generation_status().unwrap();
+    assert_eq!(st.pending_count, 0, "reused write must be immediately terminal/ready");
+    assert_eq!(st.failed_count, 0);
+    let vec_v2 = read_f32_vec(&path, c2);
+    let max_l2 = vec_v1.iter().zip(vec_v2.iter()).map(|(a, b)| (a - b).powi(2)).sum::<f32>().sqrt();
+    assert_eq!(max_l2, 0.0, "reused embedding must match prior f32 bit-for-bit");
+
+    // VisibilityCoalescingGuard delta + fresh attrs: filtered vector search immediately matches tag='v2'!
+    let mut f_v2 = SearchFilter::default();
+    f_v2.kind = Some("doc".into());
+    f_v2.attributes = vec![("tag".to_string(), "v2".to_string())];
+    let hits_v2 = opened
+        .engine
+        .search_reranked_view_with_ce_options(
+            "unchanged metadata reuse body",
+            Some(f_v2.clone()),
+            0,
+            false,
+            0.5,
+            10,
+            false,
+            &ReadView { valid_as_of: Some(1999), ..ReadView::default() },
+            10,
+            None,
+            &GraphArmOptions::default(),
+            false,
+            &CeSearchOptions::default(),
+            None,
+        )
+        .unwrap();
+    assert!(
+        hits_v2.results.iter().any(|h| h.write_cursor == c2),
+        "reused node must immediately be searchable under updated filterable attr and valid_until-1"
+    );
+    // Out-of-window check at t=2000 (exclusive valid_until).
+    let hits_oob = opened
+        .engine
+        .search_reranked_view_with_ce_options(
+            "unchanged metadata reuse body",
+            Some(f_v2),
+            0,
+            false,
+            0.5,
+            10,
+            false,
+            &ReadView { valid_as_of: Some(2000), ..ReadView::default() },
+            10,
+            None,
+            &GraphArmOptions::default(),
+            false,
+            &CeSearchOptions::default(),
+            None,
+        )
+        .unwrap();
+    assert!(
+        hits_oob.results.iter().all(|h| h.write_cursor != c2),
+        "exclusive valid_until=2000 must exclude c2 at effective_at=2000"
+    );
+
+    // 2. Pending state + valid_until = Some(i64::MIN) edge case: lifecycle == 1, active_head_count stays exact!
+    det.reset_calls();
+    let c3 = opened
+        .engine
+        .write(&[PreparedWrite::Node {
+            kind: "doc".to_string(),
+            body: "unchanged metadata reuse body".to_string(),
+            source_id: SourceId::new("test:s20:v2").unwrap(),
+            logical_id: Some("doc-p3".to_string()),
+            state: InitialState::Pending,
+            reason: Some("pending-check".to_string()),
+            valid_from: None,
+            valid_until: Some(i64::MIN),
+            properties: None,
+        }])
+        .unwrap()
+        .cursor;
+    assert_eq!(det.call_count(), 0, "Pending metadata update must reuse with 0 embeds");
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let active_heads: i64 = conn
+            .query_row(
+                "SELECT COALESCE(SUM(active_head_count), 0) FROM _fathomdb_vector_chunks",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(active_heads, 0, "Pending head must NOT increment active_head_count");
+    }
+
+    // 3. Chained v3 -> v4 -> v5 inside ONE write() batch (back to Active): 0 embeds!
+    let mut p4 = BTreeMap::new();
+    p4.insert("tag".to_string(), PropertyValue::String("v4".to_string()));
+    let mut p5 = BTreeMap::new();
+    p5.insert("tag".to_string(), PropertyValue::String("v5".to_string()));
+    let batch_res = opened
+        .engine
+        .write(&[
+            PreparedWrite::Node {
+                kind: "doc".to_string(),
+                body: "unchanged metadata reuse body".to_string(),
+                source_id: SourceId::new("test:s20:v2").unwrap(),
+                logical_id: Some("doc-p3".to_string()),
+                state: InitialState::Active,
+                reason: Some("chain-4".to_string()),
+                valid_from: None,
+                valid_until: None,
+                properties: Some(p4),
+            },
+            PreparedWrite::Node {
+                kind: "doc".to_string(),
+                body: "unchanged metadata reuse body".to_string(),
+                source_id: SourceId::new("test:s20:v2").unwrap(),
+                logical_id: Some("doc-p3".to_string()),
+                state: InitialState::Active,
+                reason: Some("chain-5".to_string()),
+                valid_from: None,
+                valid_until: None,
+                properties: Some(p5),
+            },
+        ])
+        .unwrap();
+    let c5 = batch_res.cursor;
+    assert!(c5 > c3);
+    assert_eq!(det.call_count(), 0, "chained in-batch v3->v4->v5 must reuse with 0 embeds");
+    assert_eq!(opened.engine.read_projection_generation_status().unwrap().pending_count, 0);
+
+    // 4. PreparedWrite::ProvenancedNode metadata-only reuse: 0 embeds!
+    let c6 = opened
+        .engine
+        .write(&[PreparedWrite::ProvenancedNode(ProvenancedNodeV1 {
+            kind: "doc".to_string(),
+            body: "unchanged metadata reuse body".to_string(),
+            source_id: SourceId::new("test:s20:v2").unwrap(),
+            logical_id: Some("doc-p3".to_string()),
+            state: InitialState::Active,
+            reason: Some("provenanced-meta".to_string()),
+            valid_from: None,
+            valid_until: None,
+            properties: None,
+            provenance: WriteProvenanceV1::canonical(
+                ArtifactRevisionId::new("rev:s20:p3:6").unwrap(),
+                SourceVersionId::new("sv:s20:p3:6").unwrap(),
+            ),
+        })])
+        .unwrap()
+        .cursor;
+    assert!(c6 > c5);
+    assert_eq!(det.call_count(), 0, "ProvenancedNode metadata update must reuse with 0 embeds");
+    assert_eq!(opened.engine.read_projection_generation_status().unwrap().pending_count, 0);
+    assert_eq!(read_f32_vec(&path, c6), vec_v1);
+
+    // 5. Erase v1's source: v6 (reused) remains completely intact, 0 DPI findings!
+    opened.engine.erase_source("test:s20:v1").unwrap();
+    assert_eq!(read_f32_vec(&path, c6), vec_v1);
+    opened.engine.close().unwrap();
+    assert_dpi_clean(&path);
+
+    // 6. Bin1Sq8F32 SQ8 recomputation parity on reuse (quant_factors_blob IS NULL, integrity clean).
+    let sq8_path = db_path(&dir, "p3_sq8_reuse");
+    let det_sq8 = Arc::new(DeterministicEmbedder::new(8));
+    {
+        let opened = Engine::open_with_embedder_for_test(&sq8_path, det_sq8.clone()).unwrap();
+        det_sq8.reset_calls();
+        opened.engine.configure_vector_kind_for_test("doc").unwrap();
+        opened.engine.close().unwrap();
+    }
+    {
+        let conn = rusqlite::Connection::open(&sq8_path).unwrap();
+        conn.execute(
+            "UPDATE _fathomdb_embedder_profiles SET quant_mode = 'bin1_sq8_f32' WHERE profile = 'default'",
+            [],
+        )
+        .unwrap();
+    }
+    {
+        let opened = Engine::open_with_embedder_for_test(&sq8_path, det_sq8.clone()).unwrap();
+        det_sq8.reset_calls();
+        opened.engine.write(&[node_write("doc", "sq8-1", "sq8 parity body", None)]).unwrap();
+        opened.engine.drain(10_000).unwrap();
+        assert_eq!(det_sq8.call_count(), 1);
+        det_sq8.reset_calls();
+
+        let mut props = BTreeMap::new();
+        props.insert("note".to_string(), PropertyValue::String("meta-only".to_string()));
+        opened.engine.write(&[node_write("doc", "sq8-1", "sq8 parity body", Some(props))]).unwrap();
+        assert_eq!(det_sq8.call_count(), 0, "Bin1Sq8F32 reuse must invoke 0 embeds");
+        assert_eq!(opened.engine.read_projection_generation_status().unwrap().pending_count, 0);
+        let integrity = opened.engine.check_integrity(CheckIntegrityOpts { full: true }).unwrap();
+        assert_eq!(
+            integrity.physical,
+            Section::Clean,
+            "physical integrity on Bin1Sq8F32: {integrity:?}"
+        );
+        assert_eq!(
+            integrity.logical,
+            Section::Clean,
+            "logical integrity on Bin1Sq8F32: {integrity:?}"
+        );
+        assert_eq!(
+            integrity.semantic,
+            Section::Clean,
+            "semantic integrity on Bin1Sq8F32: {integrity:?}"
+        );
+        opened.engine.close().unwrap();
+    }
+    {
+        let conn = rusqlite::Connection::open(&sq8_path).unwrap();
+        let (chunk_id, row_count, bin_blob, qf_null): (i64, i64, Vec<u8>, bool) = conn
+            .query_row(
+                "SELECT chunk_id, row_count, bin_blob, quant_factors_blob IS NULL FROM _fathomdb_vector_chunks LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(row_count, 2, "v1 + reused v2 must occupy 2 slots in the Bin1Sq8F32 chunk");
+        assert!(qf_null, "quant_factors_blob must stay NULL under Bin1Sq8F32");
+        let bin_per_row = bin_blob.len() / (row_count as usize);
+        assert_eq!(
+            &bin_blob[..bin_per_row],
+            &bin_blob[bin_per_row..2 * bin_per_row],
+            "Bin1Sq8F32 binary codes for reused v2 must match v1 bit-for-bit"
+        );
+        let sq8_blob: Vec<u8> = conn
+            .query_row(
+                "SELECT sq8_blob FROM _fathomdb_vector_chunk_sq8 WHERE chunk_id = ?1",
+                [chunk_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let sq8_per_row = sq8_blob.len() / (row_count as usize);
+        assert!(sq8_per_row >= 8, "Bin1Sq8F32 sq8_blob must store per-row SQ8 codes");
+        assert_eq!(
+            &sq8_blob[..sq8_per_row],
+            &sq8_blob[sq8_per_row..2 * sq8_per_row],
+            "Bin1Sq8F32 SQ8 codes for reused v2 must match v1 bit-for-bit"
+        );
+    }
+    assert_dpi_clean(&sq8_path);
+}
+
+#[test]
+fn s20_p3_edge_guards_and_p2_active_only_interaction() {
+    let dir = TempDir::new().unwrap();
+
+    // Guard 1: Mean-centering embedder (`fathomdb-bge-small-en-v1.5`) with mean_vec IS NULL (< 256 docs)
+    // MUST fall back to .embed(); once mean_vec is populated, reuse activates!
+    {
+        let path = db_path(&dir, "p3_guard_mean_center");
+        let bge = Arc::new(NamedDeterministicEmbedder::new("fathomdb-bge-small-en-v1.5", 8));
+        let opened = Engine::open_with_embedder_for_test(&path, bge.clone()).unwrap();
+        opened.engine.configure_vector_kind_for_test("doc").unwrap();
+        opened.engine.write(&[node_write("doc", "mc-1", "mean center body", None)]).unwrap();
+        opened.engine.drain(10_000).unwrap();
+        assert_eq!(bge.call_count(), 1);
+
+        // mean_vec is still NULL -> MUST NOT reuse!
+        bge.reset_calls();
+        let mut props = BTreeMap::new();
+        props.insert("k".to_string(), PropertyValue::String("v2".to_string()));
+        opened.engine.write(&[node_write("doc", "mc-1", "mean center body", Some(props))]).unwrap();
+        opened.engine.drain(10_000).unwrap();
+        assert_eq!(
+            bge.call_count(),
+            1,
+            "Guard 1: mean-centering profile with mean_vec IS NULL must fall back to .embed()"
+        );
+        opened.engine.close().unwrap();
+
+        // Populate mean_vec, reopen, and confirm reuse now activates with 0 embeds!
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            let zero_mean: Vec<u8> =
+                vec![0.0_f32; 8].into_iter().flat_map(f32::to_le_bytes).collect();
+            conn.execute(
+                "UPDATE _fathomdb_embedder_profiles SET mean_vec = ?1 WHERE profile = 'default'",
+                [zero_mean],
+            )
+            .unwrap();
+        }
+        let opened = Engine::open_with_embedder_for_test(&path, bge.clone()).unwrap();
+        bge.reset_calls();
+        let mut props3 = BTreeMap::new();
+        props3.insert("k".to_string(), PropertyValue::String("v3".to_string()));
+        opened
+            .engine
+            .write(&[node_write("doc", "mc-1", "mean center body", Some(props3))])
+            .unwrap();
+        assert_eq!(
+            bge.call_count(),
+            0,
+            "once mean_vec is pinned, metadata-only update must reuse with 0 embeds"
+        );
+        assert_eq!(opened.engine.read_projection_generation_status().unwrap().pending_count, 0);
+        opened.engine.close().unwrap();
+        assert_dpi_clean(&path);
+    }
+
+    // Guard 2: old.kind != new.kind, 1-byte body mutation, uncommitted prior vector -> all fall back!
+    {
+        let path = db_path(&dir, "p3_guard_mismatch");
+        let det = Arc::new(DeterministicEmbedder::new(8));
+        let opened = Engine::open_with_embedder_for_test(&path, det.clone()).unwrap();
+        opened.engine.configure_vector_kind_for_test("doc").unwrap();
+        opened.engine.configure_vector_kind_for_test("note").unwrap();
+        opened.engine.write(&[node_write("doc", "g2", "alpha body", None)]).unwrap();
+        opened.engine.drain(10_000).unwrap();
+
+        // 2a: kind change doc -> note with identical body MUST fall back to .embed()!
+        det.reset_calls();
+        opened.engine.write(&[node_write("note", "g2", "alpha body", None)]).unwrap();
+        opened.engine.drain(10_000).unwrap();
+        assert_eq!(det.call_count(), 1, "Guard 2a: kind change must fall back to .embed()");
+
+        // 2b: 1-byte body mutation MUST fall back to .embed()!
+        det.reset_calls();
+        opened.engine.write(&[node_write("note", "g2", "alpha bodz", None)]).unwrap();
+        opened.engine.drain(10_000).unwrap();
+        assert_eq!(det.call_count(), 1, "Guard 2b: 1-byte body change must fall back to .embed()");
+        opened.engine.close().unwrap();
+
+        // 2c: uncommitted prior vector (EmbedderChoice::None) MUST NOT reuse!
+        let path_uncommitted = db_path(&dir, "p3_guard_uncommitted");
+        let opened_none =
+            Engine::open_with_choice(&path_uncommitted, EmbedderChoice::None).unwrap();
+        opened_none.engine.configure_vector_kind_for_test("doc").unwrap();
+        opened_none.engine.write(&[node_write("doc", "u1", "pending body", None)]).unwrap();
+        let mut p2 = BTreeMap::new();
+        p2.insert("k".to_string(), PropertyValue::String("v2".to_string()));
+        opened_none.engine.write(&[node_write("doc", "u1", "pending body", Some(p2))]).unwrap();
+        let st = opened_none.engine.read_projection_generation_status().unwrap();
+        assert_eq!(st.pending_count, 2, "uncommitted prior vector must not trigger reuse");
+        opened_none.engine.close().unwrap();
+        assert_dpi_clean(&path_uncommitted);
+    }
+
+    // Guard 3: P3 + P2 ActiveOnly read-before-delete (single + chained batch) -> 0 embeds,
+    // prior slots retired, new slot exact, 0 DPI findings!
+    {
+        let path = db_path(&dir, "p3_plus_p2_active_only");
+        let det = Arc::new(DeterministicEmbedder::new(8));
+        let cfg = EngineConfig::default().with_vector_retention(VectorRetentionMode::ActiveOnly);
+        let opened = open_with_emb_and_cfg(&path, det.clone(), cfg).unwrap();
+        opened.engine.configure_vector_kind_for_test("doc").unwrap();
+        let c1 = opened
+            .engine
+            .write(&[node_write("doc", "p2p3", "active only reuse body", None)])
+            .unwrap()
+            .cursor;
+        opened.engine.drain(10_000).unwrap();
+        assert_eq!(det.call_count(), 1);
+        let vec_v1 = read_f32_vec(&path, c1);
+
+        det.reset_calls();
+        let mut p2 = BTreeMap::new();
+        p2.insert("step".to_string(), PropertyValue::String("2".to_string()));
+        let mut p3 = BTreeMap::new();
+        p3.insert("step".to_string(), PropertyValue::String("3".to_string()));
+        let c3 = opened
+            .engine
+            .write(&[
+                node_write("doc", "p2p3", "active only reuse body", Some(p2)),
+                node_write("doc", "p2p3", "active only reuse body", Some(p3)),
+            ])
+            .unwrap()
+            .cursor;
+        assert_eq!(
+            det.call_count(),
+            0,
+            "Guard 3: P3+P2 ActiveOnly read-before-delete must reuse with 0 embeds even in chained batch"
+        );
+        assert_eq!(opened.engine.read_projection_generation_status().unwrap().pending_count, 0);
+        assert_eq!(read_f32_vec(&path, c3), vec_v1);
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            let live_vecs: i64 = conn
+                .query_row("SELECT COUNT(*) FROM _fathomdb_vector_rows", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(live_vecs, 1, "P2 ActiveOnly must have retired v1 and v2 vector slots");
+        }
+        opened.engine.close().unwrap();
+        assert_dpi_clean(&path);
     }
 }

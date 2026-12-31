@@ -1424,6 +1424,7 @@ pub(crate) fn apply_batch_in_transaction(
                 },
                 WritePlan::Node,
             ) => {
+                let mut reused_vector: Option<ReusedNodeVector> = None;
                 if let Some(logical_id) = logical_id {
                     let prior_entries: Vec<(i64, Option<String>)> =
                         if let Some(ref mut node_map) = node_active_by_logical_id {
@@ -1468,6 +1469,17 @@ pub(crate) fn apply_batch_in_transaction(
                         edge_active_by_triple = None;
                     }
                     if !prior_entries.is_empty() {
+                        // P3 (ADR-0.8.40): inspect & extract reusable unchanged-body vector
+                        // strictly BEFORE marking the prior revision superseded or retiring
+                        // its vector slot under `VectorRetentionMode::ActiveOnly` (read-before-delete).
+                        reused_vector = try_extract_reusable_node_vector(
+                            tx,
+                            scope,
+                            &prior_entries,
+                            kind,
+                            body,
+                            &mut vector_kind_cache,
+                        )?;
                         if track_delta {
                             delta_destructive = true;
                             for (sc, cached_kind) in &prior_entries {
@@ -1548,6 +1560,35 @@ pub(crate) fn apply_batch_in_transaction(
                         .or_default()
                         .push((cursor as i64, kind.clone()));
                 }
+                let reused_applied = if let Some(reused) = reused_vector {
+                    write_reused_node_vector_on_tx(
+                        tx,
+                        scope,
+                        cursor,
+                        kind,
+                        body,
+                        *state,
+                        *valid_from,
+                        *valid_until,
+                        properties.as_ref(),
+                        projection_registry,
+                        &reused,
+                    )?;
+                    if track_delta {
+                        delta_global_struct = true;
+                        delta_vector_ready_kinds
+                            .entry((scope.to_string(), kind.clone()))
+                            .and_modify(|c| *c = (*c).max(cursor))
+                            .or_insert(cursor);
+                        delta_vector_ready_all
+                            .entry(scope.to_string())
+                            .and_modify(|c| *c = (*c).max(cursor))
+                            .or_insert(cursor);
+                    }
+                    true
+                } else {
+                    false
+                };
                 project_canonical_node_row(
                     tx,
                     cursor,
@@ -1560,9 +1601,9 @@ pub(crate) fn apply_batch_in_transaction(
                     projection_registry,
                     Some(&mut batch_fts_dirty),
                     Some(&mut vector_kind_cache),
-                    pending_terminals.as_mut(),
+                    if reused_applied { None } else { pending_terminals.as_mut() },
                     pending_node_attrs.as_mut(),
-                    false,
+                    reused_applied,
                 )?;
                 if track_delta {
                     let kind_ref = match original_write {
@@ -1985,6 +2026,231 @@ pub(crate) fn apply_batch_in_transaction(
     }
 
     Ok((dangling_edge_endpoints, unstranded, closure_ids))
+}
+
+struct ReusedNodeVector {
+    embedding: Vec<f32>,
+    byte_end: Option<i64>,
+    source_type: String,
+}
+
+/// P3 (`ADR-0.8.40`): verify all 5 mandatory edge guards and extract the prior
+/// revision's decoded `f32` embedding before the prior revision is marked
+/// superseded (and before `ActiveOnly` retires its vector slot).
+fn try_extract_reusable_node_vector(
+    tx: &Connection,
+    scope: &str,
+    prior_entries: &[(i64, Option<String>)],
+    new_kind: &str,
+    new_body: &str,
+    vector_kind_cache: &mut std::collections::HashMap<String, bool>,
+) -> rusqlite::Result<Option<ReusedNodeVector>> {
+    if prior_entries.len() != 1 {
+        return Ok(None);
+    }
+    let prior_cursor = prior_entries[0].0;
+    if prior_cursor <= 0 {
+        return Ok(None);
+    }
+    let is_indexed = if let Some(&cached) = vector_kind_cache.get(new_kind) {
+        cached
+    } else {
+        let indexed = kind_is_vector_indexed(tx, new_kind).unwrap_or(false);
+        vector_kind_cache.insert(new_kind.to_string(), indexed);
+        indexed
+    };
+    if !is_indexed {
+        return Ok(None);
+    }
+    let Ok(expected_source_type) = vector_storage::resolve_source_type_on(tx, new_kind) else {
+        return Ok(None);
+    };
+
+    // Guard 1: default profile must exist and, if it requires mean-centering, must already
+    // have a pinned `mean_vec` so reuse cannot starve the <256-doc MeanAccumulator.
+    let profile: Option<(String, String, i64, Option<Vec<u8>>)> = tx
+        .prepare_cached(
+            "SELECT name, revision, dimension, mean_vec \
+             FROM _fathomdb_embedder_profiles WHERE profile = 'default'",
+        )?
+        .query_row([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))
+        .optional()?;
+    let Some((name, revision, dimension, mean_vec)) = profile else {
+        return Ok(None);
+    };
+    let Ok(dim_u32) = u32::try_from(dimension) else {
+        return Ok(None);
+    };
+    if dim_u32 == 0 {
+        return Ok(None);
+    }
+    let identity = fathomdb_embedder_api::EmbedderIdentity::new(name, revision, dim_u32);
+    if crate::mean::identity_requires_mean_centering(&identity) && mean_vec.is_none() {
+        return Ok(None);
+    }
+
+    // Guard 2: exact kind, body, row_kind, settled terminal, 4-table physical identity,
+    // and single-window span match on the prior cursor.
+    let prior_node: Option<(String, String, String)> = tx
+        .prepare_cached(
+            "SELECT kind, body, row_kind FROM canonical_nodes \
+             WHERE scope = ?1 AND write_cursor = ?2",
+        )?
+        .query_row(params![scope, prior_cursor], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .optional()?;
+    let Some((prior_kind, prior_body, prior_row_kind)) = prior_node else {
+        return Ok(None);
+    };
+    if prior_kind != new_kind || prior_body != new_body || prior_row_kind != RowKind::Leaf.as_str()
+    {
+        return Ok(None);
+    }
+    let prior_terminal: Option<String> = tx
+        .prepare_cached("SELECT state FROM _fathomdb_projection_terminal WHERE write_cursor = ?1")?
+        .query_row([prior_cursor], |row| row.get(0))
+        .optional()?;
+    if prior_terminal.as_deref() != Some("up_to_date") {
+        return Ok(None);
+    }
+
+    let (vr_count, vr_rowid, vr_kind): (i64, Option<i64>, Option<String>) = tx
+        .prepare_cached(
+            "SELECT COUNT(*), MIN(rowid), MIN(kind) FROM _fathomdb_vector_rows \
+             WHERE write_cursor = ?1",
+        )?
+        .query_row([prior_cursor], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+    if vr_count != 1 || vr_rowid != Some(prior_cursor) || vr_kind.as_deref() != Some(new_kind) {
+        return Ok(None);
+    }
+
+    let body_len_i64 = i64::try_from(new_body.len()).unwrap_or(-1);
+    let (span_count, span_vr, span_win, span_start, span_end, span_body_len): (
+        i64,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+    ) = tx
+        .prepare_cached(
+            "SELECT COUNT(*), MIN(vector_rowid), MIN(window_number), MIN(byte_start), \
+                    MIN(byte_end), MIN(body_length) \
+             FROM _fathomdb_vector_spans WHERE write_cursor = ?1",
+        )?
+        .query_row([prior_cursor], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?))
+        })?;
+    if span_count != 1
+        || span_vr != Some(prior_cursor)
+        || span_win != Some(0)
+        || span_start != Some(0)
+        || span_body_len != Some(body_len_i64)
+        || span_end.is_some_and(|be| be < 0 || be > body_len_i64)
+    {
+        return Ok(None);
+    }
+
+    let loc_meta: Option<(String, String, String)> = tx
+        .prepare_cached(
+            "SELECT vc.scope, vc.kind, vc.source_type \
+             FROM _fathomdb_vector_row_loc vrl \
+             JOIN _fathomdb_vector_chunks vc ON vc.chunk_id = vrl.chunk_id \
+             WHERE vrl.rowid = ?1",
+        )?
+        .query_row([prior_cursor], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .optional()?;
+    let Some((vc_scope, vc_kind, vc_source_type)) = loc_meta else {
+        return Ok(None);
+    };
+    if vc_scope != scope || vc_kind != new_kind || vc_source_type != expected_source_type.as_ref() {
+        return Ok(None);
+    }
+
+    let emb_blob: Option<Vec<u8>> = tx
+        .prepare_cached("SELECT embedding FROM _fathomdb_vector_f32 WHERE rowid = ?1")?
+        .query_row([prior_cursor], |row| row.get(0))
+        .optional()?;
+    let Some(emb_blob) = emb_blob else {
+        return Ok(None);
+    };
+    if emb_blob.len() != (dim_u32 as usize).saturating_mul(4) {
+        return Ok(None);
+    }
+    let embedding = decode_vector_blob(&emb_blob);
+    if embedding.iter().any(|v| !v.is_finite()) {
+        return Ok(None);
+    }
+
+    Ok(Some(ReusedNodeVector {
+        embedding,
+        byte_end: span_end,
+        source_type: expected_source_type.into_owned(),
+    }))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_reused_node_vector_on_tx(
+    tx: &Connection,
+    scope: &str,
+    cursor: u64,
+    kind: &str,
+    body: &str,
+    state: InitialState,
+    valid_from: Option<i64>,
+    valid_until: Option<i64>,
+    properties: Option<&PropertyMap>,
+    projection_registry: Option<&BTreeMap<(crate::PropertyEntityClass, String), StoredProjection>>,
+    reused: &ReusedNodeVector,
+) -> rusqlite::Result<()> {
+    let cursor_i64 = i64::try_from(cursor).map_err(|_| rusqlite::Error::InvalidQuery)?;
+    let body_len_i64 = i64::try_from(body.len()).map_err(|_| rusqlite::Error::InvalidQuery)?;
+    let now_unix =
+        SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
+    let lifecycle: u8 = if matches!(state, InitialState::Active) { 0 } else { 1 };
+    let (valid_from_bound, valid_until_bound) =
+        vector_storage::vector_validity_bounds(valid_from, valid_until);
+    let attr_owned: Vec<(String, String)> = match projection_registry {
+        Some(reg) => crate::projection_registry::extract_vector_attrs_for_node_with_registry(
+            reg, body, properties,
+        ),
+        None => Vec::new(),
+    };
+    let attr_refs: Vec<(&str, &str)> =
+        attr_owned.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+
+    tx.prepare_cached(
+        "INSERT INTO _fathomdb_vector_rows(rowid, kind, write_cursor) VALUES(?1, ?2, ?3)",
+    )?
+    .execute(params![cursor_i64, kind, cursor_i64])?;
+    tx.prepare_cached(
+        "INSERT INTO _fathomdb_vector_spans(\
+         vector_rowid, write_cursor, window_number, byte_start, byte_end, body_length) \
+         VALUES(?1, ?1, 0, 0, ?2, ?3)",
+    )?
+    .execute(params![cursor_i64, reused.byte_end, body_len_i64])?;
+
+    let item = crate::packed_vector::PackedVecItem {
+        rowid: cursor_i64,
+        vector: &reused.embedding,
+        lifecycle,
+        valid_from: valid_from_bound,
+        valid_until: valid_until_bound,
+        created_at: now_unix,
+        status: "",
+        attrs: attr_refs.as_slice(),
+    };
+    crate::packed_vector::PackedVectorStore::upsert_batch_with_source_type_on_conn(
+        tx,
+        scope,
+        kind,
+        &reused.source_type,
+        &[item],
+    )
+    .map_err(|err| match err {
+        crate::packed_vector::PackedVecError::Sqlite(e) => e,
+        _ => rusqlite::Error::InvalidQuery,
+    })?;
+    Ok(())
 }
 
 fn validate_strict_batch_edge_endpoints(

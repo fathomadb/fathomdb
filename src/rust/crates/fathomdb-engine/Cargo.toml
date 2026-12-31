@@ -459,3 +459,7 @@ required-features = ["operator", "test-hooks"]
 [[test]]
 name = "slice75_feature_gates"
 required-features = ["operator", "test-hooks", "default-embedder", "tracing-spans"]
+
+[[test]]
+name = "slice30_high_scale_graph_and_ops"
+required-features = ["operator", "test-hooks"]

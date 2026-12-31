@@ -1,4 +1,5 @@
 use crate::fusion::RankedHit;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use crate::dependency_closure;
@@ -223,191 +224,305 @@ LIMIT ?{limit_idx}"
     )
 }
 
-/// Build the multi-hop (`depth = 2..=3`) BFS CTE SQL for `graph_neighbors`,
-/// with `LIMIT 2501` (`cte_cap + 1`) saturation probe and `LEFT JOIN` sentinel.
-fn build_bfs_sql(
+/// Build the indexed per-hop edge step SQL for the bounded iterative Rust BFS
+/// engine (`graph_neighbors` `depth = 2..=3` and `search_expand` `depth >= 1`).
+///
+/// Positional parameters:
+///   `?1` — current `scope`
+///   `?2` — current `logical_id`
+///   `?3` — edge validity instant (`edge_now`)
+///
+/// Retains table alias `e` and locks explicit partial edge indexes via
+/// `INDEXED BY` so neither pre- nor post-`ANALYZE` can fall back to `SCAN`.
+fn build_bfs_step_edges_sql(
     direction: TraversalDirection,
+    include_superseded_edges: bool,
     view: &ReadView,
-    scope: &ScopePredicate,
-    after: Option<(u32, &str, &str)>,
-    limit_plus_1: usize,
-    binds: &mut Vec<rusqlite::types::Value>,
 ) -> String {
-    let cte_cap_probe = GRAPH_BFS_CTE_CAP + 1;
-
-    const NOW_IDX: usize = 3;
-    const EDGE_NOW_IDX: usize = 4;
-
-    let (edge_where, target_expr) = match direction {
-        TraversalDirection::Outgoing => (
-            "e.scope = t.scope AND e.from_id = t.logical_id AND e.superseded_at IS NULL",
-            "e.to_id",
-        ),
-        TraversalDirection::Incoming => (
-            "e.scope = t.scope AND e.to_id = t.logical_id AND e.superseded_at IS NULL",
-            "e.from_id",
-        ),
-        TraversalDirection::Both => (
-            "((e.scope = t.scope AND e.from_id = t.logical_id AND e.superseded_at IS NULL) \
-              OR (e.scope = t.scope AND e.to_id = t.logical_id AND e.superseded_at IS NULL))",
-            "CASE WHEN e.from_id = t.logical_id THEN e.to_id ELSE e.from_id END",
-        ),
-    };
-
-    let anchor_node = view.node_sql("n", NOW_IDX);
-    let next_node = view.node_sql("next_n", NOW_IDX);
-    let projection_node = view.node_sql("n", NOW_IDX);
+    const EDGE_NOW_IDX: usize = 3;
     let edge_valid = edge_validity_sql_for_view("e", EDGE_NOW_IDX, view);
-    let mut anchor_scope_sql = String::new();
-    scope.append_sql_values("n.scope", &mut anchor_scope_sql, binds);
-
-    let keyset_sql = if let Some((after_depth, after_id, after_scope)) = after {
-        binds.push(rusqlite::types::Value::Integer(i64::from(after_depth)));
-        let d_idx = binds.len();
-        binds.push(rusqlite::types::Value::Text(after_id.to_string()));
-        let id_idx = binds.len();
-        binds.push(rusqlite::types::Value::Text(after_scope.to_string()));
-        let s_idx = binds.len();
-        format!(
-            " AND (min_depth > ?{d_idx} OR (min_depth = ?{d_idx} AND (logical_id > ?{id_idx} OR (logical_id = ?{id_idx} AND scope > ?{s_idx}))))"
-        )
+    let out_active = format!(
+        "SELECT e.to_id FROM canonical_edges e INDEXED BY canonical_edges_scope_from_active_idx \
+         WHERE e.scope = ?1 AND e.from_id = ?2 AND e.superseded_at IS NULL AND ?3 IS NOT NULL{edge_valid}"
+    );
+    let in_active = format!(
+        "SELECT e.from_id FROM canonical_edges e INDEXED BY canonical_edges_scope_to_active_idx \
+         WHERE e.scope = ?1 AND e.to_id = ?2 AND e.superseded_at IS NULL AND ?3 IS NOT NULL{edge_valid}"
+    );
+    if include_superseded_edges {
+        let out_sup = format!(
+            "SELECT e.to_id FROM canonical_edges e INDEXED BY canonical_edges_scope_from_sup_kind_idx \
+             WHERE e.scope = ?1 AND e.from_id = ?2 AND e.superseded_at IS NOT NULL AND ?3 IS NOT NULL{edge_valid}"
+        );
+        let in_sup = format!(
+            "SELECT e.from_id FROM canonical_edges e INDEXED BY canonical_edges_scope_to_sup_kind_idx \
+             WHERE e.scope = ?1 AND e.to_id = ?2 AND e.superseded_at IS NOT NULL AND ?3 IS NOT NULL{edge_valid}"
+        );
+        match direction {
+            TraversalDirection::Outgoing => format!("{out_active} UNION ALL {out_sup}"),
+            TraversalDirection::Incoming => format!("{in_active} UNION ALL {in_sup}"),
+            TraversalDirection::Both => {
+                format!("{out_active} UNION ALL {out_sup} UNION ALL {in_active} UNION ALL {in_sup}")
+            }
+        }
     } else {
-        String::new()
-    };
-
-    binds.push(rusqlite::types::Value::Integer(limit_plus_1 as i64));
-    let limit_idx = binds.len();
-
-    format!(
-        "WITH RECURSIVE
-  traversal(scope, logical_id, depth, visited) AS (
-    SELECT DISTINCT n.scope, n.logical_id, 0, char(30) || hex(n.scope) || char(31) || n.logical_id || char(30)
-    FROM canonical_nodes n
-    WHERE n.logical_id = ?1 AND ({anchor_scope_sql}){anchor_node}
-    UNION ALL
-    SELECT t.scope, {target_expr}, t.depth + 1, t.visited || hex(t.scope) || char(31) || {target_expr} || char(30)
-    FROM traversal t
-    CROSS JOIN canonical_edges e
-    WHERE t.depth < ?2
-      AND {edge_where}{edge_valid}
-      AND EXISTS (
-        SELECT 1 FROM canonical_nodes next_n
-        WHERE next_n.scope = e.scope AND next_n.logical_id = {target_expr}{next_node}
-      )
-      AND instr(t.visited, char(30) || hex(t.scope) || char(31) || {target_expr} || char(30)) = 0
-    LIMIT {cte_cap_probe}
-  ),
-  cte_meta(cte_rows) AS (
-    SELECT COUNT(*) FROM traversal
-  ),
-  reached(scope, logical_id, min_depth) AS (
-    SELECT scope, logical_id, MIN(depth)
-    FROM traversal
-    WHERE logical_id != ?1
-    GROUP BY scope, logical_id
-  ),
-  ranked AS (
-    SELECT n.logical_id, n.kind, n.body, n.write_cursor, n.properties, n.scope, r.min_depth,
-      ROW_NUMBER() OVER (PARTITION BY n.scope, n.logical_id ORDER BY n.write_cursor DESC) AS rev_rank
-    FROM reached r
-    JOIN canonical_nodes n ON n.scope = r.scope AND n.logical_id = r.logical_id
-    WHERE 1=1{projection_node}
-  ),
-  paged AS (
-    SELECT logical_id, kind, body, write_cursor, properties, scope, min_depth
-    FROM ranked
-    WHERE rev_rank = 1{keyset_sql}
-    ORDER BY min_depth ASC, logical_id ASC, scope ASC
-    LIMIT ?{limit_idx}
-  )
-SELECT m.cte_rows, p.logical_id, p.kind, p.body, p.write_cursor, p.properties, p.scope, p.min_depth
-FROM cte_meta m
-LEFT JOIN paged p ON 1=1
-ORDER BY p.min_depth ASC, p.logical_id ASC, p.scope ASC"
-    )
+        match direction {
+            TraversalDirection::Outgoing => out_active,
+            TraversalDirection::Incoming => in_active,
+            TraversalDirection::Both => format!("{out_active} UNION ALL {in_active}"),
+        }
+    }
 }
 
-/// Build the BFS CTE SQL for `search_expand` with `cte_cap + 1` and `cap + 1`
-/// saturation probes and a `LEFT JOIN` sentinel so `cte_rows > 2500` is detected
-/// even when `0` unique non-root nodes survive.
+/// Build the indexed per-node eligibility probe SQL for the bounded iterative BFS.
 ///
-/// Returns 8 columns: cte_rows, logical_id (nullable), kind, body, write_cursor,
-/// min_depth, properties, scope.
-fn build_bfs_with_depth_sql(
-    connection: &Connection,
-    view: FrozenView,
+/// Positional parameters: `?1 = scope`, `?2 = logical_id`, `?3 = node_now`,
+/// followed by any `SearchFilter` parameters appended at `?4+`.
+fn build_bfs_node_eligible_sql(
+    tx: &Connection,
+    view: &ReadView,
     filter: Option<&SearchFilter>,
+    node_now: i64,
 ) -> rusqlite::Result<(String, Vec<rusqlite::types::Value>)> {
-    let cap_probe = GRAPH_NEIGHBORS_HARD_CAP + 1;
-    let cte_cap_probe = GRAPH_BFS_CTE_CAP + 1;
-    let anchor_node = view.node_sql("n", 3);
+    let mut params = vec![
+        rusqlite::types::Value::Null,
+        rusqlite::types::Value::Null,
+        rusqlite::types::Value::Integer(node_now),
+    ];
     let next_node = view.node_sql("next_n", 3);
-    let projection_node = view.node_sql("n", 3);
-    let edge_valid = edge_validity_sql_for_view("e", 3, &view.view);
-    let edge_where = if view.view.include_superseded {
-        "((e.scope=t.scope AND e.from_id=t.logical_id AND e.superseded_at IS NULL) \
-          OR (e.scope=t.scope AND e.from_id=t.logical_id AND e.superseded_at IS NOT NULL) \
-          OR (e.scope=t.scope AND e.to_id=t.logical_id AND e.superseded_at IS NULL) \
-          OR (e.scope=t.scope AND e.to_id=t.logical_id AND e.superseded_at IS NOT NULL))"
+    let next_eligibility =
+        crate::filter::append_node_eligibility_sql_view(tx, filter, "next_n", &mut params, view)?;
+    let sql = if view.include_superseded {
+        format!(
+            "SELECT 1 FROM (\
+               SELECT 1 FROM canonical_nodes next_n INDEXED BY canonical_nodes_scope_logical_active_idx \
+               WHERE next_n.scope = ?1 AND next_n.logical_id = ?2 AND next_n.superseded_at IS NULL \
+                 AND ?3 IS NOT NULL{next_node}{next_eligibility} \
+               UNION ALL \
+               SELECT 1 FROM canonical_nodes next_n INDEXED BY canonical_nodes_scope_logical_sup_idx \
+               WHERE next_n.scope = ?1 AND next_n.logical_id = ?2 AND next_n.superseded_at IS NOT NULL \
+                 AND ?3 IS NOT NULL{next_node}{next_eligibility}\
+             ) LIMIT 1"
+        )
     } else {
-        "((e.scope=t.scope AND e.from_id=t.logical_id AND e.superseded_at IS NULL) \
-          OR (e.scope=t.scope AND e.to_id=t.logical_id AND e.superseded_at IS NULL))"
+        format!(
+            "SELECT 1 FROM canonical_nodes next_n INDEXED BY canonical_nodes_scope_logical_active_idx \
+             WHERE next_n.scope = ?1 AND next_n.logical_id = ?2 \
+               AND ?3 IS NOT NULL{next_node}{next_eligibility} \
+             LIMIT 1"
+        )
     };
-    let mut params = vec![rusqlite::types::Value::Null; 4];
-    let anchor_eligibility = crate::filter::append_node_eligibility_sql_view(
-        connection,
-        filter,
-        "n",
-        &mut params,
-        &view.view,
-    )?;
-    let next_eligibility = crate::filter::append_node_eligibility_sql_view(
-        connection,
-        filter,
-        "next_n",
-        &mut params,
-        &view.view,
-    )?;
-    let projection_eligibility = crate::filter::append_node_eligibility_sql_view(
-        connection,
-        filter,
-        "n",
-        &mut params,
-        &view.view,
-    )?;
-    let sql = format!(
-        "WITH RECURSIVE traversal(scope,logical_id,depth,visited) AS (
-      SELECT DISTINCT n.scope,n.logical_id,0,char(30)||hex(n.scope)||char(31)||n.logical_id||char(30)
-      FROM canonical_nodes n WHERE n.scope=?4 AND n.logical_id=?1 AND ?3 IS NOT NULL{anchor_node}{anchor_eligibility}
-      UNION ALL
-      SELECT t.scope,CASE WHEN e.from_id=t.logical_id THEN e.to_id ELSE e.from_id END,t.depth+1,
-        t.visited || hex(t.scope) || char(31) || CASE WHEN e.from_id=t.logical_id THEN e.to_id ELSE e.from_id END || char(30)
-      FROM traversal t CROSS JOIN canonical_edges e
-      WHERE t.depth<?2 AND {edge_where}{edge_valid}
-        AND EXISTS(SELECT 1 FROM canonical_nodes next_n
-          WHERE next_n.scope=e.scope AND next_n.logical_id=CASE WHEN e.from_id=t.logical_id THEN e.to_id ELSE e.from_id END
-          {next_node}{next_eligibility})
-        AND instr(t.visited,char(30)||hex(t.scope)||char(31)||CASE WHEN e.from_id=t.logical_id THEN e.to_id ELSE e.from_id END||char(30))=0
-      LIMIT {cte_cap_probe}
-    ),
-    cte_meta(cte_rows) AS (SELECT COUNT(*) FROM traversal),
-    reached AS (SELECT scope,logical_id,MIN(depth) AS min_depth FROM traversal GROUP BY scope,logical_id),
-    candidates AS (
-      SELECT n.logical_id,n.kind,n.body,n.write_cursor,r.min_depth,n.properties,n.scope,
-        ROW_NUMBER() OVER(PARTITION BY n.scope,n.logical_id ORDER BY n.write_cursor DESC) AS revision_rank
-      FROM reached r JOIN canonical_nodes n ON n.scope=r.scope AND n.logical_id=r.logical_id
-      WHERE r.logical_id!=?1{projection_node}{projection_eligibility}
-    ),
-    paged AS (
-      SELECT logical_id,kind,body,write_cursor,min_depth,properties,scope
-      FROM candidates WHERE revision_rank=1
-      ORDER BY min_depth,logical_id,scope LIMIT {cap_probe}
-    )
-    SELECT m.cte_rows,p.logical_id,p.kind,p.body,p.write_cursor,p.min_depth,p.properties,p.scope
-    FROM cte_meta m LEFT JOIN paged p ON 1=1
-    ORDER BY p.min_depth,p.logical_id,p.scope"
-    );
     Ok((sql, params))
+}
+
+/// Build the indexed latest-revision hydration SQL for surviving BFS targets.
+///
+/// Positional parameters: `?1 = scope`, `?2 = logical_id`, `?3 = node_now`,
+/// followed by any `SearchFilter` parameters appended at `?4+`.
+fn build_bfs_hydrate_node_sql(
+    tx: &Connection,
+    view: &ReadView,
+    filter: Option<&SearchFilter>,
+    node_now: i64,
+) -> rusqlite::Result<(String, Vec<rusqlite::types::Value>)> {
+    let mut params = vec![
+        rusqlite::types::Value::Null,
+        rusqlite::types::Value::Null,
+        rusqlite::types::Value::Integer(node_now),
+    ];
+    let projection_node = view.node_sql("n", 3);
+    let projection_eligibility =
+        crate::filter::append_node_eligibility_sql_view(tx, filter, "n", &mut params, view)?;
+    let sql = if view.include_superseded {
+        format!(
+            "SELECT logical_id, kind, body, write_cursor, properties, scope FROM (\
+               SELECT n.logical_id, n.kind, n.body, n.write_cursor, n.properties, n.scope \
+               FROM canonical_nodes n INDEXED BY canonical_nodes_scope_logical_active_idx \
+               WHERE n.scope = ?1 AND n.logical_id = ?2 AND n.superseded_at IS NULL \
+                 AND ?3 IS NOT NULL{projection_node}{projection_eligibility} \
+               UNION ALL \
+               SELECT n.logical_id, n.kind, n.body, n.write_cursor, n.properties, n.scope \
+               FROM canonical_nodes n INDEXED BY canonical_nodes_scope_logical_sup_idx \
+               WHERE n.scope = ?1 AND n.logical_id = ?2 AND n.superseded_at IS NOT NULL \
+                 AND ?3 IS NOT NULL{projection_node}{projection_eligibility}\
+             ) ORDER BY write_cursor DESC LIMIT 1"
+        )
+    } else {
+        format!(
+            "SELECT n.logical_id, n.kind, n.body, n.write_cursor, n.properties, n.scope \
+             FROM canonical_nodes n INDEXED BY canonical_nodes_scope_logical_active_idx \
+             WHERE n.scope = ?1 AND n.logical_id = ?2 \
+               AND ?3 IS NOT NULL{projection_node}{projection_eligibility} \
+             ORDER BY n.write_cursor DESC LIMIT 1"
+        )
+    };
+    Ok((sql, params))
+}
+
+/// Shared bounded iterative Rust BFS engine for `graph_neighbors` (`depth = 2..=3`)
+/// and `search_expand` (`depth >= 1`).
+///
+/// Streams per-hop edges via `prepare_cached` + `INDEXED BY` and halts immediately
+/// when `traversal_rows > GRAPH_BFS_CTE_CAP` (`2500`), preserving exact ADR #113
+/// `cte_cap = 2500` truthful `complete` / `truncation_reason` / `next_cursor`
+/// semantics without SQLite `WITH RECURSIVE` superhub queue explosions.
+#[allow(clippy::too_many_arguments)]
+fn run_bounded_iterative_bfs(
+    tx: &Connection,
+    root_logical_id: &str,
+    anchor_scopes: &[String],
+    max_depth: u32,
+    edge_now: i64,
+    step_edges_sql: &str,
+    eligible_sql: &str,
+    eligible_params: &mut [rusqlite::types::Value],
+    hydrate_sql: &str,
+    hydrate_params: &mut [rusqlite::types::Value],
+    node_eligible_cache: &mut HashMap<(String, String), bool>,
+    after: Option<(u32, &str, &str)>,
+    limit_plus_1: usize,
+) -> rusqlite::Result<(Vec<(NodeRecord, String, u32)>, usize)> {
+    let mut eligible_stmt = tx.prepare_cached(eligible_sql)?;
+
+    // Resolve distinct eligible anchors at depth 0 across all requested scopes.
+    let mut seen_anchors: HashSet<&str> = HashSet::new();
+    let mut anchors: Vec<(String, String)> = Vec::new();
+    for sc in anchor_scopes {
+        if !seen_anchors.insert(sc.as_str()) {
+            continue;
+        }
+        let key = (sc.clone(), root_logical_id.to_string());
+        let is_eligible = if let Some(&cached) = node_eligible_cache.get(&key) {
+            cached
+        } else {
+            eligible_params[0] = rusqlite::types::Value::Text(sc.clone());
+            eligible_params[1] = rusqlite::types::Value::Text(root_logical_id.to_string());
+            let ok = eligible_stmt
+                .query_row(rusqlite::params_from_iter(eligible_params.iter()), |_| Ok(()))
+                .optional()?
+                .is_some();
+            node_eligible_cache.insert(key.clone(), ok);
+            ok
+        };
+        if is_eligible {
+            anchors.push(key);
+        }
+    }
+
+    if anchors.is_empty() {
+        return Ok((Vec::new(), 0));
+    }
+
+    let mut traversal_rows = anchors.len();
+    if traversal_rows > GRAPH_BFS_CTE_CAP {
+        return Ok((Vec::new(), GRAPH_BFS_CTE_CAP + 1));
+    }
+
+    let mut frontier: VecDeque<(String, String, u32, Vec<String>)> =
+        VecDeque::with_capacity(anchors.len());
+    for (sc, lid) in anchors {
+        frontier.push_back((sc, lid.clone(), 0, vec![lid]));
+    }
+
+    let mut reached_min_depth: HashMap<(String, String), u32> = HashMap::new();
+    let mut edge_stmt = tx.prepare_cached(step_edges_sql)?;
+
+    'bfs: while let Some((curr_scope, curr_id, curr_depth, ancestors)) = frontier.pop_front() {
+        if curr_depth >= max_depth {
+            continue;
+        }
+        let mut rows = edge_stmt.query(rusqlite::params![&curr_scope, &curr_id, edge_now])?;
+        while let Some(row) = rows.next()? {
+            let target_id: String = row.get(0)?;
+            if ancestors.iter().any(|a| a == &target_id) {
+                continue;
+            }
+            let key = (curr_scope.clone(), target_id.clone());
+            let is_eligible = if let Some(&cached) = node_eligible_cache.get(&key) {
+                cached
+            } else {
+                eligible_params[0] = rusqlite::types::Value::Text(curr_scope.clone());
+                eligible_params[1] = rusqlite::types::Value::Text(target_id.clone());
+                let ok = eligible_stmt
+                    .query_row(rusqlite::params_from_iter(eligible_params.iter()), |_| Ok(()))
+                    .optional()?
+                    .is_some();
+                node_eligible_cache.insert(key.clone(), ok);
+                ok
+            };
+            if !is_eligible {
+                continue;
+            }
+
+            traversal_rows += 1;
+            let next_depth = curr_depth + 1;
+            if target_id != root_logical_id {
+                reached_min_depth
+                    .entry(key)
+                    .and_modify(|d| {
+                        if next_depth < *d {
+                            *d = next_depth;
+                        }
+                    })
+                    .or_insert(next_depth);
+            }
+            if traversal_rows > GRAPH_BFS_CTE_CAP {
+                break 'bfs;
+            }
+            if next_depth < max_depth {
+                let mut next_ancestors = Vec::with_capacity(ancestors.len() + 1);
+                next_ancestors.extend(ancestors.iter().cloned());
+                next_ancestors.push(target_id.clone());
+                frontier.push_back((curr_scope.clone(), target_id, next_depth, next_ancestors));
+            }
+        }
+    }
+
+    drop(edge_stmt);
+    drop(eligible_stmt);
+
+    let mut candidates: Vec<(u32, String, String)> = reached_min_depth
+        .into_iter()
+        .filter(|((_, lid), _)| lid != root_logical_id)
+        .filter(|((sc, lid), min_depth)| match after {
+            Some((after_d, after_id, after_sc)) => {
+                (*min_depth, lid.as_str(), sc.as_str()) > (after_d, after_id, after_sc)
+            }
+            None => true,
+        })
+        .map(|((sc, lid), min_depth)| (min_depth, lid, sc))
+        .collect();
+    candidates.sort();
+
+    let mut hydrated = Vec::with_capacity(limit_plus_1.min(candidates.len()));
+    if !candidates.is_empty() {
+        let mut hydrate_stmt = tx.prepare_cached(hydrate_sql)?;
+        for (min_depth, lid, sc) in candidates {
+            if hydrated.len() >= limit_plus_1 {
+                break;
+            }
+            hydrate_params[0] = rusqlite::types::Value::Text(sc);
+            hydrate_params[1] = rusqlite::types::Value::Text(lid);
+            if let Some((node, row_scope)) = hydrate_stmt
+                .query_row(rusqlite::params_from_iter(hydrate_params.iter()), |row| {
+                    let node = NodeRecord {
+                        logical_id: row.get(0)?,
+                        kind: row.get(1)?,
+                        body: row.get(2)?,
+                        write_cursor: row.get::<_, i64>(3)? as u64,
+                        properties: crate::properties::decode_properties_row_col(row, 4)?,
+                    };
+                    let row_scope: String = row.get(5)?;
+                    Ok((node, row_scope))
+                })
+                .optional()?
+            {
+                hydrated.push((node, row_scope, min_depth));
+            }
+        }
+    }
+
+    Ok((hydrated, traversal_rows))
 }
 
 /// 0.8.20 Slice 10b (R-20-NV) — the validity-boundary hook, on the DEFERRED
@@ -533,87 +648,78 @@ pub(crate) fn graph_neighbors_in_tx(
     };
 
     let frozen = effective_view.freeze();
-    let mut binds: Vec<rusqlite::types::Value> = vec![
-        rusqlite::types::Value::Text(root_logical_id.to_string()),
-        rusqlite::types::Value::Integer(i64::from(depth)),
-        rusqlite::types::Value::Integer(frozen.now_param().unwrap_or_default()),
-        rusqlite::types::Value::Integer(frozen.edge_now()),
-    ];
     let limit_plus_1 = effective_limit.saturating_add(1);
 
-    let (mut rows_with_meta, observed_cte_rows): (Vec<(NodeRecord, String, u32)>, usize) = if depth
-        == 1
-    {
-        let after_ref = after_keyset.as_ref().map(|k| {
-            let s = scope.read_scopes()[k.last_scope_index as usize].as_str();
-            (k.last_logical_id.as_str(), s)
-        });
-        let sql = build_direct_neighbors_sql(
-            direction,
-            &effective_view,
-            scope,
-            after_ref,
-            limit_plus_1,
-            &mut binds,
-        );
-        let mut statement = tx.prepare(&sql).map_err(|_| EngineError::Storage)?;
-        let mapped = statement
-            .query_map(rusqlite::params_from_iter(binds.iter()), |row| {
-                let node = NodeRecord {
-                    logical_id: row.get(0)?,
-                    kind: row.get(1)?,
-                    body: row.get(2)?,
-                    write_cursor: row.get::<_, i64>(3)? as u64,
-                    properties: crate::properties::decode_properties_row_col(row, 4)?,
-                };
-                let row_scope: String = row.get(5)?;
-                Ok((node, row_scope, 1u32))
-            })
-            .map_err(|_| EngineError::Storage)?;
-        let mut out = Vec::new();
-        for row in mapped {
-            out.push(row.map_err(|_| EngineError::Storage)?);
-        }
-        (out, 0)
-    } else {
-        let after_ref = after_keyset.as_ref().map(|k| {
-            let s = scope.read_scopes()[k.last_scope_index as usize].as_str();
-            (k.min_depth, k.last_logical_id.as_str(), s)
-        });
-        let sql =
-            build_bfs_sql(direction, &effective_view, scope, after_ref, limit_plus_1, &mut binds);
-        let mut statement = tx.prepare(&sql).map_err(|_| EngineError::Storage)?;
-        let mapped = statement
-            .query_map(rusqlite::params_from_iter(binds.iter()), |row| {
-                let cte_rows = row.get::<_, i64>(0)?.max(0) as usize;
-                let logical_id: Option<String> = row.get(1)?;
-                if let Some(logical_id) = logical_id {
+    let (mut rows_with_meta, observed_cte_rows): (Vec<(NodeRecord, String, u32)>, usize) =
+        if depth == 1 {
+            let mut binds: Vec<rusqlite::types::Value> = vec![
+                rusqlite::types::Value::Text(root_logical_id.to_string()),
+                rusqlite::types::Value::Integer(i64::from(depth)),
+                rusqlite::types::Value::Integer(frozen.now_param().unwrap_or_default()),
+                rusqlite::types::Value::Integer(frozen.edge_now()),
+            ];
+            let after_ref = after_keyset.as_ref().map(|k| {
+                let s = scope.read_scopes()[k.last_scope_index as usize].as_str();
+                (k.last_logical_id.as_str(), s)
+            });
+            let sql = build_direct_neighbors_sql(
+                direction,
+                &effective_view,
+                scope,
+                after_ref,
+                limit_plus_1,
+                &mut binds,
+            );
+            let mut statement = tx.prepare_cached(&sql).map_err(|_| EngineError::Storage)?;
+            let mapped = statement
+                .query_map(rusqlite::params_from_iter(binds.iter()), |row| {
                     let node = NodeRecord {
-                        logical_id,
-                        kind: row.get(2)?,
-                        body: row.get(3)?,
-                        write_cursor: row.get::<_, i64>(4)? as u64,
-                        properties: crate::properties::decode_properties_row_col(row, 5)?,
+                        logical_id: row.get(0)?,
+                        kind: row.get(1)?,
+                        body: row.get(2)?,
+                        write_cursor: row.get::<_, i64>(3)? as u64,
+                        properties: crate::properties::decode_properties_row_col(row, 4)?,
                     };
-                    let row_scope: String = row.get(6)?;
-                    let min_depth = u32::try_from(row.get::<_, i64>(7)?).unwrap_or(1);
-                    Ok((cte_rows, Some((node, row_scope, min_depth))))
-                } else {
-                    Ok((cte_rows, None))
-                }
-            })
-            .map_err(|_| EngineError::Storage)?;
-        let mut out = Vec::new();
-        let mut cte_rows = 0usize;
-        for row in mapped {
-            let (observed, item) = row.map_err(|_| EngineError::Storage)?;
-            cte_rows = observed;
-            if let Some(entry) = item {
-                out.push(entry);
+                    let row_scope: String = row.get(5)?;
+                    Ok((node, row_scope, 1u32))
+                })
+                .map_err(|_| EngineError::Storage)?;
+            let mut out = Vec::new();
+            for row in mapped {
+                out.push(row.map_err(|_| EngineError::Storage)?);
             }
-        }
-        (out, cte_rows)
-    };
+            (out, 0)
+        } else {
+            let after_ref = after_keyset.as_ref().map(|k| {
+                let s = scope.read_scopes()[k.last_scope_index as usize].as_str();
+                (k.min_depth, k.last_logical_id.as_str(), s)
+            });
+            let node_now = frozen.now_param().unwrap_or_else(|| frozen.edge_now());
+            let step_edges_sql = build_bfs_step_edges_sql(direction, false, &effective_view);
+            let (eligible_sql, mut eligible_params) =
+                build_bfs_node_eligible_sql(&tx, &effective_view, None, node_now)
+                    .map_err(|_| EngineError::Storage)?;
+            let (hydrate_sql, mut hydrate_params) =
+                build_bfs_hydrate_node_sql(&tx, &effective_view, None, node_now)
+                    .map_err(|_| EngineError::Storage)?;
+            let mut node_eligible_cache: HashMap<(String, String), bool> = HashMap::new();
+            run_bounded_iterative_bfs(
+                &tx,
+                root_logical_id,
+                scope.read_scopes(),
+                depth,
+                frozen.edge_now(),
+                &step_edges_sql,
+                &eligible_sql,
+                &mut eligible_params,
+                &hydrate_sql,
+                &mut hydrate_params,
+                &mut node_eligible_cache,
+                after_ref,
+                limit_plus_1,
+            )
+            .map_err(|_| EngineError::Storage)?
+        };
 
     let (complete, truncation_reason, next_cursor) = if observed_cte_rows > GRAPH_BFS_CTE_CAP {
         rows_with_meta.truncate(effective_limit);
@@ -780,8 +886,6 @@ pub(crate) fn search_expand_on_snapshot<H: RankedHit>(
     let hit_id_set: std::collections::HashSet<(String, String)> =
         hit_logical_ids.iter().flatten().filter(|(_, lid)| !lid.is_empty()).cloned().collect();
 
-    let (bfs_sql, bfs_parameter_template) = build_bfs_with_depth_sql(tx, frozen, filter)?;
-    let depth_i64 = depth as i64;
     let mut nearest_hop: std::collections::HashMap<(String, String), (NodeRecord, u32)> =
         std::collections::HashMap::new();
 
@@ -789,44 +893,37 @@ pub(crate) fn search_expand_on_snapshot<H: RankedHit>(
     let mut any_result_limit = false;
 
     if depth > 0 {
-        let mut bfs_stmt = tx.prepare(&bfs_sql)?;
         let edge_now = frozen.edge_now();
+        let node_now = frozen.now_param().unwrap_or(edge_now);
+        let step_edges_sql = build_bfs_step_edges_sql(
+            TraversalDirection::Both,
+            frozen.view.include_superseded,
+            &frozen.view,
+        );
+        let (eligible_sql, mut eligible_params) =
+            build_bfs_node_eligible_sql(tx, &frozen.view, filter, node_now)?;
+        let (hydrate_sql, mut hydrate_params) =
+            build_bfs_hydrate_node_sql(tx, &frozen.view, filter, node_now)?;
+        let mut node_eligible_cache: HashMap<(String, String), bool> = HashMap::new();
         for (root_scope, root_id) in
             hit_logical_ids.iter().flatten().filter(|(_, lid)| !lid.is_empty())
         {
-            let mut binds = bfs_parameter_template.clone();
-            binds[0] = rusqlite::types::Value::Text(root_id.clone());
-            binds[1] = rusqlite::types::Value::Integer(depth_i64);
-            binds[2] = rusqlite::types::Value::Integer(edge_now);
-            binds[3] = rusqlite::types::Value::Text(root_scope.clone());
-            let neighbor_rows =
-                bfs_stmt.query_map(rusqlite::params_from_iter(binds.iter()), |row| {
-                    let cte_rows = row.get::<_, i64>(0)?.max(0) as usize;
-                    let logical_id: Option<String> = row.get(1)?;
-                    if let Some(logical_id) = logical_id {
-                        let node = NodeRecord {
-                            logical_id,
-                            kind: row.get(2)?,
-                            body: row.get(3)?,
-                            write_cursor: row.get::<_, i64>(4)? as u64,
-                            properties: crate::properties::decode_properties_row_col(row, 6)?,
-                        };
-                        let min_depth: i64 = row.get(5)?;
-                        let row_scope: String = row.get(7)?;
-                        Ok((cte_rows, Some((row_scope, node, min_depth as u32))))
-                    } else {
-                        Ok((cte_rows, None))
-                    }
-                })?;
-            let mut root_cte_rows = 0usize;
-            let mut root_nodes = Vec::new();
-            for row_result in neighbor_rows {
-                let (observed_cte, item) = row_result?;
-                root_cte_rows = observed_cte;
-                if let Some(entry) = item {
-                    root_nodes.push(entry);
-                }
-            }
+            let root_scopes = std::slice::from_ref(root_scope);
+            let (mut root_nodes, root_cte_rows) = run_bounded_iterative_bfs(
+                tx,
+                root_id,
+                root_scopes,
+                depth,
+                edge_now,
+                &step_edges_sql,
+                &eligible_sql,
+                &mut eligible_params,
+                &hydrate_sql,
+                &mut hydrate_params,
+                &mut node_eligible_cache,
+                None,
+                GRAPH_NEIGHBORS_HARD_CAP + 1,
+            )?;
             if root_cte_rows > GRAPH_BFS_CTE_CAP {
                 any_cte_cap = true;
             }
@@ -834,7 +931,7 @@ pub(crate) fn search_expand_on_snapshot<H: RankedHit>(
                 any_result_limit = true;
                 root_nodes.truncate(GRAPH_NEIGHBORS_HARD_CAP);
             }
-            for (row_scope, node, hop_count) in root_nodes {
+            for (node, row_scope, hop_count) in root_nodes {
                 let key = (row_scope, node.logical_id.clone());
                 if hit_id_set.contains(&key) {
                     continue;
@@ -891,8 +988,8 @@ pub(crate) fn search_expand_on_snapshot<H: RankedHit>(
     })
 }
 
-/// Slice 20 / Slice 50 test seam — run `EXPLAIN QUERY PLAN` on the `graph_neighbors`
-/// SQL for the given depth (`depth == 1` direct keyset vs `depth > 1` BFS CTE)
+/// Slice 20 / Slice 50 / Slice 30 test seam — run `EXPLAIN QUERY PLAN` on the `graph_neighbors`
+/// SQL for the given depth (`depth == 1` direct keyset vs `depth > 1` iterative BFS edge step)
 /// and return the plan `detail` column (column index 3) for each row.
 #[cfg(any(test, feature = "test-hooks"))]
 #[allow(clippy::too_many_arguments)]
@@ -910,23 +1007,31 @@ pub(crate) fn explain_graph_neighbors_in_tx(
     let view = ReadView::default();
     let frozen = view.freeze();
     let now = frozen.now_param().expect("the strict view always binds a validity instant");
-    let mut binds = vec![
-        rusqlite::types::Value::Text(root_logical_id.to_string()),
-        rusqlite::types::Value::Integer(depth as i64),
-        rusqlite::types::Value::Integer(now),
-        rusqlite::types::Value::Integer(frozen.edge_now()),
-    ];
-    let sql = if depth <= 1 {
-        build_direct_neighbors_sql(
+    let (sql, binds) = if depth <= 1 {
+        let mut binds = vec![
+            rusqlite::types::Value::Text(root_logical_id.to_string()),
+            rusqlite::types::Value::Integer(depth as i64),
+            rusqlite::types::Value::Integer(now),
+            rusqlite::types::Value::Integer(frozen.edge_now()),
+        ];
+        let sql = build_direct_neighbors_sql(
             direction,
             &view,
             scope,
             after.map(|(_, id, s)| (id, s)),
             DEFAULT_NEIGHBORS_LIMIT + 1,
             &mut binds,
-        )
+        );
+        (sql, binds)
     } else {
-        build_bfs_sql(direction, &view, scope, after, DEFAULT_NEIGHBORS_LIMIT + 1, &mut binds)
+        let hop_scope = scope.read_scopes().first().map(String::as_str).unwrap_or("");
+        let sql = build_bfs_step_edges_sql(direction, false, &view);
+        let binds = vec![
+            rusqlite::types::Value::Text(hop_scope.to_string()),
+            rusqlite::types::Value::Text(root_logical_id.to_string()),
+            rusqlite::types::Value::Integer(frozen.edge_now()),
+        ];
+        (sql, binds)
     };
     let explain_sql = format!("EXPLAIN QUERY PLAN {sql}");
     let tx = begin_attributed_reader_tx(reader, attribution, worker_idx)?;
@@ -940,25 +1045,26 @@ pub(crate) fn explain_graph_neighbors_in_tx(
     Ok(out)
 }
 
-/// Slice 10 (`A-P2-4`) test seam — run `EXPLAIN QUERY PLAN` on the production
-/// `build_bfs_with_depth_sql` query (`search_expand` BFS CTE) with either
+/// Slice 10 (`A-P2-4`) / Slice 30 test seam — run `EXPLAIN QUERY PLAN` on the production
+/// iterative BFS step edge query (`search_expand`) with either
 /// `include_superseded = false` or `include_superseded = true`.
 #[cfg(any(test, feature = "test-hooks"))]
 pub(crate) fn explain_bfs_with_depth_query(
     connection: &Connection,
     root_logical_id: &str,
-    depth: u32,
+    _depth: u32,
     scope: &str,
     include_superseded: bool,
 ) -> rusqlite::Result<Vec<String>> {
     let view = ReadView { include_superseded, ..ReadView::default() };
     let frozen = view.freeze();
-    let now = frozen.now_param().unwrap_or(1_750_000_000);
-    let (sql, mut params) = build_bfs_with_depth_sql(connection, frozen, None)?;
-    params[0] = rusqlite::types::Value::Text(root_logical_id.to_string());
-    params[1] = rusqlite::types::Value::Integer(i64::from(depth));
-    params[2] = rusqlite::types::Value::Integer(now);
-    params[3] = rusqlite::types::Value::Text(scope.to_string());
+    let edge_now = frozen.edge_now();
+    let sql = build_bfs_step_edges_sql(TraversalDirection::Both, include_superseded, &view);
+    let params = [
+        rusqlite::types::Value::Text(scope.to_string()),
+        rusqlite::types::Value::Text(root_logical_id.to_string()),
+        rusqlite::types::Value::Integer(edge_now),
+    ];
     let explain_sql = format!("EXPLAIN QUERY PLAN {sql}");
     let mut statement = connection.prepare(&explain_sql)?;
     let rows = statement

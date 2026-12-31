@@ -17,13 +17,14 @@ use fathomdb_engine::{
     CanonicalHash, CeSearchOptions, CheckIntegrityOpts, ClosureLookupV1, ClosurePhaseV1,
     CollapseOptions, DataPlaneIntegrityCheckV1, DataPlaneIntegrityFindingCodeV1,
     DataPlaneIntegrityRequestV1, EmbedderChoice, Engine, EngineConfig, EngineError,
-    GraphArmOptions, GraphExpandRequestV1, GraphReadContextV1, GraphSeedV1, IdSpace, InitialState,
-    LifecycleActuationV1, LifecycleState, LogicalExportV2Options, LogicalImportV2Options,
-    ProjectionFts, ProjectionRole, ProjectionSpec, ProjectionVector, PropertyEntityClass,
-    PropertyMap, PropertyValue, ProvenancedEdgeV1, ProvenancedNodeV1, ReadContextV1, ReadView,
-    SearchFilter, SearchResult, Section, SoftFallbackBranch, SourceDependencyRegistrationV1,
-    SourceId, SourceLocator, SourceRevisionId, SourceVersionId, TestEmbedderChoice,
-    TraversalDirection, VectorRetentionMode, WriteProvenanceV1,
+    EvidenceSearchRequestV1, GraphArmOptions, GraphExpandRequestV1, GraphReadContextV1,
+    GraphSeedV1, IdSpace, InitialState, LifecycleActuationV1, LifecycleState,
+    LogicalExportV2Options, LogicalImportV2Options, ProjectionFts, ProjectionRole, ProjectionSpec,
+    ProjectionVector, PropertyEntityClass, PropertyMap, PropertyValue, ProvenancedEdgeV1,
+    ProvenancedNodeV1, ReadContextV1, ReadView, SearchFilter, SearchResult, Section,
+    SoftFallbackBranch, SourceDependencyRegistrationV1, SourceId, SourceLocator, SourceRevisionId,
+    SourceVersionId, TestEmbedderChoice, TraversalDirection, VectorRetentionMode,
+    WriteProvenanceV1,
 };
 use fathomdb_schema::SQLITE_SUFFIX;
 use rusqlite::Connection;
@@ -2055,4 +2056,188 @@ fn w40_3_abandoned_staging_gc_crash_rollback_erasure_and_watermark() {
     let dpi_after_erase = reopened.check_data_plane_integrity(dpi_all_request()).unwrap();
     assert!(dpi_after_erase.findings.is_empty(), "post-erase DPI: {:?}", dpi_after_erase.findings);
     reopened.close().unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// W40-4: collapse/hydrate.rs TextLedger tuning & Pattern 3 100-hit admission
+// ---------------------------------------------------------------------------
+
+#[test]
+fn w40_4_text_ledger_admits_100_hit_pattern3_and_fails_closed_over_16mib() {
+    let _no_trace = lock_non_trace();
+    let dir = TempDir::new().unwrap();
+
+    // Test 1,532 B, 2,556 B, and 4,092 B inline properties at limit = 100 with a 100 KiB shared parent body.
+    for target_props_bytes in [1_532usize, 2_556, 4_092] {
+        let path = db_path(&dir, &format!("w40_4_props_{target_props_bytes}"));
+        let engine = Engine::open_with_choice(&path, EmbedderChoice::None).unwrap().engine;
+        engine
+            .configure_projections(
+                &[ProjectionSpec {
+                    name: "parent_id".into(),
+                    roles: [ProjectionRole::Filterable].into_iter().collect(),
+                    fts: None,
+                    vector: None,
+                    source: None,
+                    entity_class: PropertyEntityClass::Node,
+                }],
+                &[],
+            )
+            .unwrap();
+
+        let shared_parent_body = "P".repeat(100 * 1024);
+        let r0 = engine
+            .actuate(
+                ActuationBatchV1::new(
+                    "p3-parent",
+                    vec![ActuationOperationV1::PutCanonicalNode(canonical_node(
+                        "p3-parent",
+                        "p3-parent-rev",
+                        "p3-parent-ver",
+                        "src-p3",
+                        &shared_parent_body,
+                        InitialState::Active,
+                        None,
+                    ))],
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(r0.outcome, ActuationOutcomeV1::Committed);
+
+        // Insert 100 derived chunks under the shared 100 KiB parent, each with a distinct
+        // `parent_id` group key (so limit=100 returns all 100 groups!) and ~target_props_bytes
+        // of inline properties JSON.
+        let pad_len = target_props_bytes.saturating_sub(140);
+        let pad_str = "x".repeat(pad_len);
+        let parent_hash = sha256_hex(&shared_parent_body);
+        for batch in 0..2usize {
+            let mut ops = Vec::with_capacity(100);
+            for j in 0..50usize {
+                let i = batch * 50 + j;
+                let c_rev = format!("p3-c-rev-{i}");
+                let mut props = BTreeMap::new();
+                props.insert("parent_id".into(), PropertyValue::String(format!("grp-{i:03}")));
+                props.insert(
+                    "url".into(),
+                    PropertyValue::String(format!("https://example.test/doc/{i}")),
+                );
+                props.insert("start_byte".into(), PropertyValue::Int((i * 512) as i64));
+                props.insert("end_byte".into(), PropertyValue::Int(((i + 1) * 512) as i64));
+                props.insert("breadcrumbs".into(), PropertyValue::String(pad_str.clone()));
+                ops.push(ActuationOperationV1::PutDerivedNode(ProvenancedNodeV1 {
+                    kind: "chunk".into(),
+                    body: format!("pattern3needle chunk {i} scored text passage"),
+                    source_id: SourceId::new("src-p3").unwrap(),
+                    logical_id: Some(format!("p3-chunk-{i}")),
+                    state: InitialState::Active,
+                    reason: None,
+                    valid_from: None,
+                    valid_until: None,
+                    properties: Some(props),
+                    provenance: WriteProvenanceV1::derived(
+                        ArtifactRevisionId::new(&c_rev).unwrap(),
+                        SourceVersionId::new("p3-parent-ver").unwrap(),
+                        SourceRevisionId::new("p3-parent-rev").unwrap(),
+                        SourceLocator::whole_body(),
+                        CanonicalHash::sha256(&parent_hash).unwrap(),
+                    ),
+                }));
+                ops.push(ActuationOperationV1::RegisterSourceDependency(dep_reg(
+                    &format!("p3-dep-{i}"),
+                    "p3-parent-rev",
+                    &c_rev,
+                )));
+            }
+            let rec = engine
+                .actuate(ActuationBatchV1::new(format!("p3-b{batch}"), ops).unwrap())
+                .unwrap();
+            assert_eq!(rec.outcome, ActuationOutcomeV1::Committed);
+        }
+
+        // 1. Standard collapsed search at limit = 100 MUST succeed.
+        let collapse = CollapseOptions::new("parent_id").unwrap();
+        let std_res = search_collapsed(&engine, "pattern3needle", &collapse, 100);
+        assert_eq!(
+            std_res.results.len(),
+            100,
+            "collapsed standard search at {target_props_bytes} B props must return 100 hits"
+        );
+
+        // 2. Collapsed search_with_evidence at limit = 100 (sharing the 100 KiB parent body!) MUST succeed!
+        let frozen = engine
+            .freeze_read_context(
+                &ReadContextV1::new(ReadView::default(), SearchFilter::default()).unwrap(),
+            )
+            .unwrap();
+        let mut ev_req =
+            EvidenceSearchRequestV1::new("pattern3needle".to_string(), frozen).with_limit(100);
+        ev_req.collapse = Some(collapse);
+        let ev_res = engine.search_with_evidence(&ev_req).unwrap_or_else(|err| {
+            panic!(
+                "collapsed search_with_evidence failed at {target_props_bytes} B props + 100 KiB shared parent: {err:?}"
+            )
+        });
+        assert_eq!(ev_res.search_result.results.len(), 100);
+        assert_eq!(ev_res.evidence.len(), 100);
+        engine.close().unwrap();
+    }
+
+    // 3. Genuinely > 16 MiB payload MUST still fail closed with EngineError::InvalidArgument!
+    let over_path = db_path(&dir, "w40_4_over_16mib");
+    let over_eng = Engine::open_with_choice(&over_path, EmbedderChoice::None).unwrap().engine;
+    over_eng
+        .configure_projections(
+            &[ProjectionSpec {
+                name: "parent_id".into(),
+                roles: [ProjectionRole::Filterable].into_iter().collect(),
+                fts: None,
+                vector: None,
+                source: None,
+                entity_class: PropertyEntityClass::Node,
+            }],
+            &[],
+        )
+        .unwrap();
+    // 100 hits * (60 KiB body * 3) = 18 MiB > 16 MiB TextLedger::CAP_BYTES!
+    let huge_body_suffix = "Z".repeat(60 * 1024);
+    let mut writes = Vec::with_capacity(100);
+    for i in 0..100usize {
+        writes.push(fathomdb_engine::PreparedWrite::Node {
+            kind: "chunk".into(),
+            body: format!("overcapneedle {i} {huge_body_suffix}"),
+            source_id: SourceId::new("src-over").unwrap(),
+            logical_id: Some(format!("over-{i}")),
+            state: InitialState::Active,
+            reason: None,
+            valid_from: None,
+            valid_until: None,
+            properties: Some(props_parent(&format!("over-grp-{i}"))),
+        });
+    }
+    over_eng.write(&writes).unwrap();
+    let collapse = CollapseOptions::new("parent_id").unwrap();
+    let err = over_eng
+        .search_reranked_view_with_ce_options(
+            "overcapneedle",
+            None,
+            0,
+            false,
+            0.5,
+            20,
+            false,
+            &ReadView::default(),
+            100,
+            None,
+            &GraphArmOptions::default(),
+            false,
+            &CeSearchOptions::default(),
+            Some(&collapse),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, EngineError::InvalidArgument { .. }),
+        "genuinely > 16 MiB collapsed payload MUST fail closed with InvalidArgument, got {err:?}"
+    );
+    over_eng.close().unwrap();
 }

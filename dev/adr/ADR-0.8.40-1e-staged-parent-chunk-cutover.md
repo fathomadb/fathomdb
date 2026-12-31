@@ -18,7 +18,7 @@ Empirical spikes [`spike-s3-1e-properties-and-chunk-lifecycle.md`](../plans/0.8.
 1. **P0 scope-wide dense search disabling (`dependency_closure.rs:1133-1248`):** Superseding a single parent flipped `vector_arm_requires_fallback` to `true` across the entire scope, disabling dense vector search for all unrelated records in that scope.
 2. **N+1 soft-closure overhead:** `dependency_closure::soft_proof` executed `N × ROW_OWNED_PROJECTIONS` `COUNT(*)` queries and per-dependent validation loops across `200–1,500` chunks.
 3. **128-op actuation ceiling:** Raising `MAX_OPERATIONS = 128` (Option B1) would require rebuilding `_fathomdb_actuation_receipts` `CHECK` constraints, whereas staging chunks as `Pending` and committing an `O(1)` atomic cutover (Option B2) supports unbounded chunk counts with `321.5 ms` cutover lock, `0 ms` post-cutover lag, and zero table rebuilds.
-4. **Hydration & MCP readback friction:** `collapse/hydrate.rs` charged a `128×` `TextLedger` reservation multiplier on inline `properties` (false resource-bound hits for Pattern 3 chunks), `fathomdb-py`/`fathomdb-napi` `grouped_output.rs:130` diverged from the `2,048 B`/key bound, and `fathomdb-mcp` `output.rs` omitted `properties` on `Hit`/`RecordOut`/`Target`.
+4. **Hydration & MCP readback friction:** `collapse/hydrate.rs` charged a `128×` `TextLedger` reservation multiplier on inline `properties` (false resource-bound hits for Pattern 3 chunks), `fathomdb-py`/`fathomdb-napi` `grouped_output.rs:130` over-reserved `2,048 B`/key on property map slots relative to real host overhead, and `fathomdb-mcp` `output.rs` omitted `properties` on `Hit`/`RecordOut`/`Target`.
 
 ## Decision
 
@@ -40,7 +40,7 @@ Adopt **`ActuationOperationV1::ActivateStagedSource`** inside the existing gover
 ### 3. Hydration `TextLedger` Tuning, Binding Alignment & Opt-In MCP `properties` Readback
 
 1. Tune `src/rust/crates/fathomdb-engine/src/collapse/hydrate.rs` `TextLedger` (`128× -> 8–12×` reservation factor), drop duplicate evidence accounting, and deduplicate `source_body` by `source_revision_id`.
-2. Align `fathomdb-py` and `fathomdb-napi` `grouped_output.rs:130` to `2,048 B`/key (updating `fathomdb-napi/src/grouped_output_tests.rs:312` in lockstep).
+2. Tune `fathomdb-py` and `fathomdb-napi` `grouped_output.rs:130` property-key slot reservation in lockstep from `2,048 B` -> `512 B`/key while keeping `EVIDENCE_REF_TOKEN_MAX_BYTES = 2_048` intact (updating `"Many small metadata nodes"` in `grouped_output_tests.rs:265-310` so pre-converter `> 16 MiB` refusal remains genuinely exercised, preserving the `evidence_ref` `2,048 B` upper-bound test at `:312/:313`, and adding `100`-hit Pattern 3 rich-metadata admission tests in both crates).
 3. Expose opt-in, bounded `properties` readback on `fathomdb-mcp` (`Hit`, `RecordOut`, `Target`), synced with `fathomdb-mcp/tests/field_census.rs`, `dev/interfaces/mcp-tools.md`, and cross-SDK parity (`check-sdk-surface-parity.py`, `check-governed-surface-pin.sh`).
 
 ### 4. Preserved Architectural Boundaries
@@ -52,7 +52,7 @@ Adopt **`ActuationOperationV1::ActivateStagedSource`** inside the existing gover
 
 - Real-DB P0 regression tests confirming superseding a parent with derived chunks keeps dense search active for unrelated records in the same scope with zero retired-v1 leakage.
 - Real-DB `ActivateStagedSource` tests at `200–1,500` chunks: `Pending`-only write guard, `require_embedded` refusal/success, atomic cutover (zero orphan v1 children on shrink/grow/replace), rollback on mid-cutover fault, `erase_source` redaction & abandoned-staging GC (`state IN ('active', 'pending')`), and `doctor data-plane-integrity` (`0` findings).
-- `collapse/hydrate.rs` `TextLedger` and `fathomdb-py`/`fathomdb-napi` `2,048 B`/key parity tests.
+- `collapse/hydrate.rs` `TextLedger` and `fathomdb-py`/`fathomdb-napi` `512 B`/key property-slot & `EVIDENCE_REF_TOKEN_MAX_BYTES = 2_048` parity tests.
 - `fathomdb-mcp` opt-in/bounded `properties` readback tests + `field_census.rs` + `check-sdk-surface-parity.py` + `check-governed-surface-pin.sh`.
 
 ## Consequences

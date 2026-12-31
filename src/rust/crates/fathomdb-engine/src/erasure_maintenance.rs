@@ -70,6 +70,7 @@ pub(crate) fn validate_policy_before_open(
     requested: Option<PhysicalErasurePolicy>,
     wal_replication_mode: WalReplicationMode,
     prefer_immutable: bool,
+    requested_vector_retention: Option<crate::runtime_configuration::VectorRetentionMode>,
 ) -> Result<(), EngineOpenError> {
     if !path.exists() || std::fs::metadata(path).is_ok_and(|m| m.len() == 0) {
         return Ok(());
@@ -99,6 +100,27 @@ pub(crate) fn validate_policy_before_open(
         return Err(EngineOpenError::EngineConfiguration(
             EngineConfigurationError::ExternalLitestreamRequiresExplicitMaintenance,
         ));
+    }
+    if let Some(req_retention) = requested_vector_retention {
+        let stored = crate::vector_storage::vector_retention_mode_on_conn(&c).map_err(|_| {
+            EngineOpenError::Corruption(CorruptionDetail {
+                kind: CorruptionKind::EmbedderIdentityDrift,
+                stage: OpenStage::EmbedderIdentity,
+                locator: CorruptionLocator::TableRow {
+                    table: "_fathomdb_embedder_profiles",
+                    rowid: 0,
+                },
+                recovery_hint: RecoveryHint {
+                    code: "E_CORRUPT_EMBEDDER_IDENTITY",
+                    doc_anchor: "design/recovery.md#embedder-identity-drift",
+                },
+            })
+        })?;
+        if req_retention != stored {
+            return Err(EngineOpenError::EngineConfiguration(
+                EngineConfigurationError::VectorRetentionMismatch,
+            ));
+        }
     }
     Ok(())
 }

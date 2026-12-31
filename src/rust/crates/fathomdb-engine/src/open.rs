@@ -1620,6 +1620,7 @@ pub(crate) fn preflight_external_litestream_policy_if_no_rlock(
         requested_policy,
         WalReplicationMode::ExternalLitestream,
         prefer_immutable,
+        None,
     ) {
         Err(
             err @ EngineOpenError::EngineConfiguration(
@@ -1629,43 +1630,6 @@ pub(crate) fn preflight_external_litestream_policy_if_no_rlock(
         ) => Err(err),
         _ => Ok(()),
     }
-}
-
-fn validate_vector_retention_before_open(
-    path: &Path,
-    requested: Option<VectorRetentionMode>,
-    prefer_immutable: bool,
-) -> Result<(), EngineOpenError> {
-    if !path.exists() || std::fs::metadata(path).is_ok_and(|m| m.len() == 0) {
-        return Ok(());
-    }
-    let uri = if prefer_immutable { immutable_uri(path) } else { read_only_sqlite_uri(path) };
-    let conn = Connection::open_with_flags(
-        uri,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
-            | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
-            | rusqlite::OpenFlags::SQLITE_OPEN_URI,
-    )
-    .map_err(|err| map_open_sqlite_error(err, OpenStage::EmbedderIdentity))?;
-    conn.pragma_update(None, "query_only", "ON")
-        .map_err(|err| map_open_sqlite_error(err, OpenStage::EmbedderIdentity))?;
-    let stored = crate::vector_storage::vector_retention_mode_on_conn(&conn).map_err(|_| {
-        EngineOpenError::Corruption(CorruptionDetail {
-            kind: CorruptionKind::EmbedderIdentityDrift,
-            stage: OpenStage::EmbedderIdentity,
-            locator: CorruptionLocator::TableRow { table: "_fathomdb_embedder_profiles", rowid: 0 },
-            recovery_hint: RecoveryHint {
-                code: "E_CORRUPT_EMBEDDER_IDENTITY",
-                doc_anchor: "design/recovery.md#embedder-identity-drift",
-            },
-        })
-    })?;
-    if requested.is_some_and(|req| req != stored) {
-        return Err(EngineOpenError::EngineConfiguration(
-            EngineConfigurationError::VectorRetentionMismatch,
-        ));
-    }
-    Ok(())
 }
 
 /// Shared `CurrentOnly` admission + persisted erasure-policy & vector-retention preflight
@@ -1688,14 +1652,8 @@ fn preflight_current_database_admission_and_policy(
         requested_policy,
         wal_replication_mode,
         prefer_immutable_policy_probe,
-    )
-    .and_then(|()| {
-        validate_vector_retention_before_open(
-            canonical_path,
-            requested_vector_retention,
-            prefer_immutable_policy_probe,
-        )
-    });
+        requested_vector_retention,
+    );
     if let Err(error) = policy_res {
         if !shm_existed_before {
             cleanup_newly_created_shm(canonical_path);

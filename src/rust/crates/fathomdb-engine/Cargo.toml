@@ -463,3 +463,7 @@ required-features = ["operator", "test-hooks", "default-embedder", "tracing-span
 [[test]]
 name = "slice30_high_scale_graph_and_ops"
 required-features = ["operator", "test-hooks"]
+
+[[test]]
+name = "slice30_high_scale_qualification"
+required-features = ["operator", "test-hooks"]

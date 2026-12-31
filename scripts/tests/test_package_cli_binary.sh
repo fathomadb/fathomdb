@@ -66,7 +66,7 @@ case "\${1:-}" in
           printf '{"status":"error","verb":"catalog","code":"DatabaseNotFoundError","category":"${missing_cat}","is_retryable":${missing_retry},"detail":"database not found"}\\n'
           exit ${missing_exit}
         fi
-        printf '{"verb":"${cat_verb}","schema_version":1,"db_schema_version":41,"exact":true}\\n'
+        printf '{"verb":"${cat_verb}","schema_version":1,"db_schema_version":42,"exact":true}\\n'
         ;;
       metrics)
         printf '{"verb":"metrics","counter_scope":"process_cold_open","status":{"wal_bytes":0,"wal_exists":false,"is_readonly":true},"storage_gauges_available":${metrics_gauges}}\\n'

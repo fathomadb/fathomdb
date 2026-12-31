@@ -1,7 +1,7 @@
 ---
 title: FathomDB Path to Production Readiness Checklist
 status: ACTIVE
-updated: 2026-12-23
+updated: 2026-12-30
 baseline_version: 0.8.30
 baseline_commit: 2d0132a1b
 baseline_score: 2.99
@@ -12,7 +12,7 @@ baseline_tier: Tier 1 (Pre-Production Beta)
 
 Living engineering checklist derived from the independent competitive rubric ([RUBRIC.md](RUBRIC.md)) and baseline `0.8.30` assessment ([REPORT.md](runs/2026-11-28-v0.8.30/REPORT.md)). Use this file during development to prioritize work, check off completed gates with commit/PR evidence, and measure progress toward **Tier 2** and **Tier 3** production readiness.
 
-> **Post-`v0.8.38` / `0.8.39` Refresh Note (`2026-12-23`):** The table below preserves the immutable `0.8.30` baseline rubric snapshot for historical comparison. Since `0.8.30`, `v0.8.34`–`v0.8.38` closed the Tier 2 D2/D6 blockers (`HG-3` standing migration + `logical-export/v2`, `HG-4` `Engine::backup` + `doctor data-plane-integrity`), replaced `sqlite-vec` with Path A `fathomdb-vector-simd` (`HG-8`, `ADR #105`), and shipped `PR-08` (`Engine::open_readonly` dual-lockfile coexistence, `ADR #108`), `PR-03` Phase B (Stage 1 single-writer replication + coordinated WAL checkpoints, `ADR #109`), and `PR-09` (`SyncMode` + FUSE `ENOSPC` + live QEMU/KVM `dm-flakey` OS-crash qualification). Active release `0.8.39` executes `PR-14` (`QW-01`–`QW-05`), `PR-10` (prebuilt CLI binaries + Node 24/26 LTS), `F3`/`read.catalog()`, and `1F` graph pagination.
+> **Post-`v0.8.39` / `0.8.40` Refresh Note (`2026-12-30`):** The table below preserves the immutable `0.8.30` baseline rubric snapshot for historical comparison. Since `0.8.30`, `v0.8.34`–`v0.8.39` closed the Tier 2 D2/D6 blockers (`HG-3` standing migration + `logical-export/v2`, `HG-4` `Engine::backup` + `doctor data-plane-integrity`), replaced `sqlite-vec` with Path A `fathomdb-vector-simd` (`HG-8`, `ADR #105`), and shipped `PR-08` (`Engine::open_readonly` dual-lockfile coexistence, `ADR #108`), `PR-03` Phase B (Stage 1 single-writer replication + coordinated WAL checkpoints, `ADR #109`), `PR-09` (`SyncMode` + FUSE `ENOSPC` + live QEMU/KVM `dm-flakey` OS-crash qualification), `PR-10` (prebuilt CLI binaries + Node 24/26 LTS, `ADR #114`), `PR-14` + `QW-01`–`QW-05` (`engine.metrics_snapshot()`, `errors_by_code`, `is_retryable`, `ADR #110`), `F3` predicates (`ADR #111`), `read.catalog()` (`ADR #112`), `1F` graph pagination (`ADR #113`), and standalone `fuzz/` (`0.8.32` Slice `50`, `1.14M+` runs in `0.8.39` Slice `75`). Active release `0.8.40` executes Workstream A (`100k`/`1M`/`100k` high-scale qualification + superseded-vector retention hygiene) and Workstream B (`1E` parent/chunk lifecycle & scored-text separation Pattern 3 completion) on Schema `41 -> 42`.
 
 ## Current Readiness Snapshot
 
@@ -102,7 +102,7 @@ Living engineering checklist derived from the independent competitive rubric ([R
   - **Acceptance:** Align writer/runtime `synchronous` policy and expose explicit durability config (`Normal` vs `Full`); add real loopback/tmpfs `ENOSPC` test and vm/dm-flakey or power-loss-model qualification (`AC-034c`); evaluate enabling `PRAGMA foreign_keys = ON`.
   - **Verification:** Passing `ENOSPC` and durability-mode tests in `fathomdb-engine`.
 
-- [ ] **PR-10 — Prebuilt `fathomdb-cli` Binaries & Node `24 LTS + 26 LTS` 2-Version Window** `[D9, D10]` *(Active in `0.8.39` Slice `52`, `seq-456`; Spike `3b` passed `4/4` on live Jetson Orin; `fathomdb-mcp` published in `0.8.32`)*
+- [x] **PR-10 — Prebuilt `fathomdb-cli` Binaries & Node `24 LTS + 26 LTS` 2-Version Window** `[D9, D10]` *(Landed in `v0.8.39` Slice `52`, `ADR #114`, `15f0e9fdd`; `fathomdb-mcp` published in `0.8.32`)*
   - **Gap:** CLI requires Rust 1.95 `cargo install` for non-Python users; Node `engines` (`>=25 <27`) pairs Node 26 with EOL odd-numbered Node 25 and excludes Node 24 LTS.
   - **Acceptance:** Attach prebuilt `fathomdb` CLI binaries for all 5 generic targets to GitHub Releases (with SHA-256 checksums); enforce the 2-Node-version policy by supporting strictly **Node `24 LTS` + Node `26 LTS`** (retiring EOL Node 25 and excluding Node 22).
   - **Verification:** Post-publish smoke tests install and execute prebuilt CLI and Node 24/26 artifacts on clean runners.
@@ -111,7 +111,7 @@ Living engineering checklist derived from the independent competitive rubric ([R
   - **Gap (historical `0.8.30` baseline):** Brute-force `sqlite-vec` hit ~147 ms p50 @ 100k and ~1.5–2.3 s @ 1M; upstream SQLite core will not ship ANN and `sqlite-vec` remained flat/brute-force. Overflow chunking was parked behind [vector-scaling-chunking-and-index-hold-note.md](vector-scaling-chunking-and-index-hold-note.md) tripwires (T1–T3).
   - **Resolution (`0.8.36`–`0.8.37` & `2026-12-17` `1H-2` disposition):**
     1. `experiment/rust_vec` measured packed-`BLOB` Rust SIMD across `10k`–`2M` (384-d), achieving `25.4 ms` p50 @ `1M` and `50.1 ms` p50 @ `2M` (`< 100 ms` p50 crossover `~4.0M` rows) with verified HDF5 recall parity (`0.9898–0.9996` Recall@10 on `yahoo-minilm-384-normalized`, `0.0000` loss under `bin1_sq8_f32`).
-    2. `0.8.36` Phase 2 shipped **Path A** (`fathomdb-vector-simd`, Schema `41`, `ADR-0.8.36 #105`), clearing the `250k–1M` `< 100 ms` scale ceiling (Armada's `2026-12-17` empirical census measured `10k–20k` active vectors for its 5-repo workspace and set `100k` active vectors + `100k` nodes + `1M` bodyless edges as qualification headroom). **Path B (Partitioned IVF-Flat / ANN beyond `~2–4M` vectors) is formally parked post-`1.0`** ([`parked-decisions-2026-12-17.md`](../parked-decisions-2026-12-17.md) `1H-2`), while high-churn superseded-vector retention (`active_count` chunk zone map / opt-in active-only vector retention) is tracked as a `0.9.0` candidate.
+    2. `0.8.36` Phase 2 shipped **Path A** (`fathomdb-vector-simd`, Schema `41`, `ADR-0.8.36 #105`), clearing the `250k–1M` `< 100 ms` scale ceiling (Armada's `2026-12-17` empirical census measured `10k–20k` active vectors for its 5-repo workspace and set `100k` active vectors + `100k` nodes + `1M` bodyless edges as qualification headroom). **Path B (Partitioned IVF-Flat / ANN beyond `~2–4M` vectors) is formally parked post-`1.0`** ([`parked-decisions-2026-12-17.md`](../parked-decisions-2026-12-17.md) `1H-2`), while high-churn superseded-vector retention (`active_head_count` chunk zone map, opt-in `ActiveOnly` retention, and default-on unchanged-body vector reuse) is executing in **`0.8.40`** Workstream A (`seq-460`).
     3. Long-document `T1` evaluation closed engine fixed-window overflow chunking (`2026-12-08`, `TC-2a9f89fa`) in favor of caller-owned structure-aware chunking (`p = 0.006`) plus `0.8.37` Slice 20 opt-in bounded Best-Window CE (`ADR #106`) and Slice 40B `CollapseOptions` (`ADR #107`).
 
 - [ ] **PR-12 — Eliminate Remaining RAM / GPU Resource Cliffs** `[D5, HG-7]`
@@ -119,12 +119,12 @@ Living engineering checklist derived from the independent competitive rubric ([R
   - **Acceptance:** Stream `recompute-mean` in two bounded passes (online mean + chunked re-quantization); chunk `embed_batch` internally; add `FATHOMDB_OFFLINE=1`; land upstream/fork safe `CudaSlice` drop after context loss; expose configurable SQLite `cache_size`.
   - **Verification:** Memory-bounded tests under large batch/corpus + offline kill-switch refusal test.
 
-- [ ] **PR-13 — Coverage-Guided Fuzzing (`cargo-fuzz`), Mutation Checks & Placeholder Cleanup** `[D10, HG-10]`
+- [x] **PR-13 — Coverage-Guided Fuzzing (`cargo-fuzz`), Mutation Checks & Placeholder Cleanup** `[D10, HG-10]` *(Standalone `fuzz/` workspace with 14 `libFuzzer` targets landed across `0.8.32` Slice `50` and `0.8.39` Slice `75` `1.14M+` runs; nightly scheduled Tier C CI cadence remains unscheduled)*
   - **Gap:** Zero `cargo-fuzz` targets (allocated to 0.8.31); 7 `#[ignore]` placeholder tests in `recovery_cli.rs`; `slice135_robustness_first` gated to `debug_assertions` only; `durability_soak` skipped outside `AGENT_LONG=1`.
   - **Acceptance:** Add `cargo-fuzz` targets for query/filter compiler, wire/cursor/frozen decoders, and MCP argument parsing with CI smoke budget; retire/map the 7 `recovery_cli.rs` placeholders with real assertions; add scheduled nightly `AGENT_LONG=1` soak CI job.
   - **Verification:** Zero crashes across fuzz smoke runs and retired `#[ignore]` placeholders.
 
-- [ ] **PR-14 — Dedicated Release Focus: Low-Latency Observability, Error Ergonomics & SDK Polish** `[D8, D9]` *(Active in `0.8.39` Slice `30`, `seq-456`; see `dev/design/low-latency-observability.md`)*
+- [x] **PR-14 — Dedicated Release Focus: Low-Latency Observability, Error Ergonomics & SDK Polish** `[D8, D9]` *(Landed in `v0.8.39` Slice `30`, `ADR #110`, `15f0e9fdd`; see `dev/design/low-latency-observability.md`)*
   - **Scope & Scheduling Direction:** Schedule as a **dedicated focused release** covering D8 + D9 together, with strict latency-preservation gates so observability never clogs the low-latency hot path.
   - **Gap:** `QueryTrace` lacks per-stage `timings_ms` (deferred Q3) and `GraphFrontierStats`; zero `tracing`/OTel hooks in `fathomdb-engine`/`sdk`/`cli`; `CounterSnapshot` omits `errors_by_code` in Python/TS; no `is_retryable()` classifier; `WriteValidationError` is message-less.
   - **Acceptance:**
@@ -138,12 +138,12 @@ Living engineering checklist derived from the independent competitive rubric ([R
   - **Acceptance:** Define and implement safe embedder swap / dimension migration workflow (`ADR-0.8.0-embedder-identity-change-workflow.md`) with synchronous `--wait` option on rebuilds and clean cutover without corrupting live reads.
   - **Verification:** End-to-end model/dimension migration test preserving canonical/FTS/graph state.
 
-- [ ] **PR-16 — Query & Filter Completeness** `[D4]`
-  - **Gap:** Custom `SearchFilter.attributes` are equality-only and capped at 10 slots; `SearchFilter.status` is a dead empty-string sentinel; non-frozen `search_expand` runs across two snapshots without filter on step 2; active dependency closures disable the entire vector arm; `jsonschema` still links `fancy-regex`.
-  - **Acceptance:** Fix or remove dead `SearchFilter.status` sentinel; unify `search_expand` onto single-snapshot filtered execution; add range/`IN` filter support where feasible; eliminate `fancy-regex` backtracking exposure if possible.
+- [ ] **PR-16 — Query & Filter Completeness** `[D4]` *(Partial progress: `0.8.39` `ADR #111` shipped `F3` `PropertyPredicate` `in` + bounded `and`/`or`; `0.8.40` Workstream B fixes the scope-wide `dependency_closure` vector-arm fallback; dead `SearchFilter.status` sentinel and remaining items open for `0.9.0`)*
+  - **Gap:** Custom `SearchFilter.attributes` are equality-only and capped at 10 slots; `SearchFilter.status` is a dead empty-string sentinel; non-frozen `search_expand` runs across two snapshots without filter on step 2; active dependency closures disable the entire vector arm (fixed in `0.8.40`); `jsonschema` still links `fancy-regex`.
+  - **Acceptance:** Fix or remove dead `SearchFilter.status` sentinel; unify `search_expand` onto single-snapshot filtered execution; add range/`IN` filter support where feasible (`F3` shipped in `0.8.39`); eliminate `fancy-regex` backtracking exposure if possible.
   - **Verification:** Filter & snapshot-consistency regression tests.
 
-- [ ] **PR-17 — Production Operations Runbook Suite** `[D9, D6]`
+- [ ] **PR-17 — Production Operations Runbook Suite** `[D9, D6]` *(Deferred with `1G` Public OSS / MkDocs overhaul to `0.8.41`; `worktree-consolidation.md` already moved to `dev/tools/` in `0.8.34`)*
   - **Gap:** `docs/operations/` lacks backup/restore automation, capacity/sizing guide, upgrade/migration runbook, and monitoring/alerting guide (and carries internal `worktree-consolidation.md`).
   - **Acceptance:** Publish production ops runbooks under `docs/operations/` and move repo-internal `worktree-consolidation.md` to `dev/`.
   - **Verification:** `./scripts/agent-lint-docs.sh` and `mkdocs build --strict` pass.
@@ -165,8 +165,8 @@ Living engineering checklist derived from the independent competitive rubric ([R
   - Enforce tenant/namespace `scope` across every read, hybrid, graph, and MCP path (`MR-014.4`); enforce `operational_collections.retention_json` TTL sweeps and optional canonical TTL.
 - [ ] **PR-21 — Logical Changefeed / CDC / Replication & PITR Story** `[D6]`
   - Append-only logical changefeed or WAL-shipping / snapshot-sync protocol compatible with off-host PITR and edge replicas.
-- [ ] **PR-22 — Expanded Graph Expressiveness** `[D4]`
-  - Multi-page `graph_expand` continuation (`D28-03`), edge-property filtering, configurable depth > 3 (with work-unit budget), shortest-path queries, and graph analytics (e.g., PPR).
+- [ ] **PR-22 — Expanded Graph Expressiveness** `[D4]` *(Partial progress: `0.8.39` `ADR #113` shipped `fdbgc1.` multi-page pagination on `graph.neighbors` and `graph.expand`; `0.8.40` Workstream A qualifies `100k`/`1M` scale & covering active edge indexes; Cypher/analytical queries rejected)*
+  - Multi-page `graph_expand` continuation (`D28-03`, shipped in `0.8.39`), edge-property filtering, configurable depth > 3 (with work-unit budget), shortest-path queries, and graph analytics (e.g., PPR).
 
 ---
 
@@ -174,11 +174,11 @@ Living engineering checklist derived from the independent competitive rubric ([R
 
 Can be tackled opportunistically in any upcoming slice:
 
-- [ ] **QW-01:** Add PEP 561 `src/python/fathomdb/py.typed` marker file and include it in wheel packaging `[D9]` *(Active in `0.8.39` Slice `30`)*.
-- [ ] **QW-02:** Implement `__enter__` / `__exit__` context manager on Python `Engine` (`src/python/fathomdb/engine.py`) `[D9]` *(Active in `0.8.39` Slice `30`)*.
-- [ ] **QW-03:** Implement `[Symbol.asyncDispose]()` on TypeScript `Engine` (`src/ts/src/core.ts`) `[D9]` *(Active in `0.8.39` Slice `30`)*.
-- [ ] **QW-04:** Expose `errors_by_code` in Python & TypeScript `CounterSnapshot` bindings for Rust parity `[D8, D9]` *(Active in `0.8.39` Slice `30`)*.
-- [ ] **QW-05:** Add `Error::is_retryable()` / failure-category helper across Rust SDK, Python, and TypeScript `[D8]` *(Active in `0.8.39` Slice `30`)*.
+- [x] **QW-01:** Add PEP 561 `src/python/fathomdb/py.typed` marker file and include it in wheel packaging `[D9]` *(Landed in `v0.8.39` Slice `30`, `15f0e9fdd`)*.
+- [x] **QW-02:** Implement `__enter__` / `__exit__` context manager on Python `Engine` (`src/python/fathomdb/engine.py`) `[D9]` *(Landed in `v0.8.39` Slice `30`, `15f0e9fdd`)*.
+- [x] **QW-03:** Implement `[Symbol.asyncDispose]()` on TypeScript `Engine` (`src/ts/src/core.ts`) `[D9]` *(Landed in `v0.8.39` Slice `30`, `15f0e9fdd`)*.
+- [x] **QW-04:** Expose `errors_by_code` in Python & TypeScript `CounterSnapshot` bindings for Rust parity `[D8, D9]` *(Landed in `v0.8.39` Slice `30`, `15f0e9fdd`)*.
+- [x] **QW-05:** Add `Error::is_retryable()` / failure-category helper across Rust SDK, Python, and TypeScript `[D8]` *(Landed in `v0.8.39` Slice `30`, `15f0e9fdd`)*.
 - [x] **QW-06:** Stream SHA-256 hashing in `Engine::safe_export` instead of `std::fs::read(out)` (`0.8.34` Slice 40, `cd840f034`) `[D6, D5]`.
 - [ ] **QW-07:** Align `open_runtime_connection` `PRAGMA synchronous` explicitly with writer connection (`connection_runtime.rs:204-223`) `[D1]`.
 - [x] **QW-08:** Move `docs/operations/worktree-consolidation.md` out of public `docs/operations/` into `dev/tools/` (`0.8.34` Slice 10) `[D9]`.
@@ -195,3 +195,5 @@ Record checklist completions and re-score milestones here:
 | 2026-11-28 | Baseline established (`v0.8.30`, Format 37, Score `2.99`, Tier 1) | `0.8.30` / `2d0132a1b` | [runs/2026-11-28-v0.8.30/REPORT.md](runs/2026-11-28-v0.8.30/REPORT.md) (233/233 probe tests passed) |
 | 2026-12-02 | Completed `PR-01`..`PR-07`, `HG-3`, `HG-4`, `QW-06`, `QW-08` (Schema 40 standing migration, `logical-export/v2`, `Engine::backup`, `Engine::compact`, resumable/unbounded `data-plane-integrity`, `.lock` hardening, supply-chain CI) | `0.8.34` / Slices 10–60 (`dev/0.8.34`) | Full workspace verification, QEMU/KVM `dm-flakey` mid-migrate cut, and packaged CLI wheel smoke (`dev/plans/0.8.34/slice-50/status.md`) |
 | 2026-12-17 | Marked `HG-8` & `PR-11` cleared for pre-`1.0` `250k–1M` `< 100 ms` scale via `0.8.36` Path A Rust SIMD (`25.4 ms` @ `1M`, `50.1 ms` @ `2M`, `< 100 ms` crossover `~4.0M`) + `0.8.37` Best-Window CE/`CollapseOptions`; formally parked Path B IVF-Flat / ANN post-`1.0` (`1H-2`) | `0.8.36` (`v0.8.36`), `0.8.37` (`v0.8.37`), `seq-445` | `dev/adr/ADR-0.8.36-path-a-vector-storage.md`, `dev/design/rust-vec-path-a-design.md`, and [`parked-decisions-2026-12-17.md`](../parked-decisions-2026-12-17.md) |
+| 2026-12-22 | Completed `PR-08` (`Engine::open_readonly` / `.rlock`), `PR-03` Phase B (Stage 1 replication + WAL checkpointing), and `PR-09` (`SyncMode` + FUSE `ENOSPC` + `dm-flakey`) | `0.8.38` (`v0.8.38`, `ecea52b20`, `seq-454`/`seq-455`) | `dev/plans/0.8.38/plan.md`, `dev/plans/runs/STATUS-0.8.38.md`, `ADR #108`, `ADR #109` |
+| 2026-12-26 | Completed `PR-10` (prebuilt CLI binaries + Node 24/26 LTS), `PR-14` & `QW-01`–`QW-05` (observability, `errors_by_code`, `is_retryable`, `py.typed`, context managers), `F3` predicates, `read.catalog()`, `1F` graph pagination, and `1.14M+` Slice `75` fuzz runs (`PR-13`) | `0.8.39` (`v0.8.39`, `15f0e9fdd`, `seq-459`) | `dev/plans/0.8.39/plan.md`, `dev/plans/0.8.39/slice-80/status.md`, `ADR #110`–`#115` |

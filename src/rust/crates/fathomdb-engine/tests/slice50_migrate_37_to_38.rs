@@ -60,8 +60,8 @@ fn engine_open_still_refuses_schema_37() {
     let db = copy_golden(&dir, "refuse37.sqlite");
     let err = Engine::open(&db).unwrap_err();
     assert!(
-        matches!(err, EngineOpenError::IncompatibleSchemaVersion { seen: 37, supported: 41 }),
-        "expected IncompatibleSchemaVersion 37/41, got {err:?}"
+        matches!(err, EngineOpenError::IncompatibleSchemaVersion { seen: 37, supported: 42 }),
+        "expected IncompatibleSchemaVersion 37/42, got {err:?}"
     );
     assert_eq!(sha256_file(&db), GOLDEN_SCHEMA_37_SHA256, "open refusal must not mutate db");
 }

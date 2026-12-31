@@ -2322,7 +2322,11 @@ fn fvp_graph_expand_incident_query_pushed_edge_predicates_drive_from_edges_and_u
                     l.contains(
                         "SEARCH canonical_edges USING INDEX canonical_edges_scope_from_active_idx",
                     ) || l.contains(
+                        "SEARCH canonical_edges USING COVERING INDEX canonical_edges_scope_from_active_idx",
+                    ) || l.contains(
                         "SEARCH canonical_edges USING INDEX canonical_edges_scope_to_active_idx",
+                    ) || l.contains(
+                        "SEARCH canonical_edges USING COVERING INDEX canonical_edges_scope_to_active_idx",
                     )
                 });
                 assert!(

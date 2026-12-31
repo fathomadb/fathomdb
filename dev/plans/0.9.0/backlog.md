@@ -10,7 +10,7 @@ date: 2026-11-19
 Candidate work for release planning, not an executable release plan. The owner
 placed the Vercel UI SDK research here at seq-404. No 0.9.0 implementation,
 release-state activation or publication is commissioned by this placement.
-Current release-line work remains focused on the active approved `0.8.39` plan.
+Current release-line work remains focused on the active approved `0.8.40` plan (`v0.8.39` published `2026-12-26`; `1G` Public OSS / MkDocs overhaul moved to `0.8.41`).
 
 ## Agent data interfaces informed by Vercel UI SDK
 

@@ -41,9 +41,9 @@ default automatic migration) and `REQ-037`/`AC-041` remain intact via companion
 `[project.scripts]` empty).
 Current release-local needs/requirements and accepted measurement replacements
 live in the canonical active release selected by `scripts/release-current.py`
-(published `v0.8.38` at `ecea52b20` / `2026-12-22` / Schema `41` is the latest
+(published `v0.8.39` at `15f0e9fdd` / `2026-12-26` / Schema `41` is the latest
 published baseline; active branch development is
-[`dev/plans/0.8.39/plan.md`](plans/0.8.39/plan.md)).
+[`dev/plans/0.8.40/plan.md`](plans/0.8.40/plan.md)).
 Historical migration fixtures do not establish a default automatic upgrade
 path; global acceptance IDs/thresholds in `dev/acceptance.md` are unchanged.
 
@@ -342,3 +342,47 @@ systems:
   checkpointing without regressing single-write latency, `AC-018` drain
   budgets, concurrent `open_readonly` readers, or opt-in external WAL
   replication.
+
+## 0.8.39 release needs (published `v0.8.39`, `15f0e9fdd`)
+
+- **N39-OBS (`PR-14`, `ADR #110`):** Operators and applications need low-latency
+  observability (`engine.metrics_snapshot()`, `CounterSnapshot.errors_by_code`,
+  opt-in `QueryTrace.timings_ms` and `GraphFrontierStats`), typed error
+  categories (`ErrorCategory` / `is_retryable()`), zero-echo
+  `WriteValidationError.{field, reason}`, and SDK ergonomics (`py.typed`,
+  Python context manager, TypeScript `Symbol.asyncDispose`).
+- **N39-FILTER-CAT (`ADR #111`, `ADR #112`):** Applications need bounded `F3`
+  property predicates (`in` and `and`/`or` groups pushed down to Path A attrs)
+  and snapshot-consistent metadata discovery (`read.catalog()`).
+- **N39-GRAPH-PAG (`1F`, `ADR #113`):** High-fanout graph callers need truthful
+  truncation reporting (`complete`, `truncation_reason`, `cte_cap = 2500`) and
+  authenticated `fdbgc1.` keyset pagination across `graph.neighbors` and
+  `graph.expand`.
+- **N39-DIST-CPU (`PR-10`, `ADR #114`, `ADR #115`):** Non-Python CLI users need
+  prebuilt `fathomdb` binaries and a clean `Node 24 LTS + Node 26 LTS` support
+  window, alongside opt-in `CpuBatchPacingConfig` (`enabled = false` default /
+  Slice `53` `PART A: DEFERRED`).
+
+## 0.8.40 release needs (`seq-460`)
+
+- **N40-SCALE (Workstream A, `1F` / `1H-2`):** Operators and code-intelligence
+  workloads need verified interactive latency, truthful pagination, bounded
+  `status()`/integrity execution, and indexed `EXPLAIN QUERY PLAN` seeks at
+  `100k` nodes / `1M` bodyless edges / `100k` active 384-d vectors without
+  Cypher or analytical query bloat.
+- **N40-RETENTION (Workstream A, `1F` / `1H-2`):** Workloads with high revision
+  churn need predictable vector scan latency and bounded disk footprint under
+  `100k` active + `1M–2M` superseded vectors, including default-on unchanged-body
+  vector reuse (`P3`), opt-in `ActiveOnly` vector retention with real storage
+  reclamation (`P2`), and chunk-level `active_head_count` skipping (`P1`) while
+  keeping canonical/Git text history and physical GDPR erasure guarantees intact.
+- **N40-PCHUNK (Workstream B, `1E`):** Callers storing multi-hundred-chunk
+  documents need scored passage text cleanly separated from non-scored metadata
+  and `O(1)`-op atomic multi-chunk save/supersede/retirement
+  (`ActuationOperationV1::ActivateStagedSource`) without orphaned child passages,
+  scope-wide dense search disabling, or broken provenance spans.
+- **N40-QUAL (Governance & single additive migration):** Maintainers need a
+  single additive Schema `41 -> 42` migration (`S42-SCALE-RETENTION`, zero
+  table rebuilds, zero `INSERT…SELECT`), golden Schema `41` upgrade coverage,
+  CUDA `12.6` unchanged, `1G` MkDocs overhaul held for `0.8.41`, and
+  quality-roadmap-aligned verification.

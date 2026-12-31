@@ -98,6 +98,26 @@ TARGET_PIN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
             r"""^##\s+(?:Release|Packages\s+for)\s+(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\b"""
         ),
     ),
+    (
+        "fathomdb_backtick_pin",
+        re.compile(r"""\bFathomDB\s+`(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)`"""),
+    ),
+    (
+        "fathomdb_bold_pin",
+        re.compile(r"""\bFathomDB\s+\*\*(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\*\*"""),
+    ),
+    (
+        "under_version_pin",
+        re.compile(
+            r"""\bunder\s+`?(\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)`?(?!`|[0-9A-Za-z\-]|\.[0-9A-Za-z]|\s*[–\-/])"""
+        ),
+    ),
+    (
+        "qualification_version_pin",
+        re.compile(
+            r"""\bfrom\s+`?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)`?\s+qualification\b"""
+        ),
+    ),
 )
 
 # Published-release banners stay on the prior published release pre-tag and
@@ -219,7 +239,13 @@ def collect_target_files(repo_root: Path) -> list[Path]:
                 "src/python-mcp/README.md",
             )
             or rel
-            in ("src/ts/README.md", "src/ts/npm/README.md", "src/inspector/README.md")
+            in (
+                "src/ts/README.md",
+                "src/ts/npm/README.md",
+                "src/inspector/README.md",
+                "src/inspector/package/README.md",
+                "src/inspector/tools/README.md",
+            )
             or rel.startswith("src/ts/npm/")
             or rel.startswith("src/ts/npm-tegra/")
         ):

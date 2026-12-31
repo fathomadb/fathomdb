@@ -28,12 +28,12 @@ MATCHER_RUNNER = REPO_ROOT / "scripts/tests/lib/run-paths-filter-action.sh"
 PATHS_FILTER_PIN = "fbd0ab8f3e69293af611ebaee6363fc25e6d187d"
 
 SCOPED_DRIVERS = {
-    "verify": ("rust", "python", "typescript", "inspector", "verify_harness", "rust_test_harness"),
+    "verify": ("rust", "python", "experiments", "typescript", "inspector", "verify_harness", "rust_test_harness"),
     "verify-rust-build": ("rust", "inspector", "verify_harness", "rust_test_harness"),
     "verify-rust-shard": ("rust", "inspector", "verify_harness", "rust_test_harness"),
     "verify-rust-doctests": ("rust", "inspector", "verify_harness", "rust_test_harness"),
-    "build-linux-test-artifacts": ("rust", "python", "typescript", "inspector", "verify_harness"),
-    "verify-python": ("rust", "python", "inspector", "verify_harness"),
+    "build-linux-test-artifacts": ("rust", "python", "experiments", "typescript", "inspector", "verify_harness"),
+    "verify-python": ("rust", "python", "experiments", "inspector", "verify_harness"),
     "verify-ts": ("rust", "typescript", "verify_harness"),
     "verify-heavy-slices": ("rust", "verify_harness", "rust_test_harness"),
     "inspector-browser-smoke": ("inspector",),
@@ -66,6 +66,7 @@ VERIFY_WORKER_NEEDS = [
 ]
 CATEGORIES = (
     "inspector",
+    "experiments",
     "rust",
     "python",
     "typescript",
@@ -652,6 +653,27 @@ def main() -> int:
             {"python": "true"},
             python_jobs,
             True,
+        ),
+        (
+            "experiments-harness",
+            ("experiments/sdk_registry.py",),
+            {"experiments": "true", "python": "false"},
+            {"verify", "build-linux-test-artifacts", "verify-python"},
+            True,
+        ),
+        (
+            "experiments-tests",
+            ("tests/experiments/test_slice40_ws1.py",),
+            {"experiments": "true", "python": "false"},
+            {"verify", "build-linux-test-artifacts", "verify-python"},
+            True,
+        ),
+        (
+            "experiments-markdown",
+            ("experiments/README.md",),
+            {"experiments": "true", "python": "false"},
+            set(),
+            False,
         ),
         (
             "typescript-source",

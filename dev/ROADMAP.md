@@ -1,7 +1,7 @@
 ---
 status: ACTIVE
-scope: post-0.8.38
-updated: 2026-12-23
+scope: post-0.8.39
+updated: 2026-12-30
 ---
 
 # FathomDB Roadmap
@@ -26,36 +26,40 @@ decision.
 
 - **Active release lookup:** Run `python3 scripts/release-current.py` for the
   authoritative live release state and board.
-- **Latest published public release:** **`0.8.38`** (`v0.8.38`, `ecea52b20`,
-  `2026-12-22`, Schema `41`, `seq-454`/`seq-455`): cross-process
+- **Latest published public release:** **`0.8.39`** (`v0.8.39`, `15f0e9fdd`,
+  `2026-12-26`, Schema `41`, `seq-459`): low-latency observability
+  (`engine.metrics_snapshot()`, `CounterSnapshot.errors_by_code`, `ADR #110`),
+  `F3` `PropertyPredicate` `in`/`and`/`or` (`ADR #111`), governed
+  `read.catalog()` (`ADR #112`), `1F` graph pagination & `cte_cap = 2500`
+  truthfulness (`ADR #113`), prebuilt CLI binaries + `Node 24 LTS + Node 26 LTS`
+  (`ADR #114`), gated `CpuBatchPacingConfig` (`ADR #115`, `enabled = false`
+  default / Slice `53` `PART A: DEFERRED`), and `0.8.39+tegra` Pages delivery
+  (`66` governed SDK ops / `110` allowlist members / `50` shared error classes /
+  `78` facade types / `23` CLI doctor verbs). See
+  [0.8.39 plan](plans/0.8.39/plan.md),
+  [state](plans/release-state-0.8.39.json), and
+  [board](plans/runs/STATUS-0.8.39.md). Prior releases: **`0.8.38`** (`v0.8.38`,
+  `ecea52b20`, `2026-12-22`, Schema `41`, `seq-454`/`seq-455`) delivered
   `Engine::open_readonly` & dual-lockfile coexistence (`ADR #108`), Stage 1
-  single-writer replication (`Engine::backup` snapshots + opt-in
-  `WalReplicationMode::ExternalLitestream` under Option 2, `ADR #109`),
-  coordinated post-`drain()` / bulk-ingest WAL checkpoints, Inspector `0.8.38`
-  live-writer parity, and `0.8.38+tegra` Pages delivery (`64` governed SDK ops
-  / `107` allowlist members / `50` shared error classes / `63` facade types).
-  See [0.8.38 plan](plans/0.8.38/plan.md),
-  [state](plans/release-state-0.8.38.json), and
-  [board](plans/runs/STATUS-0.8.38.md). Prior release **`0.8.37`** (`v0.8.37`,
-  `55d4ae660`, `2026-12-14`, Schema `41`, `seq-444`) delivered `O8`/`O1` CE
-  observations/windows (`ADR #106`), `pack_evidence`, `O4` bounded grouping
-  (`ADR #107`), and provider-free `QueryVectorInput`; **`0.8.36`** (`v0.8.36`,
-  `2026-12-10`, Schema `41`) delivered Path A Rust vector storage & SIMD kernel
-  (`fathomdb-vector-simd`).
-- **Immediate post-`0.8.37` alignment (`seq-445`, `2026-12-15`–`2026-12-17`):**
-  1. **Early `chore/` benchmark-truth repair (`D-4`):** fix benchmark adapter
-     metric calculations (`track3` conventional nDCG@10 & fractional Recall@10
-     vs. binary Complete Support@10; `track1` NFCorpus `qrels` handling) and
-     refresh Path A receipts before any new retrieval investments.
-  2. **`0.8.38` strict concurrency & WAL lock (`D-2`):** execute
-     [0.8.38 scope](plans/0.8.38/scope.md) with zero retrieval scope added.
-  3. **Post-`0.8.38` external validation pilots (`D-5`):** run timeboxed
-     **Coding-Agent Project Memory (`fathomdb-mcp` + `open_readonly`)** and
-     **Hermes Memory Provider** pilots after `0.8.38` to gate `0.9.0` surface
-     additions.
-  4. **Pre-`0.8.39` experiments (`3a`, `3b`):** run the Candle CPU `4×`
-     micro-batch + foreground-yield experiment (`3a`) and Jetson Orin Node 24/26
-     compatibility smoke (`3b`) prior to `0.8.39`.
+  single-writer replication (`ADR #109`), and coordinated WAL checkpointing;
+  **`0.8.37`** (`v0.8.37`, `55d4ae660`, `2026-12-14`, Schema `41`, `seq-444`)
+  delivered `O8`/`O1` CE observations/windows (`ADR #106`), `pack_evidence`,
+  `O4` bounded grouping (`ADR #107`), and provider-free `QueryVectorInput`;
+  **`0.8.36`** (`v0.8.36`, `2026-12-10`, Schema `41`) delivered Path A Rust
+  vector storage & SIMD kernel (`fathomdb-vector-simd`).
+- **Active `0.8.40` scope (`seq-460`, `2026-12-30`):**
+  1. **Workstream A (`1F` / `1H-2`):** `100k`-node / `1M`-bodyless-edge /
+     `100k`-active-vector high-scale qualification + superseded-vector retention
+     hygiene (`P3` default-on unchanged-body reuse, `P2` opt-in `ActiveOnly`
+     retention, `P1` `active_head_count` zone map, covering active edge indexes,
+     bounded graph/integrity scans, watermarked `status()`).
+  2. **Workstream B (`1E`):** Parent/chunk lifecycle & scored-text separation
+     Pattern 3 completion (`ActuationOperationV1::ActivateStagedSource`, `O(1)`
+     atomic cutover, `dependency_closure` P0 fix, `TextLedger` tuning, bounded
+     MCP `properties` readback).
+  3. **Holds:** Single additive Schema `41 -> 42` migration (`S42-SCALE-RETENTION`);
+     CUDA `12.6` unchanged; `1G` Public OSS / MkDocs overhaul postponed to
+     `0.8.41`; `1D` deferred past `0.8.40`.
 - An open todo does not automatically become roadmap scope. Work enters this
   map only when backed by a schedule, draft scope, or explicit backlog record.
 
@@ -81,39 +85,36 @@ decision.
 | **`0.8.36`** | **Published (`v0.8.36`)** | Two-phase release (`2026-12-10`, Schema `40 -> 41`): **Phase 1** repo cleanup, residual `fathomdb-engine/tests/` standalone-to-grouped consolidation, targeted `0.8.35` benchmark & security-audit fixes; **Phase 2** **Path A Rust vector storage & SIMD kernel** replacing `sqlite-vec`/`vec0` with normal SQLite packed-`BLOB` tables + published `fathomdb-vector-simd` (`Bin1F32` default + optional `Bin1Sq8F32`, clearing `HG-8`), indexed `canonical_property_values` driving, Python/TS `FilterTerm::Property` parity, and physical-erasure admission fix ([plan](plans/0.8.36/plan.md), [status](plans/runs/STATUS-0.8.36.md)). |
 | **`0.8.37`** | **Published (`v0.8.37`)** | **Retrieval precision, bounded grouping, exact evidence packaging & provider-free queries** (`2026-12-14`, Schema `41` unchanged, `seq-444`): `O8` actual raw CE logits/pool stats & `O1` opt-in bounded Best-Window CE (`ADR #106`, Slice 20); bounded Candle CPU study (Slice 30); stateless exact UTF-8 evidence packaging `pack_evidence` / `map_ce_winner_to_evidence` (Slice 40A); `O4` group-aware bounded grouping `CollapseOptions` (`ADR #107`, Slice 40B); compatible provider-free `QueryVectorInput` under `EmbedderChoice::None` (`ADR #67` Slice 50 amendment); and Slice 60 non-blocking dispositions ([0.8.37 plan](plans/0.8.37/plan.md), [status](plans/runs/STATUS-0.8.37.md)). |
 | **`0.8.38`** | **Published (`v0.8.38`)** | **Live multi-process operations, Stage 1 replication & bounded WAL checkpointing** (`2026-12-22`, `ecea52b20`, Schema `41` unchanged, `seq-454`/`seq-455`): cross-process read-only coexistence (`Engine::open_readonly` / dual-lockfile `.lock` + `.rlock`, `ADR #108`) enabling live out-of-process CLI `doctor safe-export`, concurrent `fathomdb-mcp` reads (`SC-10`/`SC-11`), and `fathomdb-inspector` `0.8.38` live-writer/WAL parity, Stage 1 single-writer replication (`Engine::backup` snapshots and opt-in `WalReplicationMode::ExternalLitestream` under Option 2 `NO_CKPT_ON_CLOSE = 0`, `ADR #109`), coordinated post-`drain()` / bulk-ingest WAL checkpointing bounding `-wal` growth, and Slice `58` remediations ([0.8.38 plan](plans/0.8.38/plan.md), [status](plans/runs/STATUS-0.8.38.md)). |
-| **`0.8.39`** | **Active (`dev/0.8.39`, `seq-456`)** | **Low-latency observability, expanded property filtering, graph neighbor pagination, Node 24/26 LTS & pre-`0.9.0` SDK polish**: Slice 10 baseline security/CI/preflight hardening, Slice 20 `0.8.35`–`0.8.38` benchmark remediation backlog, low-latency observability (`PR-14` / `Item 8`, hot-path latency-gated), Multi-device Need 1 (`read.catalog()`, `F3` `PropertyPredicate` `in` operator and bounded OR groups on `0.8.36` Path A attrs), **50-neighbor graph truncation truthfulness & pagination fix (`1F`)**, `PR-10` prebuilt CLI binaries + strict **`Node 24 LTS + Node 26 LTS`** window (Spike `3b` passed `4/4` on live Jetson Orin), and **gated Slice `53` Candle CPU batch pacing** (`3a`). CUDA `13.0` moved to January 2027 (`3c`, [0.8.39 plan](plans/0.8.39/plan.md), [0.8.39 scope](plans/0.8.39/scope.md)). |
-| **`0.8.40` / `0.9.0`** | **Proposed / Planning** | **Public OSS readiness, package-local agent recipes & pilot-validated pre-`1.0` triage (`seq-445`)**: dedicated slot for rolled-forward Public OSS docs, MkDocs overhaul, CI-tested recipes, and MSRV evaluation (`1G`, [rolled-forward scope](plans/0.8.33/rolled-forward-public-oss-scope.md)) + package-local agent data docs ([agent storage proposal](notes/agent-storage-sdk/03-fathomdb-agent-storage-proposal.md)); **narrow on-demand `similar_to_record` candidate triage** gated on pilot/consumer pull (`1D`); **`1E` parent/chunk & scored-text research review** ([research brief](notes/parent-chunk-and-scored-text-research-2026-12-17.md)); **joint Armada use-case & evidence review** (`1F`, proposing rejection of Cypher/analytical graph expansion); and remaining [0.9.0 backlog](plans/0.9.0/backlog.md) (`PR-15`/`PR-16`/`PR-18`, `seq-404`). |
+| **`0.8.39`** | **Published (`v0.8.39`)** | **Low-latency observability, expanded property filtering, graph neighbor pagination, Node 24/26 LTS & pre-`0.9.0` SDK polish** (`2026-12-26`, `15f0e9fdd`, Schema `41` unchanged, `seq-459`): `engine.metrics_snapshot()` & error ergonomics (`ADR #110`), `F3` `PropertyPredicate` `in`/`and`/`or` (`ADR #111`), governed `read.catalog()` (`ADR #112`), `1F` `fdbgc1.` graph pagination & `cte_cap = 2500` truthfulness (`ADR #113`), `PR-10` prebuilt `fathomdb-cli` binaries + `Node 24 LTS + Node 26 LTS` (`ADR #114`), and gated `CpuBatchPacingConfig` (`ADR #115`, `enabled = false` / `PART A: DEFERRED`, leaving `1H-3` unparked) ([0.8.39 plan](plans/0.8.39/plan.md), [status](plans/runs/STATUS-0.8.39.md)). |
+| **`0.8.40`** | **Active (`dev/0.8.40`, `seq-460`)** | **High-scale qualification (`100k`/`1M`/`100k`), superseded-vector retention hygiene (`1F`/`1H-2`), and `1E` parent/chunk lifecycle & scored-text separation**: single additive Schema `41 -> 42` migration (`S42-SCALE-RETENTION`), `P3` default-on unchanged-body reuse + `P2` opt-in `ActiveOnly` retention + `P1` `active_head_count` zone map, covering active edge indexes + bounded BFS/integrity + watermarked `status()`, and `ActuationOperationV1::ActivateStagedSource` (`O(1)` atomic cutover) + `dependency_closure` P0 fix + bounded MCP `properties` readback. CUDA `12.6` unchanged; `1G` moved to `0.8.41` ([0.8.40 plan](plans/0.8.40/plan.md), [0.8.40 scope](plans/0.8.40/scope.md)). |
+| **`0.8.41` / `0.9.0`** | **Proposed / Planning** | **Public OSS readiness, MkDocs overhaul & package-local agent recipes (`1G`, moved from `0.8.40`):** dedicated slot for rolled-forward Public OSS docs, MkDocs overhaul, CI-tested recipes, and MSRV evaluation ([rolled-forward scope](plans/0.8.33/rolled-forward-public-oss-scope.md)) + package-local agent data docs ([agent storage proposal](notes/agent-storage-sdk/03-fathomdb-agent-storage-proposal.md)); **deferred `1D` narrow on-demand `similar_to_record` candidate triage** gated on pilot/consumer pull; and remaining [0.9.0 backlog](plans/0.9.0/backlog.md) (`PR-15`/`PR-16`/`PR-18`, `seq-404`). |
 | **January 2027 GPU window** | **Planned research** | **CUDA `12.6` vs. `13.0`, Jetson Orin AGX wipe boundary & post-Quadro `windchill3` qualification (`3c`, `seq-445`)**: execute the 5-step usage, `site-packages` coexistence/ABI, Blackwell PTX, and decoupled JetPack 6 preservation research plan after `windchill3`'s January 2027 Quadro display-card upgrade ([CUDA/Jetson/host design note](design/cuda-13-jetson-and-host-transition.md)). |
-| **Post-`0.9.0` / Post-`1.0`** | **Checkpoints & Parked** | **`0.9.1` review checkpoint:** re-evaluate multiple named semantic projections per record (`1C`, parked pre-`1.0`). **Post-`0.9.0` (`1.2.x` candidate):** explore progressive operating-tier resource budgets experimentally (`1B`). **Post-`1.0` / Post-`1.5` backlog & formally parked ([2026-12-17 parking register](notes/parked-decisions-2026-12-17.md)):** Multi-device Need 2 Stage 2 (`PR-21` + `PR-19`), Path B Partitioned IVF-Flat / ANN beyond `~2–4M` vectors (`1H-2`, post-`1.0`; `HG-8` cleared), Browser-native WASM/OPFS (`1H-1`, post-`1.0`), Production cross-platform `int8` ORT shipping (`1H-3`, post-`1.5` conditional on `3a` proving Candle's `4×` batching lever), and Engine-stored LLM KV caches / hidden-state infrastructure (`1H-4`, permanently outside pre-`1.0`). |
+| **Post-`0.9.0` / Post-`1.0`** | **Checkpoints & Parked** | **`0.9.1` review checkpoint:** re-evaluate multiple named semantic projections per record (`1C`, parked pre-`1.0`). **Post-`0.9.0` (`1.2.x` candidate):** explore progressive operating-tier resource budgets experimentally (`1B`). **Post-`1.0` / Post-`1.5` backlog & formally parked ([2026-12-17 parking register](notes/parked-decisions-2026-12-17.md)):** Multi-device Need 2 Stage 2 (`PR-21` + `PR-19`), Path B Partitioned IVF-Flat / ANN beyond `~2–4M` vectors (`1H-2`, post-`1.0`; `HG-8` cleared), Browser-native WASM/OPFS (`1H-1`, post-`1.0`), Production cross-platform `int8` ORT shipping (`1H-3`, remains unparked/eval-only after `0.8.39` Slice `53` `3a` landed gated `enabled = false` / `PART A: DEFERRED`), and Engine-stored LLM KV caches / hidden-state infrastructure (`1H-4`, permanently outside pre-`1.0`). |
 
 ## Needs discussion before planning
 
 These workstreams require dedicated research or architectural discussion before being committed into an executable release plan (see [Path to Production Checklist](notes/production-readiness/PATH-TO-PRODUCTION-CHECKLIST.md)):
 
-- **Parent/chunk lifecycle & scored-text separation 3-question research spike (`1E`, `seq-445`):**
-  - Execute the bounded `0.8.37` research spike in [parent-chunk-and-scored-text-research-2026-12-17.md](notes/parent-chunk-and-scored-text-research-2026-12-17.md): (1) test Schema 41 inline `properties` for `O9` scored-text vs. metadata separation, (2) evaluate `Engine::actuate`'s `1–128` op cap and atomic stale-child retirement for `O5`+`O7`, and (3) measure Pattern 3 vs. Pattern 5 storage/latency crossover against `0.8.37` `O1` Best-Window CE before proposing any `0.9.0` Option 2 gap-fill.
-- **Armada empirical sizing, graph use-case collection & superseded-vector retention (`1F` / `1H-2`, `seq-445`, `seq-446`):**
-  - **Measured Armada sizing (`2026-12-17` census):** Evidenced 5-repository workspace holds `~21k–30k` nodes (`16,142` broader tracked source/docs), `~50k–100k` relationships, and **`10,546–12,716` (`10k–20k` planning allowance) active 384-d vectors** (`15.45–29.30 MiB` raw `f32`); initial qualification target is **`100k` nodes + `1M` bodyless relationships + `100k` active vectors** (`146.48 MiB` raw `f32`), while `2M` active vectors requires `~30M–110M` LOC (`~60M` LOC at Armada's mix).
-  - **Proposed Armada migration contract:** (1) **no-op-aware writes** via separate canonical-record and embedding fingerprints (reindexing an unchanged workspace produces `0` canonical revisions and `0` new vector rows), (2) **active-only vectors by default** (historical text/graph remain available via Git/canonical records without keeping embeddings for every superseded code revision), and (3) **one FathomDB store per configured workspace** (with repository filters inside the workspace store and one owning Armada service).
-  - **FathomDB `0.9.0` qualification & engine candidates:**
-    1. **High-churn superseded-vector benchmark & retention hygiene:** Benchmark Path A scan latency and disk footprint at `100k` active + `1M–2M` superseded vectors (`_fathomdb_vector_chunks` currently filters `live_count > 0` without a chunk-level `active_count` zone map, and `projection_rebuild.rs` retains historical vector shadows). Evaluate adding a chunk-level `active_count` zone map, an opt-in **active-only vector retention policy** (reclaiming/reusing old vector storage with bounded crash-recoverable cleanup and full `--rebuild-vectors`/recovery/`logical-export/v2` parity), and optional unchanged-body vector reuse when only canonical metadata changes.
-    2. **`100k`-node / `1M`-edge / `100k`-active-vector qualification cell:** Qualify `canonical_edges` indexing, `0.8.39`'s 50-neighbor truncation truthfulness/pagination fix (`1F`), `graph.expand` work-unit ceilings, and `doctor data-plane-integrity` at `1M` bodyless relationships while proposing rejection of Cypher/analytical graph expansion and gathering Armada's non-Cypher access patterns.
+- **Parent/chunk lifecycle & scored-text separation (`1E`, `seq-460` — promoted into `0.8.40` Workstream B):**
+  - The 3-question research spike ([parent-chunk-and-scored-text-research-2026-12-17.md](notes/parent-chunk-and-scored-text-research-2026-12-17.md)) completed in `0.8.40` Prework (`spike-s3`, `spike-s4`), ratifying Pattern 3 completion (`ActuationOperationV1::ActivateStagedSource`, `dependency_closure` P0 fix, `TextLedger` tuning, bounded MCP `properties` readback) in `0.8.40` while parking Pattern 5 stand-off byte-span tables for `1.x`.
+- **High-scale qualification & superseded-vector retention (`1F` / `1H-2`, `seq-460` — promoted into `0.8.40` Workstream A):**
+  - `0.8.40` Prework (`spike-s1`, `spike-s2`) completed empirical measurement at `100k` nodes + `1M` bodyless edges + `100k` active (`+ 1M` superseded) 384-d vectors, ratifying Schema `41 -> 42` (`active_head_count` zone map, covering active edge indexes, partial `body IS NOT NULL` edge indexes, `vector_retention` column), `P3` default-on unchanged-body reuse, `P2` opt-in `ActiveOnly` retention, bounded BFS/integrity, and watermarked `status()` in `0.8.40` while keeping Cypher/analytical graph expansion rejected.
 - **January 2027 CUDA `12.6` vs. `13.0`, Jetson Orin AGX & `windchill3` Quadro transition (`3c`, `seq-445`):**
-  - Deferred out of December `0.8.39` to **January 2027** to align with upgrading `windchill3`'s Maxwell Quadro K620 display card (`sm_50`). All hardware constraints (including the JetPack 6 -> JetPack 7.2 full-system-wipe barrier on Jetson Orin AGX and `x86_64`/Tegra CUDA-major decoupling), 4 candidate packaging options, and the 5-step January experiment plan are recorded in [cuda-13-jetson-and-host-transition.md](design/cuda-13-jetson-and-host-transition.md) (see also [ADR-0.8.28](adr/ADR-0.8.28-cuda-version-support-policy.md) and [0.8.37 CUDA review closure](plans/0.8.37/slice-70/cuda-review-closure.md)).
-- **Low-latency observability, error ergonomics & SDK polish (Item 8 — slotted in `0.8.39`):**
-  - Covered in [low-latency-observability.md](design/low-latency-observability.md) and [0.8.39 scope](plans/0.8.39/scope.md), strictly gated by matched before/after hot-path latency regression tests.
+  - Deferred out of December `0.8.39` and `0.8.40` to **January 2027** to align with upgrading `windchill3`'s Maxwell Quadro K620 display card (`sm_50`). All hardware constraints (including the JetPack 6 -> JetPack 7.2 full-system-wipe barrier on Jetson Orin AGX and `x86_64`/Tegra CUDA-major decoupling), 4 candidate packaging options, and the 5-step January experiment plan are recorded in [cuda-13-jetson-and-host-transition.md](design/cuda-13-jetson-and-host-transition.md) (see also [ADR-0.8.28](adr/ADR-0.8.28-cuda-version-support-policy.md) and [0.8.37 CUDA review closure](plans/0.8.37/slice-70/cuda-review-closure.md)).
+- **Low-latency observability, error ergonomics & SDK polish (Item 8 — shipped in `0.8.39`, `ADR #110`):**
+  - Landed in `v0.8.39` (`15f0e9fdd`) under [low-latency-observability.md](design/low-latency-observability.md).
 
 ## Experimental review checkpoints
 
 Promotion from any checkpoint requires requirements, acceptance criteria,
 design, TDD, and verification:
 
-- **Pre-`0.8.39` Candle CPU `4×` micro-batch + foreground-yield experiment (`3a` / `1H-3`, `seq-445`):**
-  test token-budgeted micro-batches + foreground-query yielding on an
-  `experiment/` branch against `10k / 300s` dense readiness, concurrent M02/M03
-  foreground p95, peak RSS, and `L2 = 0` parity; promotes to `0.8.39` only if
-  empirically superior and activates `1H-3` post-`1.5` parking of production
-  `int8` ORT ([parked-decisions-2026-12-17.md](notes/parked-decisions-2026-12-17.md)).
+- **Candle CPU `4×` micro-batch + foreground-yield (`3a` / `1H-3`, `0.8.39` Slice `53`):**
+  landed in `v0.8.39` (`ADR #115`) as opt-in `CpuBatchPacingConfig` with
+  `enabled = false` default (`PART A: DEFERRED` after Slice `53` qualification);
+  `1H-3` production `int8` ORT remains unparked/eval-only until future Candle
+  CPU batching evidence closes the gap
+  ([parked-decisions-2026-12-17.md](notes/parked-decisions-2026-12-17.md)).
 - **`0.9.1` multiple named semantic projections checkpoint (`1C`, `seq-445`):**
   re-review native multi-projection per record only after derived child records
   plus `0.8.37` `CollapseOptions` establish a measured net retrieval gain over
@@ -230,17 +231,17 @@ summaries, and source references in
   census confirmed `10k–20k` active vectors today and `100k` qualification
   headroom under no-op-aware writes, active-only vectors, and workspace-scoped
   stores; [vector hold note](notes/production-readiness/vector-scaling-chunking-and-index-hold-note.md));
-- **production cross-platform `int8` ONNX Runtime distribution (`1H-3`, parked post-`1.5` conditional on `3a`):**
+- **production cross-platform `int8` ONNX Runtime distribution (`1H-3`, unparked / eval-only after `0.8.39` Slice `53`):**
   shipping native `libonnxruntime` + quantized `int8` models across 5 OS/arch
-  targets, gated first on the pre-`0.8.39` `3a` experiment proving pure-Rust
-  Candle's `4×` batching lever;
+  targets remains eval-only; `0.8.39` Slice `53` landed `3a` gated
+  `enabled = false` (`PART A: DEFERRED`), so `1H-3` is not formally parked;
 - **engine-stored LLM KV caches & hidden-state infrastructure (`1H-4`, permanently outside pre-`1.0`):**
   research-only / inference-runtime owned (external caches key off canonical
   revision hashes and `0.8.37` Slice 50 `QueryVectorInput`);
 - **multiple named semantic projections per record (`1C`, parked pre-`1.0`, review at `0.9.1`):**
   gated on proving net gain via derived child records + `0.8.37` `CollapseOptions`;
 - **automatic engine-maintained semantic relationship graph (`1D`) & Cypher analytical graph queries (`1F`):**
-  ephemeral `similar_to_record` is triaged for `0.8.40` instead of auto-edges,
+  ephemeral `similar_to_record` is deferred past `0.8.40` instead of auto-edges,
   and FathomDB remains a bounded retrieval property graph;
 - **engine-owned fixed-window overflow chunking beyond 512 tokens** (closed
   `2026-12-08`, `TC-2a9f89fa`: callers own structure-aware chunking;

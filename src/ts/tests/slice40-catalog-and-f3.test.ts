@@ -58,7 +58,7 @@ test("Slice 40: read.catalog() RW + openReadonly parity, safe integers, and D01 
 
     const rwCatalog: CatalogV1 = await read.catalog(engine);
     assert.equal(rwCatalog.schemaVersion, 1);
-    assert.equal(rwCatalog.dbSchemaVersion, 41);
+    assert.equal(rwCatalog.dbSchemaVersion, 42);
     assert.equal(rwCatalog.exact, true);
     assert.equal(rwCatalog.timeCapped, false);
     assert.equal(rwCatalog.kindsComplete, true);

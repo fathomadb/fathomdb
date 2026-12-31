@@ -1345,3 +1345,54 @@ fn native_graph_serving_preserves_i64_properties_bounds_keys_and_rejects_non_fin
     );
     r.session.close().unwrap();
 }
+
+#[test]
+fn schema42_graph_with_show_inactive_and_no_cursor_uses_active_and_sup_union_indexes() {
+    // Regression test for Schema 42 P1-1: dropping canonical_edges_scope_{from,to}_id_idx
+    // must not break `graph()` when `policy.no_show_inactive == false` and `resolved_cursor == None`.
+    let dir = tempfile::tempdir().unwrap();
+    let path = fixtures::database(dir.path());
+    let opened = Engine::open_with_choice(&path, EmbedderChoice::None).unwrap();
+    opened
+        .engine
+        .write(&[
+            fixtures::node("s42-a", "node a"),
+            fixtures::node("s42-b", "node b"),
+            fixtures::edge("links", "s42-a", "s42-b", "src:s42", Some("s42-e1"), Some("v1".into())),
+        ])
+        .unwrap();
+    // Supersede s42-e1 so both active AND superseded partial indexes hold rows for s42-a / s42-b.
+    opened
+        .engine
+        .write(&[fixtures::edge(
+            "links",
+            "s42-a",
+            "s42-b",
+            "src:s42",
+            Some("s42-e1"),
+            Some("v2".into()),
+        )])
+        .unwrap();
+    opened.engine.close().unwrap();
+    drop(opened);
+
+    let policy = Policy { no_show_inactive: false, ..Policy::default() };
+    let mut r = Reader::new(Session::attach(&path, policy).unwrap());
+    let h_a = handle(&mut r, Class::Node, "s42-a", true);
+    let h_b = handle(&mut r, Class::Node, "s42-b", true);
+
+    for (root, direction) in
+        [(&h_a, Direction::Outgoing), (&h_b, Direction::Incoming), (&h_a, Direction::Both)]
+    {
+        let g = r.graph(root, direction, None, 1, vec![root.clone()]).unwrap_or_else(|err| {
+            panic!("graph({direction:?}) with no_show_inactive=false failed: {err}")
+        });
+        let edges = g["edges"].as_array().unwrap();
+        assert_eq!(
+            edges.len(),
+            2,
+            "expected both active and superseded versions of s42-e1 for {direction:?}, got {edges:?}"
+        );
+    }
+    r.session.close().unwrap();
+}

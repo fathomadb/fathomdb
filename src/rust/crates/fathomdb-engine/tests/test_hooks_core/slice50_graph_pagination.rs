@@ -549,11 +549,15 @@ fn explain_graph_neighbors_uses_indexes_for_all_directions_at_depth1_and_depth2(
                         let has_from_seek = plan.iter().any(|line| {
                             line.contains(
                                 "SEARCH e USING INDEX canonical_edges_scope_from_active_idx (scope=? AND from_id=?)",
+                            ) || line.contains(
+                                "SEARCH e USING COVERING INDEX canonical_edges_scope_from_active_idx (scope=? AND from_id=?)",
                             )
                         });
                         let has_to_seek = plan.iter().any(|line| {
                             line.contains(
                                 "SEARCH e USING INDEX canonical_edges_scope_to_active_idx (scope=? AND to_id=?)",
+                            ) || line.contains(
+                                "SEARCH e USING COVERING INDEX canonical_edges_scope_to_active_idx (scope=? AND to_id=?)",
                             )
                         });
                         let has_next_node_seek = plan.iter().any(|line| {

@@ -17,21 +17,24 @@ are owned by accepted [ADRs](adr/ADR-0.6.0-decision-index.md), maintained
 [interfaces](interfaces/README.md) (shared capability contracts under
 `interfaces/contracts/` and thin deltas including [rust.md](interfaces/rust.md)),
 and the [active architecture](design/fathomdb-data-plane-architecture-v2.md).
-The current `0.8.39` workspace (published baseline `v0.8.38` at `ecea52b20` /
-`2026-12-22` / Schema `41`) admits Schema `41` (Path A packed-BLOB vectors,
-`40`-table `TABLE_MANIFEST`, `20` visibility-trigger tables / `60` triggers,
-`64`-op / `107`-allowlist SDK, `50` shared error classes, `63` Rust facade
-types) with offline `fathomdb migrate` (`37..=40 -> 41`, CLI-only
-`legacy-vec0-migrate`) and opt-in
-`Engine.open(..., migrate=True, migrate_backup_dir=...)` (`ADR-0.8.34 #104`,
-amended by `ADR-0.8.36 #105` so `< 41 -> >= 41` upgrades are CLI-only),
-`logical_id`-alone active identity, engine-enforced caller `scope`,
-built-in-provider-or-none admission, hot `Engine.backup()`, bounded
-`Engine.compact()`, streaming `fathomdb.logical-export/v2`, cross-process
-`open_readonly` / dual-lockfile coexistence (`ADR-0.8.38 #108`), Stage 1
-single-writer replication & coordinated WAL checkpoints (`ADR-0.8.38 #109`),
-and explicit maintenance as documented there. Current release-local needs and
-requirements live in the [0.8.39 release plan](plans/0.8.39/plan.md).
+The current `0.8.40` workspace (published baseline `v0.8.39` at `15f0e9fdd` /
+`2026-12-26` / Schema `41`) targets Schema `42` (`S42-SCALE-RETENTION`, Path A
+packed-BLOB vectors, `40`-table `TABLE_MANIFEST`, `20` visibility-trigger tables
+/ `60` triggers, `66`-op / `110`-allowlist SDK, `50` shared error classes, `78`
+Rust facade types, `23` CLI doctor verbs at published `v0.8.39`) with offline
+`fathomdb migrate` (`37..=40 -> 41/42`, CLI-only `legacy-vec0-migrate`) and
+opt-in `Engine.open(..., migrate=True, migrate_backup_dir=...)` (`ADR-0.8.34 #104`,
+amended by `ADR-0.8.36 #105` so `< 41 -> >= 41` upgrades are CLI-only,
+supporting `41 -> 42` in-process), `logical_id`-alone active identity,
+engine-enforced caller `scope`, built-in-provider-or-none admission, hot
+`Engine.backup()`, bounded `Engine.compact()`, streaming
+`fathomdb.logical-export/v2`, cross-process `open_readonly` / dual-lockfile
+coexistence (`ADR-0.8.38 #108`), Stage 1 single-writer replication & coordinated
+WAL checkpoints (`ADR-0.8.38 #109`), low-latency observability (`ADR #110`),
+`F3` predicates (`ADR #111`), `read.catalog()` (`ADR #112`), `1F` `fdbgc1.`
+graph pagination (`ADR #113`), and explicit maintenance as documented there.
+Current release-local needs and requirements live in the
+[0.8.40 release plan](plans/0.8.40/plan.md).
 Historical migration fixtures do not establish a general public upgrade path;
 global acceptance IDs and thresholds are unchanged.
 
@@ -139,26 +142,25 @@ reused across suites:
     indices [10%, 50%) of vocab — i.e. the 50th–90th percentile term-
     frequency band per ADR-0.6.0-text-query-latency-gates. Warmup pass
     discarded; second pass measured (P-PERF-SAMPLES = 1,000).
-  - **AC-013** seeder: same chunk-body generator wired through a
-    deterministic-but-varying 768-d embedder (`VaryingEmbedder`,
+  - **AC-013** seeder *(historical pre-Schema-41 `vec0` note; Schema `41+` uses
+    Path A packed-BLOB `_fathomdb_vector_*` + `fathomdb-vector-simd` per
+    `ADR-0.8.36 #105`)*: same chunk-body generator wired through a
+    deterministic-but-varying embedder (`VaryingEmbedder`,
     FNV-1a hash projected to 6 sparse coordinates with unit-norm) so
-    vec0 ANN search returns distinct k=10 neighbors. Held-out query
+    vector search returns distinct k=10 neighbors. Held-out query
     body set drawn from the same distribution with a different LCG
     seed (mirrors ADR-0.6.0-retrieval-latency-gates "held-out slice").
-  - **AC-013b** recall@10 floor (Pack 2 RED, 2026-05-27): reuses
-    `seed_ac013_corpus` + `ac013_query_bodies` so latency and recall
+  - **AC-013b** recall@10 floor *(historical Pack 2 RED note from `vec0` era;
+    live Path A ground-truth comparisons scan `_fathomdb_vector_f32` directly)*:
+    reuses `seed_ac013_corpus` + `ac013_query_bodies` so latency and recall
     share a single corpus. Per query: re-embeds via `VaryingEmbedder`,
-    runs `engine.search` for production top-10, runs the brute-force
-    f32 ground-truth SQL (`SELECT rowid FROM vector_default WHERE
-    embedding MATCH vec_f32(?1) ORDER BY distance LIMIT 10`) via a
-    raw read-only `rusqlite::Connection` on the same DB path, looks
-    up bodies through `canonical_nodes.write_cursor`, and reports
+    runs `engine.search` for production top-10, compares against exact f32
+    ground-truth (historically `SELECT rowid FROM vector_default WHERE
+    embedding MATCH vec_f32(?1) ORDER BY distance LIMIT 10` on pre-Schema-41
+    `vec0`), looks up bodies through `canonical_nodes.write_cursor`, and reports
     `RECALL_NUMBERS` with mean recall@10 over `PERF_SAMPLES`. Floor
     HITL-locked at ≥ 0.90 (`dev/plans/0.7.0-HITL-recommendations.md`
-    line 89; ADR-0.7.0-vector-binary-quant § 2). Pre-Pack-2-IMPL the
-    production path is byte-equal to the ground-truth SQL so recall =
-    1.0; the test exists as the canonical regression gate for the
-    bit-KNN + f32 rerank rewrite in P2-IMPL.
+    line 89; ADR-0.7.0-vector-binary-quant § 2).
   - **AC-019** workload: re-runs AC-013's protocol immediately
     preceding the stress pass (per acceptance.md AC-019 wording),
     captures `baseline_p99`, then runs `AC019_THREADS=8` concurrent
@@ -166,28 +168,17 @@ reused across suites:
     vector + canonical reads. Tail latency captured via a bounded
     32-bucket power-of-two `LatencyHistogram` (microseconds) per the
     plan's "no unbounded `Vec<Duration>`" instruction.
-  - **Scale knobs.** Canonical scale is 1,000,000 chunk rows / 768-d
-    vectors (ADR). The CI runner sets `AC_FULL_SCALE=1` to honor it;
-    `AC012_CORPUS_N` / `AC013_CORPUS_N` env vars override per host
-    (AC-007a/b runner-pin precedent). Default scale on this aarch64
-    Tegra dev runner: AC-012 N=100,000; AC-013 N=50,000. Budgets
-    pinned to ADR values; do not relax. **AC-013 budget re-pinned
-    2026-05-27 (Pack 2 RED) to p50 ≤ 80 ms / p99 ≤ 300 ms — the
-    HITL-locked target for the bit-KNN + f32 rerank reader rewrite
-    in P2-IMPL. Canonical-CI N=1M measured 2048 / 2327 ms on the
-    f32-brute-force path
-    (archived in Git history under `0.7.0-PERF-EXP-W4.1-ac013-canonical-output.json`),
-    so the new budget is RED at canonical scale until P2-IMPL lands.**
-  - **Pack D dev-runner status (aarch64 Linux 5.15-tegra,
-    2026-05-05).** AC-012 at default N=100,000: p50=29.7 ms, p99=85
-    ms — p50 RED vs ADR 20 ms; p99 GREEN. AC-013 at N=10,000 (full
-    AGENT_LONG run not feasible on this host): p50=33 ms, p99=48 ms
-    — both GREEN against ADR 50 / 200 ms. AC-013 at N=50,000 not
-    measured: vec0 single-row insertion path on this host took
-    1,800 s wall-clock to seed 10,000 vectors (≈ 5.5 inserts/sec)
-    — engine-surface scaling gap, FLAGGED for orchestrator and Pack 7. AC-019 inherits the AC-013 seed cost; not measured at N=50k.
-    Canonical CI x86_64 tier-1 runner re-measurement is required to
-    close the perf gates.
+  - **Scale knobs.** Canonical scale is 1,000,000 chunk rows (ADR). The CI
+    runner sets `AC_FULL_SCALE=1` to honor it; `AC012_CORPUS_N` /
+    `AC013_CORPUS_N` env vars override per host (AC-007a/b runner-pin
+    precedent). Budgets pinned to ADR values; do not relax (`AC-013` /
+    `AC-072` 10k binding tier: p50 ≤ 80 ms / p99 ≤ 300 ms).
+  - **Historical Pack D dev-runner status (pre-Schema-41 `vec0` baseline,
+    aarch64 Linux 5.15-tegra, 2026-05-05):** AC-012 at N=100,000 measured
+    p50=29.7 ms / p99=85 ms; AC-013 at N=10,000 measured p50=33 ms / p99=48 ms,
+    and legacy `vec0` single-row seeding took 1,800 s for 10,000 rows (resolved
+    by Schema `41` Path A packed-BLOB storage in `0.8.36`; `0.8.39` Slice `80`
+    `ac_013` `n=10k` measured p50=54 ms / p99=61 ms).
   - **Deferral.** AC-012 / AC-013 / AC-019 are **DEFERRED for 0.6.0**
     as of Pack D close (2026-05-05) — paralleling AC-020. Harnesses
     are protocol-complete and `AGENT_LONG`-gated; canonical-runner
@@ -297,3 +288,13 @@ Test IDs are enumerated in [acceptance](acceptance.md#0837-release-acceptance-an
 Exact native-artifact provenance and qualification exits live in each slice's
 verification receipt; empirical quality/throughput claims remain distinct from
 mechanical correctness gates.
+
+## 0.8.40 Slice 10–70 verification bindings (`seq-460`)
+
+| Slice / Feature | Acceptance IDs | Target executable test suites & commands | Qualification tier |
+| --- | --- | --- | --- |
+| Slice 10 — Hygiene, ADRs `#116`–`#118` & Schema `41 -> 42` | `AC40-SCHEMA42`, `AC40-QUAL` | `fathomdb-schema/tests/step42_migration.rs`, `fathomdb-cli/tests/migrate_cli.rs` (`golden-0.8.39-schema41.sqlite`), pre-/post-`ANALYZE` erasure EQP non-scan tests (`erasure.rs` + `erasure_queue.rs`), Inspector `graph.rs` regression test, `scripts/agent-lint-migrations.sh`, `scripts/check-dev-hygiene.sh`, `scripts/agent-verify.sh --tier=fast` | Per-slice gate + CI |
+| Slice 20 — Superseded-vector hygiene (`P0`–`P3`) | `AC40-RET-ACTIVE`, `AC40-VEC-REUSE` | `packed_vector/grouped.rs` P0 tests, 5-path `active_head_count` + disabled-optimization differential oracle tests, `VectorRetentionMode::ActiveOnly` reclamation/GDPR/`SoftFallback`/rebuild/`logical-export/v2` tests, call-counting `P3` metadata-only reuse tests | `scripts/agent-verify.sh --tier=fast` + 2-core stress |
+| Slice 30 — High-scale graph, integrity & watermarked `status()` | `AC40-SCALE-100K-1M` | Iterative BFS (`cte_cap = 2500`), `graph.expand` keyset pushdown, bounded `GraphArm`, streaming `check_integrity`/`projection_rebuild`/DPI, `doctor` `registered_provenance_integrity`, watermarked `status()` happy-path & tamper/crash/race failure-mode unit & E2E tests | `scripts/agent-verify.sh --tier=fast` + 2-core stress |
+| Slice 40 — `1E` parent/chunk Pattern 3 completion | `AC40-PCHUNK-ATOM` | `dependency_closure` P0 fix, `ActivateStagedSource` `200–1,500`-chunk atomic cutover/rollback/erasure tests, `TextLedger` & `grouped_output.rs` parity, opt-in/bounded `fathomdb-mcp` `properties` readback (`field_census.rs`) | `scripts/agent-verify.sh --tier=fast` + MCP/SDK parity |
+| Slices 50, 65, 70 — Surface parity, `100k`/`1M`/`100k` scale qualification & docs | `AC40-SCALE-100K-1M`, `AC40-RET-ACTIVE`, `AC40-QUAL` | Cross-SDK/CLI/MCP parity & settings->behavior docs, `AGENT_LONG=1` `100k`/`1M`/`100k` + `1M`-superseded qualification harness, `scripts/check-low-core-concurrency.sh`, bounded `fuzz/` smoke, full `scripts/agent-verify.sh`, hosted 5-platform `ci.yml` + `security-audit.yml` | Release qualification gate |

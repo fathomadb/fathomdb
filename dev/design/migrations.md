@@ -13,25 +13,25 @@ This file owns internal fresh-bootstrap step authorship, its per-step event
 contract and the accretion guard. The old public migration loop is retained
 below as history; it is not current admission authority.
 
-## Current public boundary (0.8.36 / 0.8.37, Schema 41 Path A)
+## Current public boundary (0.8.40, Schema 42)
 
 The migration loop below is a locked historical implementation/design record.
 Public `Engine::open` does not apply automatic migrations by default to a
 nonempty earlier database. Public open accepts a missing/zero-length path and
-internally constructs the current schema at version **41** (`0.8.36` and
-`0.8.37` share Schema `41` with zero new schema migrations; prior versions were
-`40` in `0.8.34`–`0.8.35`, `39` in `0.8.32`, `38` in `0.8.31`, `37` in
-`0.8.28`–`0.8.30`);
+internally constructs the current schema at version **42** (`0.8.40` adds
+additive Step 42 `S42-SCALE-RETENTION` per `ADR #116`/`#117`; prior versions
+were `41` in `0.8.36`–`0.8.39`, `40` in `0.8.34`–`0.8.35`, `39` in `0.8.32`,
+`38` in `0.8.31`, `37` in `0.8.28`–`0.8.30`);
 any nonempty database with another `user_version` is refused before product
 mutation unless the caller explicitly opts into migration. Quiescent committed
-stores at supported prior versions (`37 -> 38 -> 39 -> 40 -> 41`) with no
+stores at supported prior versions (`37 -> 38 -> 39 -> 40 -> 41 -> 42`) with no
 pending erasures upgrade via explicit offline CLI
 `fathomdb migrate --backup-dir <dir> <db-path>` (`ADR #104`; amended by
 `ADR #105` / `H2` so `< 41 -> >= 41` `vec0 -> Path A` upgrades are CLI-only via
 `legacy-vec0-migrate`, with in-process SDK `Engine::open(..., migrate=true,
 migrate_backup_dir=...)` returning `IncompatibleSchemaVersion` directing callers
-to `fathomdb migrate`, while remaining a no-op on Schema `41` and ready for
-future `41 -> 42+` upgrades); there is no silent automatic migration on
+to `fathomdb migrate`, while supporting `41 -> 42` in-process and acting as a
+clean no-op on Schema `42`); there is no silent automatic migration on
 `Engine::open` and no older historical upgrade matrix.
 
 Migration-step definitions and the accretion guard remain maintained developer
@@ -56,7 +56,16 @@ replaced legacy `vec0` (`vector_default`) with `5` Path A packed-BLOB vector
 tables (`_fathomdb_vector_{chunks,chunk_sq8,chunk_attrs,row_loc,f32}`) and
 unified `_fathomdb_embedder_profiles`, expanding `TABLE_MANIFEST` to **`40`**
 tables (`36` regular + `4` FTS5 virtual) and upgrading `37..=40 -> 41`
-atomically inside `BEGIN IMMEDIATE` under `PRAGMA secure_delete = ON`.
+atomically inside `BEGIN IMMEDIATE` under `PRAGMA secure_delete = ON`. In
+`0.8.40`, Step 42 (`S42-SCALE-RETENTION`, [`ADR #116`](../adr/ADR-0.8.40-superseded-vector-hygiene-and-active-only-retention.md)
+and [`ADR #117`](../adr/ADR-0.8.40-high-scale-graph-readiness-and-ops.md)) adds
+additive `_fathomdb_embedder_profiles.vector_retention` and
+`_fathomdb_vector_chunks.active_head_count` columns (with strict bitmask/lifecycle
+validated popcount backfill), partial `active_head_count > 0` and
+`canonical_edges WHERE body IS NOT NULL` indexes, 4-column covering active edge
+indexes (`canonical_edges_scope_{from,to}_active_idx`), and drops redundant
+non-partial `canonical_edges_scope_{from,to}_id_idx` (zero table rebuilds, zero
+`INSERT...SELECT`), keeping `TABLE_MANIFEST` at `40` tables.
 Historical step SQL generators remain accretion-guarded and unchanged.
 
 ## Ownership boundary

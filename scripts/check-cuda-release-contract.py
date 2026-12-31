@@ -1353,7 +1353,7 @@ def main() -> None:
     )
     if not re.search(r"^    environment: cuda-unmerged-preflight$", job, re.MULTILINE):
         fail("cuda-contract-preflight must use the exact direct protected environment scalar")
-    require_fragment(job, "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093", "cuda-contract-preflight")
+    require_fragment(job, "actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c", "cuda-contract-preflight")
     if not re.search(
         r"python3 control-plane/scripts/release/verify-cuda-unmerged-receipt\.py \\\n"
         r"\s+--receipt control-plane/receipt/cuda-unmerged-route-receipt\.json \\\n"

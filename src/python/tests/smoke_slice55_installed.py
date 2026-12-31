@@ -138,7 +138,7 @@ def main() -> None:
         assert backup_path.is_file() and sha_path.is_file()
         assert len(backup_report.sha256) == 64
         assert backup_report.bytes > 0
-        assert backup_report.schema_version == 41
+        assert backup_report.schema_version == 42
         assert sha_path.read_text(encoding="utf-8").strip().split()[0] == backup_report.sha256
         reopened_backup = fathomdb.Engine.open(str(backup_path), use_default_embedder=False)
         try:
@@ -185,12 +185,12 @@ def main() -> None:
                 )
                 try:
                     open_report = reopened_cur.open_report()
-                    assert open_report.schema_version_before == 41
-                    assert open_report.schema_version_after == 41
+                    assert open_report.schema_version_before == 42
+                    assert open_report.schema_version_after == 42
                 finally:
                     reopened_cur.close()
                 with closing(sqlite3.connect(backup_path)) as conn:
-                    assert conn.execute("PRAGMA user_version").fetchone()[0] == 41
+                    assert conn.execute("PRAGMA user_version").fetchone()[0] == 42
 
         corrupt_path = root / "corrupt.fathom"
         corrupt = fathomdb.Engine.open(str(corrupt_path), use_default_embedder=False)

@@ -680,6 +680,61 @@ fn batch_source_ref(sorted_unique_ids: &[&str]) -> String {
     format!("batch:{}:{}", sorted_unique_ids.len(), crate::identity::hex_encode(&hasher.finalize()))
 }
 
+/// Production SQL checking whether an absent logical node still has any
+/// independently admitted touching edges (active or superseded, outgoing or incoming).
+pub const ERASURE_TOUCHING_EDGES_SQL: &str = "SELECT EXISTS(\
+    SELECT 1 FROM canonical_edges INDEXED BY canonical_edges_scope_from_active_idx \
+     WHERE scope=?1 AND from_id=?2 AND superseded_at IS NULL \
+    UNION ALL \
+    SELECT 1 FROM canonical_edges INDEXED BY canonical_edges_scope_from_sup_kind_idx \
+     WHERE scope=?1 AND from_id=?2 AND superseded_at IS NOT NULL \
+    UNION ALL \
+    SELECT 1 FROM canonical_edges INDEXED BY canonical_edges_scope_to_active_idx \
+     WHERE scope=?1 AND to_id=?2 AND superseded_at IS NULL \
+    UNION ALL \
+    SELECT 1 FROM canonical_edges INDEXED BY canonical_edges_scope_to_sup_kind_idx \
+     WHERE scope=?1 AND to_id=?2 AND superseded_at IS NOT NULL\
+)";
+
+/// Production SQL collecting every touching edge cursor for a purged logical node
+/// across active and superseded revisions while deduplicating self-loops via `from_id != ?2`.
+pub const ERASURE_TOUCHING_EDGE_CURSORS_SQL: &str =
+    "SELECT write_cursor FROM canonical_edges INDEXED BY canonical_edges_scope_from_active_idx \
+      WHERE scope = ?1 AND from_id = ?2 AND superseded_at IS NULL \
+     UNION ALL \
+     SELECT write_cursor FROM canonical_edges INDEXED BY canonical_edges_scope_from_sup_kind_idx \
+      WHERE scope = ?1 AND from_id = ?2 AND superseded_at IS NOT NULL \
+     UNION ALL \
+     SELECT write_cursor FROM canonical_edges INDEXED BY canonical_edges_scope_to_active_idx \
+      WHERE scope = ?1 AND to_id = ?2 AND from_id != ?2 AND superseded_at IS NULL \
+     UNION ALL \
+     SELECT write_cursor FROM canonical_edges INDEXED BY canonical_edges_scope_to_sup_kind_idx \
+      WHERE scope = ?1 AND to_id = ?2 AND from_id != ?2 AND superseded_at IS NOT NULL";
+
+/// Production targeted `DELETE` arms erasing every touching edge revision of a purged logical node.
+pub const ERASURE_DELETE_EDGE_ARMS_SQL: [(&str, &str); 4] = [
+    (
+        "canonical_edges_scope_from_active_idx",
+        "DELETE FROM canonical_edges INDEXED BY canonical_edges_scope_from_active_idx \
+          WHERE scope = ?1 AND from_id = ?2 AND superseded_at IS NULL",
+    ),
+    (
+        "canonical_edges_scope_from_sup_kind_idx",
+        "DELETE FROM canonical_edges INDEXED BY canonical_edges_scope_from_sup_kind_idx \
+          WHERE scope = ?1 AND from_id = ?2 AND superseded_at IS NOT NULL",
+    ),
+    (
+        "canonical_edges_scope_to_active_idx",
+        "DELETE FROM canonical_edges INDEXED BY canonical_edges_scope_to_active_idx \
+          WHERE scope = ?1 AND to_id = ?2 AND from_id != ?2 AND superseded_at IS NULL",
+    ),
+    (
+        "canonical_edges_scope_to_sup_kind_idx",
+        "DELETE FROM canonical_edges INDEXED BY canonical_edges_scope_to_sup_kind_idx \
+          WHERE scope = ?1 AND to_id = ?2 AND from_id != ?2 AND superseded_at IS NOT NULL",
+    ),
+];
+
 impl Engine {
     /// Settle projection execution and freeze new scans for an erasure
     /// transaction. A direct [`Self::drain`] keeps Slice 30's immediate typed
@@ -1070,11 +1125,7 @@ impl Engine {
         let from_state = match current {
             None => {
                 let touching: bool = tx
-                    .query_row(
-                        "SELECT EXISTS(SELECT 1 FROM canonical_edges WHERE scope=?1 AND (from_id=?2 OR to_id=?2))",
-                        params![scope, lid],
-                        |r| r.get(0),
-                    )
+                    .query_row(ERASURE_TOUCHING_EDGES_SQL, params![scope, lid], |r| r.get(0))
                     .map_err(|_| EngineError::Storage)?;
                 if !touching {
                     let current_floor = self
@@ -1125,12 +1176,8 @@ impl Engine {
             cursors
         };
         let mut edge_cursors: Vec<i64> = {
-            let mut stmt = tx
-                .prepare(
-                    "SELECT write_cursor FROM canonical_edges \
-                     WHERE scope = ?1 AND (from_id = ?2 OR to_id = ?2)",
-                )
-                .map_err(|_| EngineError::Storage)?;
+            let mut stmt =
+                tx.prepare(ERASURE_TOUCHING_EDGE_CURSORS_SQL).map_err(|_| EngineError::Storage)?;
             let rows = stmt
                 .query_map(params![scope, lid], |row| row.get::<_, i64>(0))
                 .map_err(|_| EngineError::Storage)?;
@@ -1305,11 +1352,9 @@ impl Engine {
             params![scope, lid],
         )
         .map_err(|_| EngineError::Storage)?;
-        tx.execute(
-            "DELETE FROM canonical_edges WHERE scope = ?1 AND (from_id = ?2 OR to_id = ?2)",
-            params![scope, lid],
-        )
-        .map_err(|_| EngineError::Storage)?;
+        for (_, delete_sql) in ERASURE_DELETE_EDGE_ARMS_SQL {
+            tx.execute(delete_sql, params![scope, lid]).map_err(|_| EngineError::Storage)?;
+        }
 
         // 0.8.20 Slice 5 fix-1 (codex §9 P2) — durably record the redaction this
         // erasure now owes, atomically with the deletes above. Registered

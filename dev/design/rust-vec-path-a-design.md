@@ -1,8 +1,8 @@
 ---
 title: Path A Vector Layer — Packed SQLite BLOB + Rust SIMD Engine Design
 status: ACTIVE
-date: 2026-12-14
-target_release: 0.8.37
+date: 2026-12-30
+target_release: 0.8.39
 blast_radius: fathomdb-vector-simd; fathomdb-schema; fathomdb-engine; fathomdb-cli; fathomdb-inspector; REQ-011, REQ-025c, REQ-028b, REQ-028c, REQ-040, REQ-044, REQ-051 (superseded by ADR #105), SM-REQ-02, SM-REQ-03, SM-REQ-07, SM-REQ-11, SM-REQ-12, D2-REQ-01, D2-REQ-02, D2-REQ-03, INS-04, INS-08.4, INS-09.3
 ---
 
@@ -25,7 +25,7 @@ Path A replaces the `vec0` virtual table with **normal SQLite tables + packed `B
 
 1. **Single-file WAL ACID & `SAVEPOINT` Atomicity:** All vector chunks, metadata, and `f32` payloads live in the primary SQLite database file; every multi-table write/delete uses nested `SAVEPOINT` atomicity and `INSERT ... RETURNING`.
 2. **MVCC Snapshot & `FrozenReadContextV1`:** Reads execute inside the caller's `BEGIN DEFERRED` transaction, requiring zero external snapshot/freshness handshake.
-3. **Read-Only SQLite & Future Replication Readiness:** Normal SQLite B-trees require no virtual-table shadow-table special handling under `SQLITE_OPEN_READ_ONLY` + `PRAGMA query_only = ON` or future Stage 1 WAL shipping (planned for `0.8.38`), and keep `logical-export/v2` uncentered `f32` portability + clean `EmbedderChoice::None` opening intact.
+3. **Read-Only SQLite & Stage 1 Replication Readiness:** Normal SQLite B-trees require no virtual-table shadow-table special handling under `SQLITE_OPEN_READ_ONLY` + `PRAGMA query_only = ON` or Stage 1 WAL shipping (shipped in `0.8.38`, `ADR #108`/`#109`), and keep `logical-export/v2` uncentered `f32` portability + clean `EmbedderChoice::None` opening intact.
 4. **GDPR Physical Erasure (`PRAGMA secure_delete = ON`):** Deletions/excisions zero dead slots (including binary codes, `rowid`s, metadata, statuses, sibling SQ8 codes, and dynamic attributes) inside packed chunks, drop empty chunks + sibling rows, and delete `f32` rows inside the erasing transaction; `erasure` finishes with `PRAGMA wal_checkpoint(TRUNCATE)` + `incremental_vacuum` (respecting `ExplicitMaintenance`) so zero pre-image WAL/freelist residue survives on disk.
 5. **Fail-Closed Validation:** Corrupted BLOB lengths, out-of-range integer headers (`row_count`, `live_count`, `slot`), `NaN`/`±Inf` inputs, invalid attributes, and dimension mismatches return typed errors (`PackedVecError` / `EngineError`) and never panic or perform out-of-bounds reads in release builds.
 

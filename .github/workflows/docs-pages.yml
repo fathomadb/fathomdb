@@ -100,7 +100,7 @@ jobs:
           GIT_TERMINAL_PROMPT: "0"
         run: python3 scripts/release/check-pages-source.py --repo "$GITHUB_WORKSPACE" --candidate "$GITHUB_SHA"
       - name: Install the documentation builder
-        run: python3 -m pip install --disable-pip-version-check mkdocs
+        run: python3 -m pip install --disable-pip-version-check -r tools/docs/requirements.txt
       # Each deployment replaces the whole site, so every published Tegra
       # wheel and Node tarball in the retained list is rebuilt from its
       # pinned SHA-256; the Jetson Pages route consumes the same list.

@@ -900,7 +900,7 @@ fn put_declaration_base_row(
     Ok(())
 }
 
-fn declaration_digest(connection: &Connection) -> Result<String, EngineError> {
+pub(crate) fn declaration_digest(connection: &Connection) -> Result<String, EngineError> {
     let schema_version: u32 = connection
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .map_err(|_| EngineError::Storage)?;
@@ -1001,6 +1001,17 @@ fn declaration_digest(connection: &Connection) -> Result<String, EngineError> {
         put_scalar(&mut bytes, &value);
     }
     bytes.extend_from_slice(&u64::from(profile.3).to_be_bytes());
+    if schema_version >= 42 {
+        let vector_retention: String = connection
+            .query_row(
+                "SELECT vector_retention FROM _fathomdb_embedder_profiles \
+                 WHERE profile='default'",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|_| EngineError::Storage)?;
+        put_scalar(&mut bytes, &vector_retention);
+    }
     Ok(crate::identity::hex_encode(&Sha256::digest(bytes)))
 }
 
@@ -1258,6 +1269,24 @@ pub(crate) fn current_generation(connection: &Connection) -> Result<GenerationRo
 /// Must only be called inside the migration transaction after the pre-upgrade
 /// Schema-37 serving generation was already validated by [`current_generation`].
 pub(crate) fn rehash_serving_declaration_for_schema_38(
+    connection: &Connection,
+) -> Result<(), EngineError> {
+    rehash_serving_declaration_on_schema_upgrade(connection)
+}
+
+/// Recompute the serving generation's `declaration_sha256` after a Schema
+/// 41 -> 42 upgrade has added `vector_retention` to
+/// `_fathomdb_embedder_profiles` and stamped `PRAGMA user_version = 42`.
+///
+/// Must only be called inside the migration transaction after the pre-upgrade
+/// serving generation was validated by [`current_generation`].
+pub(crate) fn rehash_serving_declaration_for_schema_42(
+    connection: &Connection,
+) -> Result<(), EngineError> {
+    rehash_serving_declaration_on_schema_upgrade(connection)
+}
+
+fn rehash_serving_declaration_on_schema_upgrade(
     connection: &Connection,
 ) -> Result<(), EngineError> {
     let row: Option<(String, String)> = connection

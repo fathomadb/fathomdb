@@ -670,9 +670,9 @@ fn cli_rich_multihop_matrix_37_38_39_40_to_41() {
         assert_eq!(body["verb"], "migrate");
         assert_eq!(body["status"], "ok");
         assert_eq!(body["from_version"], schema_version);
-        assert_eq!(body["to_version"], 41);
+        assert_eq!(body["to_version"], 42);
         assert_eq!(body["backup_sha256"], pre_sha);
-        let expected_step_count = (41 - schema_version) as usize;
+        let expected_step_count = (42 - schema_version) as usize;
         assert_eq!(body["completed_steps"].as_array().unwrap().len(), expected_step_count);
         assert_eq!(dir_file_count(&backup_dir), 2, "must write exactly one backup + .sha256");
         assert_eq!(body["integrity"]["status"], "clean");
@@ -682,7 +682,7 @@ fn cli_rich_multihop_matrix_37_38_39_40_to_41() {
         let (hist_code, hist_body) =
             run_cli_json(&["doctor", "migration-history", "--json", db.to_str().unwrap()]);
         assert_eq!(hist_code, 0, "schema {schema_version} history: {hist_body}");
-        assert_eq!(hist_body["schema_version"], 41);
+        assert_eq!(hist_body["schema_version"], 42);
         let recorded_targets: Vec<u64> = hist_body["entries"]
             .as_array()
             .unwrap()
@@ -690,9 +690,9 @@ fn cli_rich_multihop_matrix_37_38_39_40_to_41() {
             .map(|e| e["to_version"].as_u64().unwrap())
             .collect();
         let expected_targets: Vec<u64> = if schema_version == 40 {
-            vec![40, 41]
+            vec![40, 41, 42]
         } else {
-            ((u64::from(schema_version) + 1)..=41).collect()
+            ((u64::from(schema_version) + 1)..=42).collect()
         };
         assert_eq!(
             recorded_targets, expected_targets,
@@ -849,7 +849,7 @@ fn cli_rich_restore_byte_identical_and_pending_erasure_roundtrip() {
             db.to_str().unwrap(),
         ]);
         assert_eq!(ok_code, 0, "{ok_body}");
-        assert_eq!(ok_body["to_version"], 41);
+        assert_eq!(ok_body["to_version"], 42);
         assert_eq!(ok_body["backup_sha256"], pre_migrate_sha);
 
         // 3. `fathomdb migrate --restore <backup>` restores byte-identical pre-upgrade snapshot.
@@ -923,7 +923,7 @@ fn cli_sdk_h2_carveout_all_legacy_versions_unchanged_sha256() {
             code, 0,
             "CLI migrate after H2 refusal failed for schema {schema_version}: {body}"
         );
-        assert_eq!(body["to_version"], 41);
+        assert_eq!(body["to_version"], 42);
         assert_eq!(body["backup_sha256"], pre_sha);
     }
 }

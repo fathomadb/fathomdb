@@ -180,7 +180,7 @@ if (process.env.FATHOMDB_S57_TS_WORKER_DB) {
         const backupPath = join(dir, "ts-e2e-backup.sqlite");
         const report = await writer.backup(backupPath);
         assert.ok(report.bytes > 0);
-        assert.equal(report.schemaVersion, 41);
+        assert.equal(report.schemaVersion, 42);
 
         const restored = await Engine.openReadonly(backupPath, { useDefaultEmbedder: false });
         try {

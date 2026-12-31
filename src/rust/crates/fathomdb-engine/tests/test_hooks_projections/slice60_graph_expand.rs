@@ -751,7 +751,7 @@ fn hook_test_lock() -> std::sync::MutexGuard<'static, ()> {
 
 #[test]
 fn endpoint_plans_use_shipped_indexes_without_full_edge_scan_and_schema_stays_38() {
-    assert_eq!(SCHEMA_VERSION, 41);
+    assert_eq!(SCHEMA_VERSION, 42);
     let dir = TempDir::new().unwrap();
     let opened = Engine::open(path(&dir, "plans")).unwrap();
     for direction in
@@ -762,11 +762,16 @@ fn endpoint_plans_use_shipped_indexes_without_full_edge_scan_and_schema_stays_38
             line.contains(
                 "SEARCH canonical_edges USING INDEX canonical_edges_scope_from_active_idx",
             ) || line.contains(
+                "SEARCH canonical_edges USING COVERING INDEX canonical_edges_scope_from_active_idx",
+            ) || line.contains(
                 "SEARCH canonical_edges USING INDEX canonical_edges_scope_from_sup_kind_idx",
             )
         });
         let has_to = plan.iter().any(|line| {
             line.contains("SEARCH canonical_edges USING INDEX canonical_edges_scope_to_active_idx")
+                || line.contains(
+                    "SEARCH canonical_edges USING COVERING INDEX canonical_edges_scope_to_active_idx",
+                )
                 || line.contains(
                     "SEARCH canonical_edges USING INDEX canonical_edges_scope_to_sup_kind_idx",
                 )

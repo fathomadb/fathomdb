@@ -112,7 +112,7 @@ def test_read_catalog_rw_ro_scope_and_truncation(tmp_path: Path) -> None:
         ])
         rw_cat: CatalogV1 = read.catalog(eng)
         assert rw_cat.schema_version == 1
-        assert rw_cat.db_schema_version == 41
+        assert rw_cat.db_schema_version == 42
         assert rw_cat.exact is True
         assert rw_cat.time_capped is False
         assert rw_cat.bounds.section_item_cap == 200

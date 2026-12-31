@@ -149,7 +149,7 @@ qualified classic Jetson route keep their existing scope.
 ## On-disk schema
 
 The **0.8.39** release sets `SCHEMA_VERSION` to **41** Path A packed-BLOB
-vector storage (unchanged from `0.8.36`–`0.8.38`; `0.8.34`/`0.8.35` used **40**; `0.8.32` used **39**). A
+vector storage (`0.8.36`–`0.8.39`; `0.8.34`/`0.8.35` used **40**; `0.8.32` used **39**). A
 missing or zero-length path bootstraps directly at the release's current schema
 with `PRAGMA auto_vacuum = INCREMENTAL`. Existing Schema 37–39 stores upgraded
 in place retain `PRAGMA auto_vacuum = NONE` until rebuilt via `fathomdb export`

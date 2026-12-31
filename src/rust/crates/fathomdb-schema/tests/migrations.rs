@@ -232,10 +232,19 @@ fn s12_g0_adds_logical_id_superseded_at_columns_and_partial_unique_index() {
         "canonical_nodes_scope_logical_active_idx",
         "canonical_edges_scope_logical_active_idx",
         "canonical_nodes_scope_kind_idx",
-        "canonical_edges_scope_from_id_idx",
-        "canonical_edges_scope_to_id_idx",
+        "canonical_edges_scope_from_active_idx",
+        "canonical_edges_scope_to_active_idx",
+        "canonical_edges_scope_from_sup_kind_idx",
+        "canonical_edges_scope_to_sup_kind_idx",
     ] {
         assert_eq!(index_present(idx), 1, "index {idx} must exist after migrate");
+    }
+    for dropped in ["canonical_edges_scope_from_id_idx", "canonical_edges_scope_to_id_idx"] {
+        assert_eq!(
+            index_present(dropped),
+            0,
+            "redundant index {dropped} must be dropped in Step 42"
+        );
     }
 
     // The active-row uniqueness index must be partial (WHERE superseded_at IS NULL)

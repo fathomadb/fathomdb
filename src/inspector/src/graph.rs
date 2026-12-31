@@ -552,9 +552,24 @@ impl Reader {
                              WHERE scope=?1 AND {column}=?2 AND superseded_at IS NULL ORDER BY rowid LIMIT ?3"
                         )
                     } else {
+                        let (active_idx, sup_idx) = if column == "from_id" {
+                            (
+                                "canonical_edges_scope_from_active_idx",
+                                "canonical_edges_scope_from_sup_kind_idx",
+                            )
+                        } else {
+                            (
+                                "canonical_edges_scope_to_active_idx",
+                                "canonical_edges_scope_to_sup_kind_idx",
+                            )
+                        };
                         format!(
-                            "SELECT rowid,write_cursor FROM canonical_edges INDEXED BY canonical_edges_scope_{column}_idx \
-                             WHERE scope=?1 AND {column}=?2 ORDER BY rowid LIMIT ?3"
+                            "SELECT rowid,write_cursor FROM canonical_edges INDEXED BY {active_idx} \
+                             WHERE scope=?1 AND {column}=?2 AND superseded_at IS NULL \
+                             UNION ALL \
+                             SELECT rowid,write_cursor FROM canonical_edges INDEXED BY {sup_idx} \
+                             WHERE scope=?1 AND {column}=?2 AND superseded_at IS NOT NULL \
+                             ORDER BY rowid LIMIT ?3"
                         )
                     };
                     let mut statement = c.prepare(&sql).map_err(|_| "storage")?;

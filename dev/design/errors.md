@@ -238,7 +238,7 @@ This file owns the stable inputs bindings map from:
 ## Binding-facing class matrix
 
 The matrix below is the canonical cross-binding class-stem table (`50` shared
-classes total: `1` catch-all base + `49` concrete leaf classes on `0.8.38`).
+classes total: `1` catch-all base + `49` concrete leaf classes on `0.8.39`).
 Per-language interface docs may apply idiomatic casing, but they must not
 rename the semantic class stems or collapse distinct rows.
 

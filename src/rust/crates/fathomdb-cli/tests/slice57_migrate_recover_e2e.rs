@@ -167,7 +167,7 @@ fn mtp_o1_version_dpi_live_lock_and_golden_migrations_38_39_40_to_41() {
         assert_eq!(code, exit_code::OK, "migrate {fixture_name} failed: {body}");
         assert_eq!(body["status"], "ok", "{body}");
         assert_eq!(body["from_version"], expected_from, "{body}");
-        assert_eq!(body["to_version"], 41, "{body}");
+        assert_eq!(body["to_version"], 42, "{body}");
         let backup_path = body["backup_path"].as_str().expect("backup_path").to_string();
 
         // Idempotent repeat -> exit 70 E_MIGRATE_ALREADY_CURRENT.
@@ -270,7 +270,7 @@ fn mtp_o2_dirty_erasure_blocks_migrate_queued_survives_and_schema41_recover_clea
             db.to_str().unwrap(),
         ]);
         assert_eq!(code, exit_code::OK, "queued {fixture_name} must migrate cleanly: {body}");
-        assert_eq!(body["to_version"], 41);
+        assert_eq!(body["to_version"], 42);
 
         let after_queued: i64 = {
             let conn = Connection::open(&db).expect("open migrated");

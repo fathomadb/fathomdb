@@ -238,11 +238,18 @@ fn build_bfs_sql(
     const NOW_IDX: usize = 3;
     const EDGE_NOW_IDX: usize = 4;
 
-    let (edge_join, target_expr) = match direction {
-        TraversalDirection::Outgoing => ("e.from_id = t.logical_id", "e.to_id"),
-        TraversalDirection::Incoming => ("e.to_id = t.logical_id", "e.from_id"),
+    let (edge_where, target_expr) = match direction {
+        TraversalDirection::Outgoing => (
+            "e.scope = t.scope AND e.from_id = t.logical_id AND e.superseded_at IS NULL",
+            "e.to_id",
+        ),
+        TraversalDirection::Incoming => (
+            "e.scope = t.scope AND e.to_id = t.logical_id AND e.superseded_at IS NULL",
+            "e.from_id",
+        ),
         TraversalDirection::Both => (
-            "(e.from_id = t.logical_id OR e.to_id = t.logical_id)",
+            "((e.scope = t.scope AND e.from_id = t.logical_id AND e.superseded_at IS NULL) \
+              OR (e.scope = t.scope AND e.to_id = t.logical_id AND e.superseded_at IS NULL))",
             "CASE WHEN e.from_id = t.logical_id THEN e.to_id ELSE e.from_id END",
         ),
     };
@@ -280,9 +287,9 @@ fn build_bfs_sql(
     UNION ALL
     SELECT t.scope, {target_expr}, t.depth + 1, t.visited || hex(t.scope) || char(31) || {target_expr} || char(30)
     FROM traversal t
-    JOIN canonical_edges e ON e.scope = t.scope AND {edge_join}
+    CROSS JOIN canonical_edges e
     WHERE t.depth < ?2
-      AND e.superseded_at IS NULL{edge_valid}
+      AND {edge_where}{edge_valid}
       AND EXISTS (
         SELECT 1 FROM canonical_nodes next_n
         WHERE next_n.scope = e.scope AND next_n.logical_id = {target_expr}{next_node}
@@ -337,7 +344,15 @@ fn build_bfs_with_depth_sql(
     let next_node = view.node_sql("next_n", 3);
     let projection_node = view.node_sql("n", 3);
     let edge_valid = edge_validity_sql_for_view("e", 3, &view.view);
-    let edge_existence = view.view.edge_existence_sql("e");
+    let edge_where = if view.view.include_superseded {
+        "((e.scope=t.scope AND e.from_id=t.logical_id AND e.superseded_at IS NULL) \
+          OR (e.scope=t.scope AND e.from_id=t.logical_id AND e.superseded_at IS NOT NULL) \
+          OR (e.scope=t.scope AND e.to_id=t.logical_id AND e.superseded_at IS NULL) \
+          OR (e.scope=t.scope AND e.to_id=t.logical_id AND e.superseded_at IS NOT NULL))"
+    } else {
+        "((e.scope=t.scope AND e.from_id=t.logical_id AND e.superseded_at IS NULL) \
+          OR (e.scope=t.scope AND e.to_id=t.logical_id AND e.superseded_at IS NULL))"
+    };
     let mut params = vec![rusqlite::types::Value::Null; 4];
     let anchor_eligibility = crate::filter::append_node_eligibility_sql_view(
         connection,
@@ -367,8 +382,8 @@ fn build_bfs_with_depth_sql(
       UNION ALL
       SELECT t.scope,CASE WHEN e.from_id=t.logical_id THEN e.to_id ELSE e.from_id END,t.depth+1,
         t.visited || hex(t.scope) || char(31) || CASE WHEN e.from_id=t.logical_id THEN e.to_id ELSE e.from_id END || char(30)
-      FROM traversal t JOIN canonical_edges e ON e.scope=t.scope AND (e.from_id=t.logical_id OR e.to_id=t.logical_id)
-      WHERE t.depth<?2{edge_existence}{edge_valid}
+      FROM traversal t CROSS JOIN canonical_edges e
+      WHERE t.depth<?2 AND {edge_where}{edge_valid}
         AND EXISTS(SELECT 1 FROM canonical_nodes next_n
           WHERE next_n.scope=e.scope AND next_n.logical_id=CASE WHEN e.from_id=t.logical_id THEN e.to_id ELSE e.from_id END
           {next_node}{next_eligibility})
@@ -918,6 +933,36 @@ pub(crate) fn explain_graph_neighbors_in_tx(
     let mut statement = tx.prepare(&explain_sql)?;
     let rows = statement
         .query_map(rusqlite::params_from_iter(binds.iter()), |row| row.get::<_, String>(3))?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row?);
+    }
+    Ok(out)
+}
+
+/// Slice 10 (`A-P2-4`) test seam — run `EXPLAIN QUERY PLAN` on the production
+/// `build_bfs_with_depth_sql` query (`search_expand` BFS CTE) with either
+/// `include_superseded = false` or `include_superseded = true`.
+#[cfg(any(test, feature = "test-hooks"))]
+pub(crate) fn explain_bfs_with_depth_query(
+    connection: &Connection,
+    root_logical_id: &str,
+    depth: u32,
+    scope: &str,
+    include_superseded: bool,
+) -> rusqlite::Result<Vec<String>> {
+    let view = ReadView { include_superseded, ..ReadView::default() };
+    let frozen = view.freeze();
+    let now = frozen.now_param().unwrap_or(1_750_000_000);
+    let (sql, mut params) = build_bfs_with_depth_sql(connection, frozen, None)?;
+    params[0] = rusqlite::types::Value::Text(root_logical_id.to_string());
+    params[1] = rusqlite::types::Value::Integer(i64::from(depth));
+    params[2] = rusqlite::types::Value::Integer(now);
+    params[3] = rusqlite::types::Value::Text(scope.to_string());
+    let explain_sql = format!("EXPLAIN QUERY PLAN {sql}");
+    let mut statement = connection.prepare(&explain_sql)?;
+    let rows = statement
+        .query_map(rusqlite::params_from_iter(params.iter()), |row| row.get::<_, String>(3))?;
     let mut out = Vec::new();
     for row in rows {
         out.push(row?);

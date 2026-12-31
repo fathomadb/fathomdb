@@ -3,13 +3,13 @@ title: FathomDB data-plane architecture v2
 status: ACTIVE
 architecture_version: 2.2
 implementation_status: active source authority for the integrated profile
-target_release: 0.8.38
+target_release: 0.8.39
 baseline: dev/design/fathomdb-data-plane-architecture-v1.md
 approval_status: APPROVED
 approved_by: 0.8.25 Slice 6 HITL seq-272..274
 activation_gate: 0.8.25 Slice 7 S7-07 GREEN
 activated_on: 2026-09-02
-last_reconciled: 2026-12-21 0.8.38 Slice 60 reconciliation (14 workspace members, Schema 41 Path A live, 40 TABLE_MANIFEST tables, 20 vis-trigger tables / 60 triggers, 64 governed ops / 107 allowlist, 50 error classes, 63 facade types, ADR #108 open_readonly & dual-lockfile coexistence, ADR #109 Stage 1 replication & coordinated WAL checkpoints, Inspector 0.8.38 parity, Slice 58 seq-451 remediations)
+last_reconciled: 2026-12-30 0.8.39 published baseline reconciliation (14 workspace members, Schema 41 Path A live, 40 TABLE_MANIFEST tables, 20 vis-trigger tables / 60 triggers, 66 governed ops / 110 allowlist, 50 error classes, 78 facade types, 23 CLI doctor verbs, ADR #110-#115)
 ---
 
 # FathomDB data-plane architecture v2
@@ -46,12 +46,13 @@ The current Rust workspace has **fourteen** members: `fathomdb`, `fathomdb-sdk`,
 the publishable `fathomdb-mcp` binary, the internal `fathomdb-tc5-benchmark`, and
 `fathomdb-inspector` (`src/inspector/`). The dedicated
 Rust application SDK is a peer of the Python and TypeScript SDKs, with the
-64 live governed operation endpoints (`107` allowlist members in
+66 live governed operation endpoints (`110` allowlist members in
 `scripts/governed-surface-pin.json`, `5` core, `5` `recovery_denylist`, `2`
-`runtime_controls`, `50` shared error classes, and `63` governed `fathomdb`
+`runtime_controls`, `50` shared error classes, and `78` governed `fathomdb`
 facade types) across `Engine` (including cross-process `open_readonly` per
-`ADR-0.8.38 #108`, hot `backup`, bounded `compact` per
-`ADR-0.8.34 #104`, and batch `erase_sources`), `read`, `graph`, `admin`, and
+`ADR-0.8.38 #108`, `metrics_snapshot` per `ADR-0.8.39 #110`, hot `backup`,
+bounded `compact` per `ADR-0.8.34 #104`, and batch `erase_sources`), `read`
+(including `read.catalog` per `ADR-0.8.39 #112`), `graph`, `admin`, and
 package-level helpers (`rerank`, `pack_context`, `pack_evidence`,
 `map_ce_winner_to_evidence`). The standalone `embed_batch_cls` and explicit `release_models` operations
 remain outside that signed map. Arguments and defaults follow the accepted
@@ -574,14 +575,14 @@ reuses, amends, or supersedes them.
 Run `python3 scripts/release-current.py` to find the current release state
 and its allocation. The [engineering index](../README.md#where-the-live-work-is)
 links the plan and board conventions. Accepted ADRs and maintained interface
-contracts define semantics. Published `v0.8.38` (`ecea52b20` / `2026-12-22`,
+contracts define semantics. Published `v0.8.39` (`15f0e9fdd` / `2026-12-26`,
 Schema `41` Path A, `40` `TABLE_MANIFEST` tables, `20` visibility-trigger
-tables / `60` triggers, `64` governed SDK ops / `107` allowlist members / `50`
-shared error classes / `63` `fathomdb` facade types, `ADR #108` cross-process
-`Engine::open_readonly` & dual-lockfile coexistence, `ADR #109` Stage 1
-single-writer replication & coordinated WAL checkpoints) is the latest published
-release baseline while `dev/0.8.39` prepares `0.8.39` (`SCHEMA_VERSION = 41`
-unchanged).
+tables / `60` triggers, `66` governed SDK ops / `110` allowlist members / `50`
+shared error classes / `78` `fathomdb` facade types / `23` CLI doctor verbs,
+`ADR #110`–`#115`) is the latest published release baseline while `dev/0.8.40`
+prepares `0.8.40` (`seq-460`, Workstream A `100k`/`1M`/`100k` qualification &
+superseded-vector retention hygiene + Workstream B `1E` parent/chunk lifecycle
+Pattern 3 completion, additive Schema `41 -> 42`).
 Historical release notes retain their original scope; historical allocations
 and activation evidence remain in their release plans and Git history.
 

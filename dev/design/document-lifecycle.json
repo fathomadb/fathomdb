@@ -106,7 +106,7 @@
       "topic": "data-plane",
       "role": "architecture",
       "owner": "dev/design/fathomdb-data-plane-architecture-v2.md",
-      "release": "current:0.8.38",
+      "release": "current:0.8.39",
       "successor": null
     },
     {
@@ -250,7 +250,7 @@
       "topic": "vector",
       "role": "design",
       "owner": "dev/design/rust-vec-path-a-design.md",
-      "release": "current:0.8.37",
+      "release": "current:0.8.39",
       "successor": null
     },
     {

@@ -1,7 +1,7 @@
 ---
 title: Engine Subsystem Design
-date: 2026-12-20
-target_release: 0.8.38
+date: 2026-12-30
+target_release: 0.8.39
 desc: Current open, connection, write, projection, cursor, identity, coordinated WAL checkpoint, and close design
 blast_radius: fathomdb-engine runtime/writer/reader; interfaces/*.md; requirements and acceptance engine intersections
 status: ACTIVE

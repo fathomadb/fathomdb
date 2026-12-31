@@ -7,6 +7,12 @@ date: 2026-11-21
 
 # FathomDB 0.8.33 release scope
 
+> **Status note (`2026-12-30`, `seq-460`):** `1G` Public OSS / MkDocs overhaul
+> remains `DEFERRED` and is postponed to **`0.8.41`** (not part of `0.8.40`).
+> Earlier sub-items from this scope (`sqlite-vec` removal via Path A in `0.8.36`,
+> lockstep `fathomdb-cli` PyPI wheel in `0.8.31`, and prebuilt CLI binaries in
+> `0.8.39`) have already shipped.
+
 ## Theme
 
 Get the repository, contributor documentation, auto-documentation, engine

@@ -1,6 +1,6 @@
 ---
 title: Interface Contracts Index
-date: 2026-12-23
+date: 2026-12-30
 target_release: 0.8.39
 desc: Routing index for FathomDB shared capability contracts, language deltas, CLI, wire, and MCP interfaces
 status: ACTIVE
@@ -8,9 +8,9 @@ status: ACTIVE
 
 # Interface Contracts
 
-Canonical internal contracts for the `0.8.39` Slice `40` baseline (Schema `41`, `66` live
+Canonical internal contracts for the published `0.8.39` baseline (Schema `41`, `66` live
 governed SDK operations / `110` allowlist members, `50` shared error classes =
-`1` base + `49` leaf, `21` CLI doctor verbs).
+`1` base + `49` leaf, `23` CLI doctor verbs).
 Shared semantics live once under [`contracts/`](contracts/open-config.md);
 language files carry only per-language spelling, type mapping, and runtime
 deltas. Exhaustive operation signatures and parity bindings live in
@@ -37,11 +37,11 @@ loud warnings by `scripts/check-dev-hygiene.sh`.
 
 | Surface | File | Role |
 | --- | --- | --- |
-| Rust facade (`fathomdb`) | [`rust.md`](rust.md) | Governed allowlist (`76` types), `operator` feature (`53` types + `15` functions), `#[non_exhaustive]`, CUDA/open error shapes |
+| Rust facade (`fathomdb`) | [`rust.md`](rust.md) | Governed allowlist (`78` types), `operator` feature (`53` types + `15` functions), `#[non_exhaustive]`, CUDA/open error shapes |
 | Rust SDK (`fathomdb-sdk`) | [`rust-sdk.md`](rust-sdk.md) | `ADR-0.8.27` peer SDK boundary, `snake_case`/sync/`Default` options, `read`/`graph`/`admin` modules, features |
 | Python SDK (`fathomdb`) | [`python.md`](python.md) | GIL/blocking rules, `TypedDict`/`@dataclass`, `.pyi` stub, `default-embedder` & `test-hooks` boundary |
 | TypeScript SDK (`fathomdb`) | [`typescript.md`](typescript.md) | Async Promise API, `camelCase`, `FathomDbError.code`, `bigint` 64-bit integers, `default-embedder` & `test-hooks` |
-| Operator CLI (`fathomdb`) | [`cli.md`](cli.md) | `doctor` (`21` verbs + 12-row `doctor gpu` matrix), `recover`, `migrate`, `export`, `import`, exit codes, JSON wrapping |
-| On-disk wire format | [`wire.md`](wire.md) | `SCHEMA_VERSION = 41`, `TABLE_MANIFEST` (`40` tables), `0x53 0x39` frozen trailers, token grammars |
+| Operator CLI (`fathomdb`) | [`cli.md`](cli.md) | `doctor` (`23` verbs + 12-row `doctor gpu` matrix), `recover`, `migrate`, `export`, `import`, exit codes, JSON wrapping |
+| On-disk wire format | [`wire.md`](wire.md) | `SCHEMA_VERSION = 42`, `TABLE_MANIFEST` (`40` tables), `0x53 0x39` frozen trailers, token grammars |
 | MCP server (`fathomdb-mcp`) | [`mcp.md`](mcp.md) | Launch, JSON config, `SC-01`–`SC-11` startup matrix, continuations, errors, embedded Rust `Adapter` API |
 | MCP tools & envelope | [`mcp-tools.md`](mcp-tools.md) | Common args, compact text grammar, field census, hints vocabulary, `7` read + `2` opt-in write tools |

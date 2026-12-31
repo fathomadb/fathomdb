@@ -503,15 +503,46 @@ fn by_key(
     Ok(Some(QueueResult::Accepted { ticket, logical_state: r.status.logical_state }))
 }
 
+/// Production SQL collecting touching edge cursors for `PhysicalErasureSelector::DeletedLogicalAllAtCut`.
+pub const ERASURE_QUEUE_DELETED_LOGICAL_EDGES_SQL: &str =
+    "SELECT write_cursor FROM canonical_edges INDEXED BY canonical_edges_scope_from_active_idx \
+      WHERE scope=?1 AND from_id=?2 AND superseded_at IS NULL \
+     UNION ALL \
+     SELECT write_cursor FROM canonical_edges INDEXED BY canonical_edges_scope_from_sup_kind_idx \
+      WHERE scope=?1 AND from_id=?2 AND superseded_at IS NOT NULL \
+     UNION ALL \
+     SELECT write_cursor FROM canonical_edges INDEXED BY canonical_edges_scope_to_active_idx \
+      WHERE scope=?1 AND to_id=?2 AND from_id!=?2 AND superseded_at IS NULL \
+     UNION ALL \
+     SELECT write_cursor FROM canonical_edges INDEXED BY canonical_edges_scope_to_sup_kind_idx \
+      WHERE scope=?1 AND to_id=?2 AND from_id!=?2 AND superseded_at IS NOT NULL";
+
+#[cfg(any(test, feature = "test-hooks"))]
+#[doc(hidden)]
+pub fn preview_deleted_logical_cursors_for_test(
+    c: &Connection,
+    scope_name: &str,
+    logical_id: &str,
+) -> Result<Vec<i64>, EngineError> {
+    let scope = preview(
+        c,
+        scope_name,
+        &PhysicalErasureSelector::DeletedLogicalAllAtCut { logical_id: logical_id.to_string() },
+    )?;
+    Ok(scope.cursors)
+}
+
 pub(crate) fn preview(
     c: &Connection,
     scope_name: &str,
     selector: &PhysicalErasureSelector,
 ) -> Result<Scope, EngineError> {
-    let (argument, node_predicate, edge_predicate) = match selector {
-        PhysicalErasureSelector::SourceAllAtCut { source_id } => {
-            (source_id.as_str(), "source_id=?2", "source_id=?2")
-        }
+    let (argument, node_sql, edge_sql) = match selector {
+        PhysicalErasureSelector::SourceAllAtCut { source_id } => (
+            source_id.as_str(),
+            "SELECT write_cursor FROM canonical_nodes WHERE scope=?1 AND source_id=?2",
+            "SELECT write_cursor FROM canonical_edges WHERE scope=?1 AND source_id=?2",
+        ),
         PhysicalErasureSelector::DeletedLogicalAllAtCut { logical_id } => {
             let state: Option<String> = c
                 .query_row(
@@ -532,24 +563,24 @@ pub(crate) fn preview(
                     });
                 }
             }
-            (logical_id.as_str(), "logical_id=?2", "(from_id=?2 OR to_id=?2)")
+            (
+                logical_id.as_str(),
+                "SELECT write_cursor FROM canonical_nodes WHERE scope=?1 AND logical_id=?2",
+                ERASURE_QUEUE_DELETED_LOGICAL_EDGES_SQL,
+            )
         }
     };
     let mut scope = Scope::default();
     let mut node_cursors = Vec::new();
-    for (table, predicate) in
-        [("canonical_nodes", node_predicate), ("canonical_edges", edge_predicate)]
-    {
-        let mut statement = c
-            .prepare(&format!("SELECT write_cursor FROM {table} WHERE scope=?1 AND {predicate}"))
-            .map_err(|_| EngineError::Storage)?;
+    for (is_node, sql) in [(true, node_sql), (false, edge_sql)] {
+        let mut statement = c.prepare(sql).map_err(|_| EngineError::Storage)?;
         let rows = statement
             .query_map(params![scope_name, argument], |r| r.get::<_, i64>(0))
             .map_err(|_| EngineError::Storage)?;
         for cursor in rows {
             let cursor = cursor.map_err(|_| EngineError::Storage)?;
             scope.cursors.push(cursor);
-            if table == "canonical_nodes" {
+            if is_node {
                 node_cursors.push(cursor)
             }
         }

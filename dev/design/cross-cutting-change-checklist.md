@@ -45,7 +45,9 @@ or schema version:
    synchronized.
 2. Keep `ExportClass` (`src/rust/crates/fathomdb-engine/src/export_manifest.rs`,
    which inherits the table inventory directly from `fathomdb_schema::TABLE_MANIFEST`),
-   `src/rust/crates/fathomdb-engine/src/projection_registry.rs`, and internal
+   `src/rust/crates/fathomdb-engine/src/projection_registry.rs`, production
+   streaming `fathomdb.logical-export/v2`
+   (`src/rust/crates/fathomdb-engine/src/logical_export_v2.rs`), and internal
    `fathomdb.logical-export/v1` (`src/rust/crates/fathomdb-engine/src/logical_export.rs`,
    strictly gated behind `#[cfg(any(test, feature = "test-hooks", feature = "operator"))]`)
    synchronized so erasure completeness, logical export/restore

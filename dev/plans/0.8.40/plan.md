@@ -133,9 +133,9 @@ date: 2026-12-30
 ## 6. Immediate Next Slice
 
 <!-- BEGIN GENERATED release-state:0.8.40:plan-immediate-next -->
-**IMMEDIATE NEXT: Slice 40** (`PARENT-CHUNK-AND-SCORED-TEXT-1E`) — Implement ADR #118 (Pattern 3 completion): dependency_closure P0 vector-arm fallback fix, cached parent body hash + batched soft closure, ActuationOperationV1::ActivateStagedSource O(1)-op atomic cutover with require_embedded & abandoned-staging GC, and TextLedger + Py/NAPI grouped_output budget alignment
+**IMMEDIATE NEXT: Slice 50** (`NON-ENGINE-PARITY`) — Bring Rust/Py/TS SDKs, fathomdb-mcp (opt-in bounded properties + ActivateStagedSource), fathomdb-cli (migrate 42, compact chunks, doctor provenance/active-only), fathomdb-inspector (Schema 42 + parity-0840 Playwright), governed pins, and interface settings->behavior tables to 0.8.40 parity
 
-**Remaining ladder:** 40 → 50 → 65 → 70.<!-- END GENERATED release-state:0.8.40:plan-immediate-next -->
+**Remaining ladder:** 50 → 65 → 70.<!-- END GENERATED release-state:0.8.40:plan-immediate-next -->
 
 <!-- BEGIN GENERATED release-state:0.8.40:plan-landed-roll-up -->
-**LANDED on `origin/main`, in full:** Slices 10 (`d211548df`) · 20 (`351807569`) · 30 (`6dcc7bd26`). local candidate SCHEMA is 42; `origin/main` remains at 41 until the candidate's unlanded schema migration lands; remaining ladder = 40 → 50 → 65 → 70.<!-- END GENERATED release-state:0.8.40:plan-landed-roll-up -->
+**LANDED on `origin/main`, in full:** Slices 10 (`d211548df`) · 20 (`351807569`) · 30 (`6dcc7bd26`) · 40 (`51ef0046d`). local candidate SCHEMA is 42; `origin/main` remains at 41 until the candidate's unlanded schema migration lands; remaining ladder = 50 → 65 → 70.<!-- END GENERATED release-state:0.8.40:plan-landed-roll-up -->

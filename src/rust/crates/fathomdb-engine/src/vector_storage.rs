@@ -402,9 +402,9 @@ fn backfill_node_vector_attrs(conn: &Connection, always_write: bool) -> rusqlite
     let mut after_rowid = i64::MIN;
     let mut has_cursor = false;
     loop {
-        let batch: Vec<(i64, String, Option<PropertyMap>)> = {
+        let batch: Vec<(i64, i64, i64, String, Option<PropertyMap>)> = {
             let sql = if has_cursor {
-                "SELECT vrl.rowid, cn.body, cn.properties
+                "SELECT vrl.rowid, vrl.chunk_id, vrl.slot, cn.body, cn.properties
                  FROM _fathomdb_vector_row_loc vrl
                  JOIN _fathomdb_vector_rows vr ON vr.rowid = vrl.rowid
                  JOIN canonical_nodes cn ON cn.write_cursor = vr.write_cursor
@@ -412,7 +412,7 @@ fn backfill_node_vector_attrs(conn: &Connection, always_write: bool) -> rusqlite
                  ORDER BY vrl.rowid ASC
                  LIMIT ?2"
             } else {
-                "SELECT vrl.rowid, cn.body, cn.properties
+                "SELECT vrl.rowid, vrl.chunk_id, vrl.slot, cn.body, cn.properties
                  FROM _fathomdb_vector_row_loc vrl
                  JOIN _fathomdb_vector_rows vr ON vr.rowid = vrl.rowid
                  JOIN canonical_nodes cn ON cn.write_cursor = vr.write_cursor
@@ -425,8 +425,10 @@ fn backfill_node_vector_attrs(conn: &Connection, always_write: bool) -> rusqlite
                 stmt.query_map(rusqlite::params![after_rowid, STREAM_BATCH_ROWS], |row| {
                     Ok((
                         row.get::<_, i64>(0)?,
-                        row.get::<_, String>(1)?,
-                        crate::properties::decode_properties_row_col(row, 2)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, i64>(2)?,
+                        row.get::<_, String>(3)?,
+                        crate::properties::decode_properties_row_col(row, 4)?,
                     ))
                 })?;
             mapped.collect::<rusqlite::Result<Vec<_>>>()?
@@ -434,7 +436,9 @@ fn backfill_node_vector_attrs(conn: &Connection, always_write: bool) -> rusqlite
         if batch.is_empty() {
             break;
         }
-        for (rowid, body, props) in batch {
+        let mut by_chunk: std::collections::BTreeMap<i64, Vec<(usize, Vec<(String, String)>)>> =
+            std::collections::BTreeMap::new();
+        for (rowid, chunk_id, slot_i64, body, props) in batch {
             after_rowid = rowid;
             has_cursor = true;
             let owned = crate::projection_registry::extract_vector_attrs_for_node_with_registry(
@@ -445,13 +449,25 @@ fn backfill_node_vector_attrs(conn: &Connection, always_write: bool) -> rusqlite
             if !always_write && owned.is_empty() {
                 continue;
             }
-            let refs: Vec<(&str, &str)> =
-                owned.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-            crate::packed_vector::PackedVectorStore::update_attrs_for_rowid_on_conn(
-                conn, rowid, &refs,
+            let slot = usize::try_from(slot_i64).map_err(|_| rusqlite::Error::InvalidQuery)?;
+            by_chunk.entry(chunk_id).or_default().push((slot, owned));
+        }
+        for (chunk_id, entries) in by_chunk {
+            let ref_vecs: Vec<(usize, Vec<(&str, &str)>)> = entries
+                .iter()
+                .map(|(slot, owned)| {
+                    (*slot, owned.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect())
+                })
+                .collect();
+            let slice_refs: Vec<(usize, &[(&str, &str)])> =
+                ref_vecs.iter().map(|(slot, refs)| (*slot, refs.as_slice())).collect();
+            crate::packed_vector::PackedVectorStore::update_attrs_for_chunk_batch_on_conn(
+                conn,
+                chunk_id,
+                &slice_refs,
             )
             .map_err(map_packed_err_to_sqlite)?;
-            updated += 1;
+            updated += entries.len();
         }
     }
     Ok(updated)
@@ -1320,4 +1336,90 @@ fn code1_reconcile_is_zero_write_noop_with_numeric_and_unpopulated_filterable_ke
         }
     }));
     assert!(!reconcile_vector_attr_columns(&conn, 8).unwrap());
+}
+
+#[cfg(test)]
+#[test]
+fn s20_backfill_node_vector_attrs_is_o_chunks_and_prunes_all_none() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    let mut conn = Connection::open_in_memory().unwrap();
+    fathomdb_schema::migrate(&conn).unwrap();
+    conn.execute(
+        "INSERT INTO _fathomdb_embedder_profiles(profile, name, revision, dimension, chunk_rows)
+         VALUES('default', 'test-emb', 'rev-1', 8, 16)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO _fathomdb_projection_registry(name,roles,entity_class) VALUES('owner','filterable','node')",
+        [],
+    )
+    .unwrap();
+
+    // Seed 32 rows across 2 chunks (16 rows/chunk) with an obsolete attr key `stale` and new `owner`.
+    let vec_data = [1.0f32; 8];
+    let mut items = Vec::new();
+    for id in 1..=32_i64 {
+        conn.execute(
+            "INSERT INTO canonical_nodes(write_cursor,kind,body,state,properties) VALUES(?1,'doc','body','active',?2)",
+            rusqlite::params![id, format!(r#"{{"owner":"u{id}"}}"#)],
+        )
+        .unwrap();
+        conn.execute("INSERT INTO _fathomdb_vector_rows VALUES(?1,'doc',?1)", [id]).unwrap();
+        items.push(crate::packed_vector::PackedVecItem {
+            rowid: id,
+            vector: &vec_data,
+            lifecycle: 0,
+            valid_from: i64::MIN,
+            valid_until: i64::MAX,
+            created_at: 0,
+            status: "",
+            attrs: &[("stale", "s:old")],
+        });
+    }
+    crate::packed_vector::PackedVectorStore::upsert_batch_with_source_type_on_conn(
+        &conn, "", "doc", "article", &items,
+    )
+    .unwrap();
+
+    let chunk_attr_writes = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&chunk_attr_writes);
+    let _ = conn.update_hook(Some(move |_action, _db: &str, table: &str, _rowid| {
+        if table == "_fathomdb_vector_chunk_attrs" {
+            counter.fetch_add(1, Ordering::Relaxed);
+        }
+    }));
+
+    let updated = backfill_node_vector_attrs(&conn, true).unwrap();
+    assert_eq!(updated, 32);
+    // 2 chunks x (1 upsert for `owner` + 1 delete for pruned all-None `stale`) = 4 writes,
+    // strictly O(chunks) instead of O(rows) (= 64+ writes).
+    let writes = chunk_attr_writes.load(Ordering::Relaxed);
+    assert!(
+        writes <= 4,
+        "expected O(chunks) <= 4 attr table mutations for 32 rows in 2 chunks, observed {writes}"
+    );
+    let stale_rows: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM _fathomdb_vector_chunk_attrs WHERE attr_key = 'stale'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stale_rows, 0, "all-None stale attr rows must be pruned");
+    crate::packed_vector::PackedVectorStore::verify_integrity(&conn).unwrap();
+    #[cfg(feature = "operator")]
+    {
+        let mut stmt =
+            conn.prepare("SELECT chunk_id FROM _fathomdb_vector_chunks ORDER BY chunk_id").unwrap();
+        let cids: Vec<i64> =
+            stmt.query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect();
+        assert_eq!(cids.len(), 2);
+        for cid in cids {
+            crate::packed_vector::PackedVectorStore::verify_single_chunk_on_conn(&conn, cid)
+                .unwrap();
+        }
+    }
 }

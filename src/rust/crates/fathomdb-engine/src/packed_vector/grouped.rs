@@ -105,14 +105,12 @@ pub(crate) fn collect(
         }
         let mut statement = connection.prepare(&sql)?;
         let mut rows = statement.query(rusqlite::params_from_iter(params.iter()))?;
-        let mut complete = false;
         let mut last_chunk = None;
         let mut last_chunk_id = None;
         let mut last_rowid = None;
-        while observed < LIMIT {
+        loop {
             let Some(row) = rows.next()? else {
-                complete = true;
-                break;
+                break true;
             };
             let rowid: i64 = row.get(0)?;
             let chunk_id: i64 = row.get(1)?;
@@ -121,7 +119,6 @@ pub(crate) fn collect(
                 continue;
             }
             last_rowid = Some(rowid);
-            observed += 1;
             if last_chunk_id != Some(chunk_id) {
                 drop(last_chunk.take());
                 let (_, _, _, chunk) = PackedVectorStore::load_chunk_row_with_meta(
@@ -146,6 +143,10 @@ pub(crate) fn collect(
             let Some(identity) = eligibility.lookup(rowid)? else {
                 continue;
             };
+            if observed == LIMIT {
+                break false;
+            }
+            observed += 1;
             let distance = hamming_distance(
                 &chunk.bin_blob[slot * binary.len()..(slot + 1) * binary.len()],
                 &binary,
@@ -158,12 +159,11 @@ pub(crate) fn collect(
                 })
                 .map_err(SearchReaderError::Evidence)?;
         }
-        complete
     } else {
         let mut params = Vec::new();
         let mut scope = String::new();
         input.scope.append_sql_values("scope", &mut scope, &mut params);
-        let mut sql=format!("SELECT chunk_id,row_count,rowids_blob,bin_blob,active_mask,lifecycle_blob,valid_from_blob,valid_until_blob,created_at_blob,statuses_blob FROM _fathomdb_vector_chunks WHERE live_count>0 AND {scope}");
+        let mut sql=format!("SELECT chunk_id,row_count,rowids_blob,bin_blob,active_mask,lifecycle_blob,valid_from_blob,valid_until_blob,created_at_blob,statuses_blob FROM _fathomdb_vector_chunks WHERE active_head_count>0 AND {scope}");
         drop(scope);
         if let Some(filter) = input.filter {
             if let Some(kind) = &filter.kind {
@@ -196,11 +196,9 @@ pub(crate) fn collect(
         }
         let mut statement = connection.prepare(&sql)?;
         let mut rows = statement.query(rusqlite::params_from_iter(params.iter()))?;
-        let mut complete = false;
-        'chunks: while observed < LIMIT {
+        'chunks: loop {
             let Some(row) = rows.next()? else {
-                complete = true;
-                break;
+                break true;
             };
             let chunk_id: i64 = row.get(0)?;
             let count: i64 = row.get(1)?;
@@ -232,10 +230,6 @@ pub(crate) fn collect(
             )
             .map_err(packed)?;
             for slot in 0..count {
-                if observed == LIMIT {
-                    break 'chunks;
-                }
-                observed += 1;
                 if (mask[slot >> 3] >> (slot & 7)) & 1 == 0 || lifecycle[slot] != 0 {
                     continue;
                 }
@@ -244,6 +238,10 @@ pub(crate) fn collect(
                 let Some(identity) = eligibility.lookup(rowid)? else {
                     continue;
                 };
+                if observed == LIMIT {
+                    break 'chunks false;
+                }
+                observed += 1;
                 let distance = hamming_distance(
                     &bits[slot * binary.len()..(slot + 1) * binary.len()],
                     &binary,
@@ -257,7 +255,6 @@ pub(crate) fn collect(
                     .map_err(SearchReaderError::Evidence)?;
             }
         }
-        complete
     };
     let retained = arena.records(0).count() as u32;
     let groups = arena.source_groups(0) as u32;

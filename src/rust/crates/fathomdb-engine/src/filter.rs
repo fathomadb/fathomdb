@@ -1460,12 +1460,17 @@ pub(crate) fn build_vector_phase1_plan(
         return build_vector_preselection_sql(conn, filter, view, scope);
     }
 
-    let mut sql = String::from(
+    let chunk_filter = if !view.include_superseded && !view.include_inactive {
+        "active_head_count > 0"
+    } else {
+        "live_count > 0"
+    };
+    let mut sql = format!(
         "SELECT chunk_id, kind, row_count, rowids_blob, bin_blob, active_mask, \
                 lifecycle_blob, valid_from_blob, valid_until_blob, created_at_blob, \
                 statuses_blob \
          FROM _fathomdb_vector_chunks \
-         WHERE live_count > 0",
+         WHERE {chunk_filter}",
     );
     let mut params_out: Vec<Value> = Vec::new();
     let omit_scope = elide_unscoped_filter && scope.is_unscoped();

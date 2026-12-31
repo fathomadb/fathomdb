@@ -2077,20 +2077,54 @@ fn grouped_exact_100000_observation_cap_has_no_lookahead_on_lexical_and_vector_s
         .unwrap();
     engine.drain(30_000).unwrap();
 
+    // Seed one active eligible canonical node (unrelated body so Part B's `exactcap100k` FTS
+    // table stays clean) so `Eligibility::lookup` admits its `write_cursor`.
+    let active_cursor = engine
+        .write(&[crate::PreparedWrite::Node {
+            kind: "chunk".into(),
+            body: "vec_cap_eligible_seed".into(),
+            source_id: crate::SourceId::new("test:vec-cap").unwrap(),
+            logical_id: Some("vec-cap-eligible-seed".into()),
+            state: crate::InitialState::Active,
+            reason: None,
+            valid_from: None,
+            valid_until: None,
+            properties: Some(std::collections::BTreeMap::from([(
+                "parent".to_string(),
+                crate::PropertyValue::String("p1".to_string()),
+            )])),
+        }])
+        .unwrap()
+        .cursor as i64;
+    engine.drain(30_000).unwrap();
+
     let mut connection = rusqlite::Connection::open(&path).unwrap();
+    connection.execute("DELETE FROM _fathomdb_vector_chunks", []).unwrap();
+    connection.execute("DELETE FROM search_index", []).unwrap();
     let options = crate::CollapseOptions::new("parent").unwrap();
     let declarations =
         crate::collapse::keys::Declarations::load(&connection, &options, true, true).unwrap();
     let scope = crate::scope::ScopePredicate::unscoped();
     let query_vec = EightDim.embed("exactcap100k").unwrap();
 
-    // Part A: Vector exact 100,000 slots across 400 chunks x 250 slots (<= DEFAULT_CHUNK_ROWS=256)
-    // plus poisoned chunk 401.
+    // Part A1 (ADR #116 P0): 100,000 tombstoned/superseded slots ahead of 1 active head MUST NOT
+    // exhaust the 100,000 observation budget or lose recall.
     let chunk_rows: usize = 250;
-    let rowids_blob = vec![0u8; chunk_rows * 8];
+    let mut active_rowids_blob = Vec::with_capacity(chunk_rows * 8);
+    for _ in 0..chunk_rows {
+        active_rowids_blob.extend_from_slice(&active_cursor.to_le_bytes());
+    }
+    let zero_rowids_blob = vec![0u8; chunk_rows * 8];
     let bin_blob = vec![0u8; chunk_rows]; // 8 dim -> 1 byte per slot
-    let active_mask = vec![0u8; chunk_rows.div_ceil(8)]; // tombstoned slots still charge vector budget!
-    let lifecycle_blob = vec![0u8; chunk_rows];
+    let mut full_mask = vec![0xffu8; chunk_rows.div_ceil(8)];
+    let rem = chunk_rows & 7;
+    if rem != 0 {
+        let last = full_mask.len() - 1;
+        full_mask[last] = (1u8 << rem) - 1;
+    }
+    let empty_mask = vec![0u8; chunk_rows.div_ceil(8)];
+    let active_lc_blob = vec![0u8; chunk_rows];
+    let superseded_lc_blob = vec![2u8; chunk_rows];
     let ts_blob = vec![0u8; chunk_rows * 8];
     let statuses_blob = vec![0u8; chunk_rows * 2];
     {
@@ -2098,38 +2132,60 @@ fn grouped_exact_100000_observation_cap_has_no_lookahead_on_lexical_and_vector_s
         let mut stmt = tx
             .prepare(
                 "INSERT INTO _fathomdb_vector_chunks(\
-                 chunk_id,scope,kind,source_type,row_count,live_count,\
+                 chunk_id,scope,kind,source_type,row_count,live_count,active_head_count,\
                  min_valid_from,max_valid_until,min_created_at,max_created_at,\
                  rowids_blob,bin_blob,active_mask,lifecycle_blob,\
                  valid_from_blob,valid_until_blob,created_at_blob,statuses_blob)\
-                 VALUES(?1,'','chunk','doc',?2,1,0,?9,0,?9,\
-                        ?3,?4,?5,?6,?7,?7,?7,?8)",
+                 VALUES(?1,'','chunk','doc',?2,?3,?4,0,?11,0,?11,\
+                        ?5,?6,?7,?8,?9,?9,?9,?10)",
             )
             .unwrap();
+        // 400 chunks x 250 superseded slots = 100,000 superseded slots (active_head_count = 0)
+        // plus 1 mixed chunk (249 tombstoned/superseded + 1 active head at slot 249).
         for cid in 1..=400_i64 {
             stmt.execute(rusqlite::params![
                 cid,
                 chunk_rows as i64,
-                &rowids_blob,
+                chunk_rows as i64,
+                0_i64,
+                &active_rowids_blob,
                 &bin_blob,
-                &active_mask,
-                &lifecycle_blob,
+                &full_mask,
+                &superseded_lc_blob,
                 &ts_blob,
                 &statuses_blob,
                 i64::MAX
             ])
             .unwrap();
         }
-        // Chunk 401 has a corrupt 1-byte rowids_blob: if lookahead reads chunk 401, collect() errors!
+        let mut mixed_lc = vec![2u8; chunk_rows];
+        mixed_lc[chunk_rows - 1] = 0;
         stmt.execute(rusqlite::params![
             401_i64,
+            chunk_rows as i64,
+            chunk_rows as i64,
             1_i64,
-            b"X".as_slice(),
-            b"X".as_slice(),
-            b"X".as_slice(),
-            b"X".as_slice(),
-            b"X".as_slice(),
-            b"X".as_slice(),
+            &active_rowids_blob,
+            &bin_blob,
+            &full_mask,
+            &mixed_lc,
+            &ts_blob,
+            &statuses_blob,
+            i64::MAX
+        ])
+        .unwrap();
+        // Also add a tombstoned-only chunk with active_head_count = 0 to prove dead slots don't charge budget.
+        stmt.execute(rusqlite::params![
+            402_i64,
+            chunk_rows as i64,
+            1_i64,
+            0_i64,
+            &zero_rowids_blob,
+            &bin_blob,
+            &empty_mask,
+            &active_lc_blob,
+            &ts_blob,
+            &statuses_blob,
             i64::MAX
         ])
         .unwrap();
@@ -2143,6 +2199,95 @@ fn grouped_exact_100000_observation_cap_has_no_lookahead_on_lexical_and_vector_s
         scope: &scope,
         options: &options,
     };
+    {
+        let mut arena = Arena::new(1).unwrap();
+        let mut sources = Vec::new();
+        let mut stages = Vec::new();
+        crate::packed_vector::grouped::collect(
+            &connection,
+            &input,
+            &declarations,
+            &mut arena,
+            &query_vec,
+            &mut sources,
+            &mut stages,
+            false,
+        )
+        .unwrap();
+        assert_eq!(sources[0].source, "vector");
+        assert!(sources[0].domain_complete, "superseded/tombstoned slots must not exhaust budget");
+        assert_eq!(sources[0].stop_reason, "domain_end");
+        assert_eq!(
+            sources[0].retained_candidates, 1,
+            "active head behind 100k superseded must be recalled"
+        );
+    }
+
+    // Part A2 (ADR #116 P0): Exact 100,000 active eligible heads => domain_end;
+    // 100,001 active eligible heads => observation_budget and stops BEFORE corrupt chunk 402!
+    connection.execute("DELETE FROM _fathomdb_vector_chunks", []).unwrap();
+    {
+        let tx = connection.transaction().unwrap();
+        let mut stmt = tx
+            .prepare(
+                "INSERT INTO _fathomdb_vector_chunks(\
+                 chunk_id,scope,kind,source_type,row_count,live_count,active_head_count,\
+                 min_valid_from,max_valid_until,min_created_at,max_created_at,\
+                 rowids_blob,bin_blob,active_mask,lifecycle_blob,\
+                 valid_from_blob,valid_until_blob,created_at_blob,statuses_blob)\
+                 VALUES(?1,'','chunk','doc',?2,?3,?4,0,?11,0,?11,\
+                        ?5,?6,?7,?8,?9,?9,?9,?10)",
+            )
+            .unwrap();
+        for cid in 1..=400_i64 {
+            stmt.execute(rusqlite::params![
+                cid,
+                chunk_rows as i64,
+                chunk_rows as i64,
+                chunk_rows as i64,
+                &active_rowids_blob,
+                &bin_blob,
+                &full_mask,
+                &active_lc_blob,
+                &ts_blob,
+                &statuses_blob,
+                i64::MAX
+            ])
+            .unwrap();
+        }
+        // Chunk 401 supplies the 100,001st active eligible head.
+        stmt.execute(rusqlite::params![
+            401_i64,
+            1_i64,
+            1_i64,
+            1_i64,
+            active_cursor.to_le_bytes().as_slice(),
+            [0u8].as_slice(),
+            [1u8].as_slice(),
+            [0u8].as_slice(),
+            0i64.to_le_bytes().as_slice(),
+            [0u8, 0u8].as_slice(),
+            i64::MAX
+        ])
+        .unwrap();
+        // Chunk 402 has a corrupt 1-byte rowids_blob: if collect() reads past the 100,001st slot, it errors!
+        stmt.execute(rusqlite::params![
+            402_i64,
+            1_i64,
+            1_i64,
+            1_i64,
+            b"X".as_slice(),
+            b"X".as_slice(),
+            b"X".as_slice(),
+            b"X".as_slice(),
+            b"X".as_slice(),
+            b"X".as_slice(),
+            i64::MAX
+        ])
+        .unwrap();
+        drop(stmt);
+        tx.commit().unwrap();
+    }
     let mut arena = Arena::new(1).unwrap();
     let mut sources = Vec::new();
     let mut stages = Vec::new();
@@ -2162,30 +2307,9 @@ fn grouped_exact_100000_observation_cap_has_no_lookahead_on_lexical_and_vector_s
     assert!(!sources[0].domain_complete);
     assert_eq!(sources[0].stop_reason, "observation_budget");
 
-    // Drop poisoned chunk 401 and replace chunk 400 with 249 valid slots -> 99,999 total => domain_end!
-    let r249: usize = 249;
+    // Drop chunks 401 and 402 -> exact 100,000 active eligible heads => domain_end (no off-by-one)!
     connection
-        .execute("DELETE FROM _fathomdb_vector_chunks WHERE chunk_id IN (400, 401)", [])
-        .unwrap();
-    connection
-        .execute(
-            "INSERT INTO _fathomdb_vector_chunks(\
-             chunk_id,scope,kind,source_type,row_count,live_count,\
-             min_valid_from,max_valid_until,min_created_at,max_created_at,\
-             rowids_blob,bin_blob,active_mask,lifecycle_blob,\
-             valid_from_blob,valid_until_blob,created_at_blob,statuses_blob)\
-             VALUES(400,'','chunk','doc',?1,1,0,?8,0,?8,?2,?3,?4,?5,?6,?6,?6,?7)",
-            rusqlite::params![
-                r249 as i64,
-                vec![0u8; r249 * 8],
-                vec![0u8; r249],
-                vec![0u8; r249.div_ceil(8)],
-                vec![0u8; r249],
-                vec![0u8; r249 * 8],
-                vec![0u8; r249 * 2],
-                i64::MAX
-            ],
-        )
+        .execute("DELETE FROM _fathomdb_vector_chunks WHERE chunk_id IN (401, 402)", [])
         .unwrap();
     let mut arena = Arena::new(1).unwrap();
     let mut sources = Vec::new();
@@ -2201,7 +2325,10 @@ fn grouped_exact_100000_observation_cap_has_no_lookahead_on_lexical_and_vector_s
         false,
     )
     .unwrap();
-    assert!(sources[0].domain_complete);
+    assert!(
+        sources[0].domain_complete,
+        "exact 100,000 active eligible heads must complete at domain_end"
+    );
     assert_eq!(sources[0].stop_reason, "domain_end");
 
     // Part B: Lexical node_fts exact 100,000 rows + poisoned row 100,001 (worse BM25, BLOB body).

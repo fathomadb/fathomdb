@@ -173,17 +173,20 @@ fn reopen_repairs_legacy_skipped_edge_history_and_rebuild_preserves_it() {
                 |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as usize)),
             )
             .unwrap();
-        let (mut mask, live): (Vec<u8>, i64) = conn
+        let (mut mask, live, active_heads, lc_blob): (Vec<u8>, i64, i64, Vec<u8>) = conn
             .query_row(
-                "SELECT active_mask, live_count FROM _fathomdb_vector_chunks WHERE chunk_id=?1",
+                "SELECT active_mask, live_count, active_head_count, lifecycle_blob FROM _fathomdb_vector_chunks WHERE chunk_id=?1",
                 [chunk_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .unwrap();
+        let was_active_head =
+            (mask[slot / 8] & (1u8 << (slot % 8))) != 0 && lc_blob.get(slot).copied() == Some(0);
         mask[slot / 8] &= !(1u8 << (slot % 8));
+        let new_active_heads = if was_active_head { active_heads - 1 } else { active_heads };
         conn.execute(
-            "UPDATE _fathomdb_vector_chunks SET active_mask=?1, live_count=?2 WHERE chunk_id=?3",
-            rusqlite::params![mask, live - 1, chunk_id],
+            "UPDATE _fathomdb_vector_chunks SET active_mask=?1, live_count=?2, active_head_count=?3 WHERE chunk_id=?4",
+            rusqlite::params![mask, live - 1, new_active_heads, chunk_id],
         )
         .unwrap();
     }

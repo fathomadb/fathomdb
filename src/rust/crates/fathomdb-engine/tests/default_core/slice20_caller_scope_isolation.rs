@@ -2441,10 +2441,10 @@ fn unscoped_vec0_fast_path_invalidates_on_scoped_node_and_edge_writes_without_to
         }
         let mask_hex: String = mask.iter().map(|b| format!("{b:02x}")).collect();
         batch.push_str(&format!(
-            "INSERT INTO _fathomdb_vector_chunks(chunk_id, scope, kind, source_type, row_count, live_count, \
+            "INSERT INTO _fathomdb_vector_chunks(chunk_id, scope, kind, source_type, row_count, live_count, active_head_count, \
              min_valid_from, max_valid_until, min_created_at, max_created_at, rowids_blob, bin_blob, active_mask, \
              lifecycle_blob, valid_from_blob, valid_until_blob, created_at_blob, statuses_blob) \
-             VALUES (9001, 'team-a', 'doc', 'article', 210, 210, -9223372036854775808, 9223372036854775807, 0, 0, \
+             VALUES (9001, 'team-a', 'doc', 'article', 210, 210, 210, -9223372036854775808, 9223372036854775807, 0, 0, \
              X'{rowids_hex}', X'{bin_hex}', X'{mask_hex}', X'{lc_hex}', X'{vf_hex}', X'{vu_hex}', X'{ca_hex}', X'{st_hex}');"
         ));
         batch.push_str("COMMIT;");
@@ -2538,10 +2538,10 @@ fn unscoped_vec0_fast_path_invalidates_on_scoped_node_and_edge_writes_without_to
         }
         let mask_hex: String = mask.iter().map(|b| format!("{b:02x}")).collect();
         batch.push_str(&format!(
-            "INSERT INTO _fathomdb_vector_chunks(chunk_id, scope, kind, source_type, row_count, live_count, \
+            "INSERT INTO _fathomdb_vector_chunks(chunk_id, scope, kind, source_type, row_count, live_count, active_head_count, \
              min_valid_from, max_valid_until, min_created_at, max_created_at, rowids_blob, bin_blob, active_mask, \
              lifecycle_blob, valid_from_blob, valid_until_blob, created_at_blob, statuses_blob) \
-             VALUES (9002, 'team-a', 'edge_fact', 'edge_fact', 210, 210, -9223372036854775808, 9223372036854775807, 0, 0, \
+             VALUES (9002, 'team-a', 'edge_fact', 'edge_fact', 210, 210, 210, -9223372036854775808, 9223372036854775807, 0, 0, \
              X'{rowids_hex}', X'{bin_hex}', X'{mask_hex}', X'{lc_hex}', X'{vf_hex}', X'{vu_hex}', X'{ca_hex}', X'{st_hex}');"
         ));
         batch.push_str("COMMIT;");

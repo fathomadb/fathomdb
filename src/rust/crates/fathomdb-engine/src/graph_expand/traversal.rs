@@ -366,6 +366,8 @@ fn build_bfs_hydrate_node_sql(
 /// when `traversal_rows > GRAPH_BFS_CTE_CAP` (`2500`), preserving exact ADR #113
 /// `cte_cap = 2500` truthful `complete` / `truncation_reason` / `next_cursor`
 /// semantics without SQLite `WITH RECURSIVE` superhub queue explosions.
+type BoundedBfsPage = (Vec<(NodeRecord, String, u32)>, usize);
+
 #[allow(clippy::too_many_arguments)]
 fn run_bounded_iterative_bfs(
     tx: &Connection,
@@ -381,7 +383,7 @@ fn run_bounded_iterative_bfs(
     node_eligible_cache: &mut HashMap<(String, String), bool>,
     after: Option<(u32, &str, &str)>,
     limit_plus_1: usize,
-) -> rusqlite::Result<(Vec<(NodeRecord, String, u32)>, usize)> {
+) -> rusqlite::Result<BoundedBfsPage> {
     let mut eligible_stmt = tx.prepare_cached(eligible_sql)?;
 
     // Resolve distinct eligible anchors at depth 0 across all requested scopes.

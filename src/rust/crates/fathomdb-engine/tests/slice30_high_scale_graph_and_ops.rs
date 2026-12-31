@@ -3,8 +3,8 @@
 //! - W30-2: `graph.expand` covering-index streaming keyset pushdown & caching
 //! - W30-3: Bounded `search(use_graph_arm = true)` per-arm LIMIT & `INDEXED BY`
 //! - W30-4: `pending_edge_projection_probe`, `doctor` `DependencyChain` sp=2/3,
-//!          `check_integrity(full=true)`, and Gate 1 Ruling #4 zero-blind-window
-//!          watermarked `status()` (happy paths + all 12 failure modes + E2E)
+//!   `check_integrity(full=true)`, and Gate 1 Ruling #4 zero-blind-window
+//!   watermarked `status()` (happy paths + all 12 failure modes + E2E)
 //! - W30-5: Streaming Day-2 ops (`check_integrity`, `projection_rebuild`, DPI chunk units)
 #![cfg(all(feature = "operator", feature = "test-hooks"))]
 

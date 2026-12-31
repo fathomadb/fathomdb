@@ -1356,16 +1356,16 @@ fn has_earlier_qualifying_edge(
     }
 
     // 2. Current seed's Outgoing arm when currently scanning Incoming under Both.
-    if current_dir == TraversalDirection::Incoming && request.direction == TraversalDirection::Both
-    {
-        if check_arm(
+    if current_dir == TraversalDirection::Incoming
+        && request.direction == TraversalDirection::Both
+        && check_arm(
             &seeds[current_seed_index].logical_id,
             TraversalDirection::Outgoing,
             None,
             work_units,
-        )? {
-            return Ok(true);
-        }
+        )?
+    {
+        return Ok(true);
     }
 
     // 3. Current seed + current direction for earlier kinds (`kind < current_kind`).

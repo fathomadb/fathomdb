@@ -198,8 +198,8 @@ pub(crate) fn explain_graph_arm_phase2_query_with_options_for_test(
     let view =
         ReadView { valid_as_of: Some(1_750_000_000), include_superseded, ..ReadView::default() }
             .freeze();
-    let mut opts = GraphArmOptions::default();
-    opts.graph_edge_kinds = edge_kinds.to_vec();
+    let mut opts =
+        GraphArmOptions { graph_edge_kinds: edge_kinds.to_vec(), ..GraphArmOptions::default() };
     if has_edge_predicates {
         opts.graph_edge_predicates = vec![PropertyPredicate::Compare {
             key: "weight".into(),

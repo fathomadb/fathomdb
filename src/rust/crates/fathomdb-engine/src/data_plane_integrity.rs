@@ -1373,8 +1373,8 @@ fn dependency_findings_resumable(
                     .query_row(rusqlite::params![&scope, src_rev], |r| r.get(0))
                     .map_err(|_| EngineError::Storage)?
             };
-            let missing_art_uncovered = !art_exists && !already_covered_by_sp1(&scope, art_rev)?;
-            let missing_src_uncovered = !src_exists && !already_covered_by_sp1(&scope, src_rev)?;
+            let missing_art_uncovered = !art_exists && !already_covered_by_sp1(scope, art_rev)?;
+            let missing_src_uncovered = !src_exists && !already_covered_by_sp1(scope, src_rev)?;
             if missing_art_uncovered || missing_src_uncovered {
                 let mut item = finding(
                     DataPlaneIntegrityFindingCodeV1::DependencySourceLinkMismatch,

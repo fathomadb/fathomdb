@@ -323,9 +323,9 @@ fn read_validated_scope_watermarks(tx: &Connection) -> Result<ScopeWatermarksMap
     Ok(out)
 }
 
-fn read_max_provenance_rowids(
-    tx: &Connection,
-) -> Result<(Option<i64>, Option<i64>, Option<i64>), EngineError> {
+type MaxProvenanceRowids = (Option<i64>, Option<i64>, Option<i64>);
+
+fn read_max_provenance_rowids(tx: &Connection) -> Result<MaxProvenanceRowids, EngineError> {
     let dep: Option<i64> = tx
         .prepare_cached("SELECT MAX(rowid) FROM _fathomdb_source_dependencies")
         .map_err(|_| EngineError::Storage)?

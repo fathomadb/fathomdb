@@ -133,9 +133,9 @@ date: 2026-12-30
 ## 6. Immediate Next Slice
 
 <!-- BEGIN GENERATED release-state:0.8.40:plan-immediate-next -->
-**IMMEDIATE NEXT: Slice 10** (`BASELINE-HYGIENE-ADRS-AND-SCHEMA-42`) — Land W10-1 baseline hygiene (CI/workflow pins, dev/ pruning under 750 cap, 0.8.39 doc-lag fixes, 0.8.40 REQs/ACs), W10-2 ADRs #116-#118, and W10-3 additive Schema 41 -> 42 migration (with erasure.rs 4-arm rewrite, atomic declaration_digest sync, and golden Schema 41 fixture)
+**IMMEDIATE NEXT: Slice 20** (`SUPERSEDED-VECTOR-HYGIENE-1H2`) — Implement ADR #116: grouped.rs P0 recall & 100k off-by-one fixes, default-on P3 unchanged-body vector reuse (5 edge guards), opt-in P2 VectorRetentionMode::ActiveOnly + lifted-cap chunk compaction + secure_delete zeroing + logical-export/v2 & doctor parity, P1 active_head_count zone map, and batched backfill_node_vector_attrs
 
-**Remaining ladder:** 10 → 20 → 30 → 40 → 50 → 65 → 70.<!-- END GENERATED release-state:0.8.40:plan-immediate-next -->
+**Remaining ladder:** 20 → 30 → 40 → 50 → 65 → 70.<!-- END GENERATED release-state:0.8.40:plan-immediate-next -->
 
 <!-- BEGIN GENERATED release-state:0.8.40:plan-landed-roll-up -->
-**LANDED on `origin/main`, in full:** no slices. local candidate SCHEMA is 42; `origin/main` remains at 41 until the candidate's unlanded schema migration lands; remaining ladder = 10 → 20 → 30 → 40 → 50 → 65 → 70.<!-- END GENERATED release-state:0.8.40:plan-landed-roll-up -->
+**LANDED on `origin/main`, in full:** Slices 10 (`d211548df`). local candidate SCHEMA is 42; `origin/main` remains at 41 until the candidate's unlanded schema migration lands; remaining ladder = 20 → 30 → 40 → 50 → 65 → 70.<!-- END GENERATED release-state:0.8.40:plan-landed-roll-up -->

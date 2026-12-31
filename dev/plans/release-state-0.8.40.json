@@ -50,11 +50,17 @@
       "short": "BASELINE-HYGIENE-ADRS-AND-SCHEMA-42",
       "title": "Land W10-1 baseline hygiene (CI/workflow pins, dev/ pruning under 750 cap, 0.8.39 doc-lag fixes, 0.8.40 REQs/ACs), W10-2 ADRs #116-#118, and W10-3 additive Schema 41 -> 42 migration (with erasure.rs 4-arm rewrite, atomic declaration_digest sync, and golden Schema 41 fixture)",
       "depends_on": [],
-      "status": "NOT_STARTED",
+      "status": "LANDED",
+      "sha": "d211548df",
       "design_refs": [
         "dev/plans/0.8.40/plan.md",
+        "dev/plans/0.8.40/slice-10/plan.md",
+        "dev/plans/0.8.40/slice-10/review.md",
         "dev/plans/0.8.40/prework/gate-1-rulings.md",
-        "dev/plans/0.8.40/prework/review-gate-1.md"
+        "dev/plans/0.8.40/prework/review-gate-1.md",
+        "dev/adr/ADR-0.8.40-superseded-vector-hygiene-and-active-only-retention.md",
+        "dev/adr/ADR-0.8.40-high-scale-graph-readiness-and-ops.md",
+        "dev/adr/ADR-0.8.40-1e-staged-parent-chunk-cutover.md"
       ]
     },
     {
@@ -138,9 +144,10 @@
       ]
     }
   ],
-  "landed": [],
+  "landed": [
+    10
+  ],
   "remaining_ladder": [
-    10,
     20,
     30,
     40,
@@ -148,7 +155,7 @@
     65,
     70
   ],
-  "next_slice": 10,
+  "next_slice": 20,
   "decisions": {
     "ruled": [
       {

@@ -139,7 +139,9 @@ pub(crate) fn run_doctor(cmd: DoctorCommand) -> i32 {
         }
         DoctorCommand::DumpProfile(args) => {
             run_doctor_verb_readonly(&args.db_path, "dump-profile", |e| {
-                e.dump_profile().map(|r| (dump_profile_report_json(&r), CliOutcome::Clean))
+                let retention = e.vector_retention();
+                e.dump_profile()
+                    .map(|r| (dump_profile_report_json(&r, retention), CliOutcome::Clean))
             })
         }
         DoctorCommand::OrphanProvenance(args) => {
@@ -249,6 +251,7 @@ pub(crate) fn run_doctor(cmd: DoctorCommand) -> i32 {
                     "freelist_before": report.freelist_before,
                     "freelist_after": report.freelist_after,
                     "pages_reclaimed": report.pages_reclaimed,
+                    "vector_chunks_compacted": report.vector_chunks_compacted,
                     "wal_busy": report.wal_busy,
                     "wal_log": report.wal_log,
                     "wal_checkpointed": report.wal_checkpointed,
@@ -303,6 +306,7 @@ pub(crate) fn run_doctor(cmd: DoctorCommand) -> i32 {
                         "wal_growth_warning": wal_growth_warning,
                         "is_readonly": st.is_readonly,
                         "physical_erasure_policy": policy_str,
+                        "vector_retention": e.vector_retention().as_str(),
                     }),
                     CliOutcome::Clean,
                 ))

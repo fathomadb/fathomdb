@@ -290,8 +290,20 @@ def main() -> int:
             f"expected E_LOGICAL_EXPORT_PENDING_ERASURE on v39 export, got {queued_export_json}"
         )
 
+        # doctor status (Schema 42 vector_retention parity).
+        _, status_json = run_cli_json(cli, ["doctor", "status", "--json", str(v39_db)], expect_code=0)
+        assert status_json.get("vector_retention") == "all_revisions", (
+            f"expected vector_retention='all_revisions' in doctor status, got {status_json}"
+        )
+
         # doctor compact.
-        run_cli_json(cli, ["doctor", "compact", "--max-pages", "64", "--json", str(v39_db)], expect_code=0)
+        _, compact_json = run_cli_json(
+            cli, ["doctor", "compact", "--max-pages", "64", "--json", str(v39_db)], expect_code=0
+        )
+        vcc = compact_json.get("vector_chunks_compacted")
+        assert isinstance(vcc, int) and not isinstance(vcc, bool) and vcc >= 0, (
+            f"expected non-negative int vector_chunks_compacted in doctor compact, got {compact_json}"
+        )
 
         # doctor safe-export + verify-export (clean exit 0 + 1-byte tamper exit 65).
         safe_snap = work / "v39-safe-export.sqlite"

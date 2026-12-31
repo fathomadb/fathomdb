@@ -1177,21 +1177,55 @@ impl PackedVectorStore {
     /// Load a single chunk's `(scope, kind, source_type)` plus all 15 packed columns
     /// using one `prepare_cached` primary-key seek, failing closed with `CorruptChunk`
     /// if the chunk row is missing or malformed.
+    fn chunks_table_has_active_head_count(conn: &Connection) -> Result<bool, PackedVecError> {
+        let has: bool = conn
+            .prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('_fathomdb_vector_chunks') \
+                 WHERE name = 'active_head_count')",
+            )?
+            .query_row([], |r| r.get(0))?;
+        Ok(has)
+    }
+
+    fn compute_active_head_count_from_blobs(
+        row_count: usize,
+        active_mask: &[u8],
+        lc_blob: &[u8],
+    ) -> usize {
+        let mut active_heads = 0usize;
+        for s in 0..row_count {
+            if ((active_mask[s >> 3] >> (s & 7)) & 1) == 1 && lc_blob[s] == 0 {
+                active_heads += 1;
+            }
+        }
+        active_heads
+    }
+
     fn load_chunk_row_with_meta(
         conn: &Connection,
         chunk_id: i64,
         chunk_rows: usize,
         bin_bytes: usize,
     ) -> Result<(String, String, String, ChunkRow), PackedVecError> {
-        let mut stmt = conn.prepare_cached(
+        let has_ahc = Self::chunks_table_has_active_head_count(conn)?;
+        let sql = if has_ahc {
             "SELECT scope, kind, source_type,
                     row_count, live_count, active_head_count, min_valid_from, max_valid_until,
                     min_created_at, max_created_at,
                     rowids_blob, bin_blob, active_mask,
                     lifecycle_blob, valid_from_blob, valid_until_blob, created_at_blob,
                     statuses_blob
-             FROM _fathomdb_vector_chunks WHERE chunk_id = ?1",
-        )?;
+             FROM _fathomdb_vector_chunks WHERE chunk_id = ?1"
+        } else {
+            "SELECT scope, kind, source_type,
+                    row_count, live_count, 0, min_valid_from, max_valid_until,
+                    min_created_at, max_created_at,
+                    rowids_blob, bin_blob, active_mask,
+                    lifecycle_blob, valid_from_blob, valid_until_blob, created_at_blob,
+                    statuses_blob
+             FROM _fathomdb_vector_chunks WHERE chunk_id = ?1"
+        };
+        let mut stmt = conn.prepare_cached(sql)?;
         let fetched: Option<(String, String, String, RawChunkTuple)> = stmt
             .query_row([chunk_id], |r| {
                 Ok((
@@ -1223,7 +1257,14 @@ impl PackedVectorStore {
                 chunk_id,
                 reason: "row_loc references missing _fathomdb_vector_chunks row".into(),
             })?;
-        let chunk = Self::validate_raw_chunk(chunk_id, chunk_rows, bin_bytes, raw)?;
+        let mut chunk = Self::validate_raw_chunk(chunk_id, chunk_rows, bin_bytes, raw)?;
+        if !has_ahc {
+            chunk.active_head_count = Self::compute_active_head_count_from_blobs(
+                chunk.row_count,
+                &chunk.active_mask,
+                &chunk.lc_blob,
+            );
+        }
         Ok((scope, kind, source_type, chunk))
     }
 
@@ -1233,35 +1274,50 @@ impl PackedVectorStore {
         chunk_rows: usize,
         bin_bytes: usize,
     ) -> Result<ChunkRow, PackedVecError> {
-        let raw: RawChunkTuple = conn.query_row(
+        let has_ahc = Self::chunks_table_has_active_head_count(conn)?;
+        let sql = if has_ahc {
             "SELECT row_count, live_count, active_head_count, min_valid_from, max_valid_until,
                     min_created_at, max_created_at,
                     rowids_blob, bin_blob, active_mask,
                     lifecycle_blob, valid_from_blob, valid_until_blob, created_at_blob,
                     statuses_blob
-             FROM _fathomdb_vector_chunks WHERE chunk_id = ?1",
-            [chunk_id],
-            |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                    r.get(6)?,
-                    r.get(7)?,
-                    r.get(8)?,
-                    r.get(9)?,
-                    r.get(10)?,
-                    r.get(11)?,
-                    r.get(12)?,
-                    r.get(13)?,
-                    r.get(14)?,
-                ))
-            },
-        )?;
-        Self::validate_raw_chunk(chunk_id, chunk_rows, bin_bytes, raw)
+             FROM _fathomdb_vector_chunks WHERE chunk_id = ?1"
+        } else {
+            "SELECT row_count, live_count, 0, min_valid_from, max_valid_until,
+                    min_created_at, max_created_at,
+                    rowids_blob, bin_blob, active_mask,
+                    lifecycle_blob, valid_from_blob, valid_until_blob, created_at_blob,
+                    statuses_blob
+             FROM _fathomdb_vector_chunks WHERE chunk_id = ?1"
+        };
+        let raw: RawChunkTuple = conn.prepare_cached(sql)?.query_row([chunk_id], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+                r.get(8)?,
+                r.get(9)?,
+                r.get(10)?,
+                r.get(11)?,
+                r.get(12)?,
+                r.get(13)?,
+                r.get(14)?,
+            ))
+        })?;
+        let mut chunk = Self::validate_raw_chunk(chunk_id, chunk_rows, bin_bytes, raw)?;
+        if !has_ahc {
+            chunk.active_head_count = Self::compute_active_head_count_from_blobs(
+                chunk.row_count,
+                &chunk.active_mask,
+                &chunk.lc_blob,
+            );
+        }
+        Ok(chunk)
     }
 
     fn validate_raw_chunk(
@@ -1715,34 +1771,65 @@ impl PackedVectorStore {
                     }
                 }
 
-                sp.execute(
-                    "UPDATE _fathomdb_vector_chunks
-                 SET row_count = ?2, live_count = ?3, active_head_count = ?4,
-                     min_valid_from = ?5, max_valid_until = ?6,
-                     min_created_at = ?7, max_created_at = ?8,
-                     rowids_blob = ?9, bin_blob = ?10, active_mask = ?11,
-                     lifecycle_blob = ?12, valid_from_blob = ?13, valid_until_blob = ?14,
-                     created_at_blob = ?15, statuses_blob = ?16
-                 WHERE chunk_id = ?1",
-                    rusqlite::params![
-                        chunk_id,
-                        c.row_count as i64,
-                        c.live_count as i64,
-                        c.active_head_count as i64,
-                        c.min_vf,
-                        c.max_vu,
-                        c.min_ca,
-                        c.max_ca,
-                        c.rowids_blob.as_slice(),
-                        c.bin_blob.as_slice(),
-                        c.active_mask.as_slice(),
-                        c.lc_blob.as_slice(),
-                        c.vf_blob.as_slice(),
-                        c.vu_blob.as_slice(),
-                        c.ca_blob.as_slice(),
-                        c.statuses_blob.as_slice(),
-                    ],
-                )?;
+                let has_ahc = Self::chunks_table_has_active_head_count(sp)?;
+                if has_ahc {
+                    sp.execute(
+                        "UPDATE _fathomdb_vector_chunks
+                     SET row_count = ?2, live_count = ?3, active_head_count = ?4,
+                         min_valid_from = ?5, max_valid_until = ?6,
+                         min_created_at = ?7, max_created_at = ?8,
+                         rowids_blob = ?9, bin_blob = ?10, active_mask = ?11,
+                         lifecycle_blob = ?12, valid_from_blob = ?13, valid_until_blob = ?14,
+                         created_at_blob = ?15, statuses_blob = ?16
+                     WHERE chunk_id = ?1",
+                        rusqlite::params![
+                            chunk_id,
+                            c.row_count as i64,
+                            c.live_count as i64,
+                            c.active_head_count as i64,
+                            c.min_vf,
+                            c.max_vu,
+                            c.min_ca,
+                            c.max_ca,
+                            c.rowids_blob.as_slice(),
+                            c.bin_blob.as_slice(),
+                            c.active_mask.as_slice(),
+                            c.lc_blob.as_slice(),
+                            c.vf_blob.as_slice(),
+                            c.vu_blob.as_slice(),
+                            c.ca_blob.as_slice(),
+                            c.statuses_blob.as_slice(),
+                        ],
+                    )?;
+                } else {
+                    sp.execute(
+                        "UPDATE _fathomdb_vector_chunks
+                     SET row_count = ?2, live_count = ?3,
+                         min_valid_from = ?4, max_valid_until = ?5,
+                         min_created_at = ?6, max_created_at = ?7,
+                         rowids_blob = ?8, bin_blob = ?9, active_mask = ?10,
+                         lifecycle_blob = ?11, valid_from_blob = ?12, valid_until_blob = ?13,
+                         created_at_blob = ?14, statuses_blob = ?15
+                     WHERE chunk_id = ?1",
+                        rusqlite::params![
+                            chunk_id,
+                            c.row_count as i64,
+                            c.live_count as i64,
+                            c.min_vf,
+                            c.max_vu,
+                            c.min_ca,
+                            c.max_ca,
+                            c.rowids_blob.as_slice(),
+                            c.bin_blob.as_slice(),
+                            c.active_mask.as_slice(),
+                            c.lc_blob.as_slice(),
+                            c.vf_blob.as_slice(),
+                            c.vu_blob.as_slice(),
+                            c.ca_blob.as_slice(),
+                            c.statuses_blob.as_slice(),
+                        ],
+                    )?;
+                }
                 if let Some(ref sq8_blob) = sq8_chunk_blob {
                     sp.execute(
                         "UPDATE _fathomdb_vector_chunk_sq8 SET sq8_blob = ?2 WHERE chunk_id = ?1",
@@ -1756,16 +1843,26 @@ impl PackedVectorStore {
                 idx = take;
             }
 
-            let mut chunk_stmt = sp.prepare_cached(
-            "INSERT INTO _fathomdb_vector_chunks(
+            let has_ahc = Self::chunks_table_has_active_head_count(sp)?;
+            let mut chunk_stmt = sp.prepare_cached(if has_ahc {
+                "INSERT INTO _fathomdb_vector_chunks(
                 scope, kind, source_type, row_count, live_count, active_head_count,
                 min_valid_from, max_valid_until, min_created_at, max_created_at,
                 rowids_blob, bin_blob, active_mask,
                 lifecycle_blob, valid_from_blob, valid_until_blob, created_at_blob,
                 statuses_blob, quant_factors_blob
              ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, NULL)
-             RETURNING chunk_id",
-        )?;
+             RETURNING chunk_id"
+            } else {
+                "INSERT INTO _fathomdb_vector_chunks(
+                scope, kind, source_type, row_count, live_count,
+                min_valid_from, max_valid_until, min_created_at, max_created_at,
+                rowids_blob, bin_blob, active_mask,
+                lifecycle_blob, valid_from_blob, valid_until_blob, created_at_blob,
+                statuses_blob, quant_factors_blob
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, NULL)
+             RETURNING chunk_id"
+            })?;
             let mut sq8_ins_stmt = sp.prepare_cached(
                 "INSERT INTO _fathomdb_vector_chunk_sq8(chunk_id, sq8_blob) VALUES (?1, ?2)",
             )?;
@@ -1836,29 +1933,54 @@ impl PackedVectorStore {
                 }
 
                 let active_head_count = chunk.iter().filter(|item| item.lifecycle == 0).count();
-                let chunk_id: i64 = chunk_stmt.query_row(
-                    rusqlite::params![
-                        scope,
-                        kind,
-                        source_type,
-                        count as i64,
-                        count as i64,
-                        active_head_count as i64,
-                        min_vf,
-                        max_vu,
-                        min_ca,
-                        max_ca,
-                        rowids_buf.as_slice(),
-                        bin_buf.as_slice(),
-                        active_mask.as_slice(),
-                        lc_buf.as_slice(),
-                        vf_buf.as_slice(),
-                        vu_buf.as_slice(),
-                        ca_buf.as_slice(),
-                        st_buf.as_slice(),
-                    ],
-                    |r| r.get(0),
-                )?;
+                let chunk_id: i64 = if has_ahc {
+                    chunk_stmt.query_row(
+                        rusqlite::params![
+                            scope,
+                            kind,
+                            source_type,
+                            count as i64,
+                            count as i64,
+                            active_head_count as i64,
+                            min_vf,
+                            max_vu,
+                            min_ca,
+                            max_ca,
+                            rowids_buf.as_slice(),
+                            bin_buf.as_slice(),
+                            active_mask.as_slice(),
+                            lc_buf.as_slice(),
+                            vf_buf.as_slice(),
+                            vu_buf.as_slice(),
+                            ca_buf.as_slice(),
+                            st_buf.as_slice(),
+                        ],
+                        |r| r.get(0),
+                    )?
+                } else {
+                    chunk_stmt.query_row(
+                        rusqlite::params![
+                            scope,
+                            kind,
+                            source_type,
+                            count as i64,
+                            count as i64,
+                            min_vf,
+                            max_vu,
+                            min_ca,
+                            max_ca,
+                            rowids_buf.as_slice(),
+                            bin_buf.as_slice(),
+                            active_mask.as_slice(),
+                            lc_buf.as_slice(),
+                            vf_buf.as_slice(),
+                            vu_buf.as_slice(),
+                            ca_buf.as_slice(),
+                            st_buf.as_slice(),
+                        ],
+                        |r| r.get(0),
+                    )?
+                };
                 if meta.quant_mode == QuantMode::Bin1Sq8F32 {
                     sq8_ins_stmt.execute(rusqlite::params![chunk_id, sq8_chunk_buf.as_slice()])?;
                 }
@@ -2057,25 +2179,45 @@ impl PackedVectorStore {
                 &c.vu_blob,
                 &c.ca_blob,
             );
-            sp.execute(
-                "UPDATE _fathomdb_vector_chunks
-                 SET active_head_count = ?2,
-                     min_valid_from = ?3, max_valid_until = ?4,
-                     min_created_at = ?5, max_created_at = ?6,
-                     lifecycle_blob = ?7, valid_from_blob = ?8, valid_until_blob = ?9
-                 WHERE chunk_id = ?1",
-                rusqlite::params![
-                    chunk_id,
-                    new_active_head_count as i64,
-                    min_vf,
-                    max_vu,
-                    min_ca,
-                    max_ca,
-                    c.lc_blob.as_slice(),
-                    c.vf_blob.as_slice(),
-                    c.vu_blob.as_slice(),
-                ],
-            )?;
+            if Self::chunks_table_has_active_head_count(sp)? {
+                sp.execute(
+                    "UPDATE _fathomdb_vector_chunks
+                     SET active_head_count = ?2,
+                         min_valid_from = ?3, max_valid_until = ?4,
+                         min_created_at = ?5, max_created_at = ?6,
+                         lifecycle_blob = ?7, valid_from_blob = ?8, valid_until_blob = ?9
+                     WHERE chunk_id = ?1",
+                    rusqlite::params![
+                        chunk_id,
+                        new_active_head_count as i64,
+                        min_vf,
+                        max_vu,
+                        min_ca,
+                        max_ca,
+                        c.lc_blob.as_slice(),
+                        c.vf_blob.as_slice(),
+                        c.vu_blob.as_slice(),
+                    ],
+                )?;
+            } else {
+                sp.execute(
+                    "UPDATE _fathomdb_vector_chunks
+                     SET min_valid_from = ?2, max_valid_until = ?3,
+                         min_created_at = ?4, max_created_at = ?5,
+                         lifecycle_blob = ?6, valid_from_blob = ?7, valid_until_blob = ?8
+                     WHERE chunk_id = ?1",
+                    rusqlite::params![
+                        chunk_id,
+                        min_vf,
+                        max_vu,
+                        min_ca,
+                        max_ca,
+                        c.lc_blob.as_slice(),
+                        c.vf_blob.as_slice(),
+                        c.vu_blob.as_slice(),
+                    ],
+                )?;
+            }
             Ok(())
         })
     }
@@ -2412,33 +2554,62 @@ impl PackedVectorStore {
                         &c.vu_blob,
                         &c.ca_blob,
                     );
-                    sp.prepare_cached(
-                        "UPDATE _fathomdb_vector_chunks
-                         SET live_count = ?2, active_head_count = ?3,
-                             min_valid_from = ?4, max_valid_until = ?5,
-                             min_created_at = ?6, max_created_at = ?7,
-                             rowids_blob = ?8, bin_blob = ?9, active_mask = ?10,
-                             lifecycle_blob = ?11, valid_from_blob = ?12, valid_until_blob = ?13,
-                             created_at_blob = ?14, statuses_blob = ?15
-                         WHERE chunk_id = ?1",
-                    )?
-                    .execute(rusqlite::params![
-                        chunk_id,
-                        new_live as i64,
-                        new_active_heads as i64,
-                        min_vf,
-                        max_vu,
-                        min_ca,
-                        max_ca,
-                        c.rowids_blob.as_slice(),
-                        c.bin_blob.as_slice(),
-                        c.active_mask.as_slice(),
-                        c.lc_blob.as_slice(),
-                        c.vf_blob.as_slice(),
-                        c.vu_blob.as_slice(),
-                        c.ca_blob.as_slice(),
-                        new_statuses.as_slice(),
-                    ])?;
+                    if Self::chunks_table_has_active_head_count(sp)? {
+                        sp.prepare_cached(
+                            "UPDATE _fathomdb_vector_chunks
+                             SET live_count = ?2, active_head_count = ?3,
+                                 min_valid_from = ?4, max_valid_until = ?5,
+                                 min_created_at = ?6, max_created_at = ?7,
+                                 rowids_blob = ?8, bin_blob = ?9, active_mask = ?10,
+                                 lifecycle_blob = ?11, valid_from_blob = ?12, valid_until_blob = ?13,
+                                 created_at_blob = ?14, statuses_blob = ?15
+                             WHERE chunk_id = ?1",
+                        )?
+                        .execute(rusqlite::params![
+                            chunk_id,
+                            new_live as i64,
+                            new_active_heads as i64,
+                            min_vf,
+                            max_vu,
+                            min_ca,
+                            max_ca,
+                            c.rowids_blob.as_slice(),
+                            c.bin_blob.as_slice(),
+                            c.active_mask.as_slice(),
+                            c.lc_blob.as_slice(),
+                            c.vf_blob.as_slice(),
+                            c.vu_blob.as_slice(),
+                            c.ca_blob.as_slice(),
+                            new_statuses.as_slice(),
+                        ])?;
+                    } else {
+                        sp.prepare_cached(
+                            "UPDATE _fathomdb_vector_chunks
+                             SET live_count = ?2,
+                                 min_valid_from = ?3, max_valid_until = ?4,
+                                 min_created_at = ?5, max_created_at = ?6,
+                                 rowids_blob = ?7, bin_blob = ?8, active_mask = ?9,
+                                 lifecycle_blob = ?10, valid_from_blob = ?11, valid_until_blob = ?12,
+                                 created_at_blob = ?13, statuses_blob = ?14
+                             WHERE chunk_id = ?1",
+                        )?
+                        .execute(rusqlite::params![
+                            chunk_id,
+                            new_live as i64,
+                            min_vf,
+                            max_vu,
+                            min_ca,
+                            max_ca,
+                            c.rowids_blob.as_slice(),
+                            c.bin_blob.as_slice(),
+                            c.active_mask.as_slice(),
+                            c.lc_blob.as_slice(),
+                            c.vf_blob.as_slice(),
+                            c.vu_blob.as_slice(),
+                            c.ca_blob.as_slice(),
+                            new_statuses.as_slice(),
+                        ])?;
+                    }
                     if quant_mode == QuantMode::Bin1Sq8F32 {
                         let mut sq8_blob =
                             Self::load_chunk_sq8_blob(sp, chunk_id, c.row_count, sq8_stride)?;
@@ -2552,33 +2723,62 @@ impl PackedVectorStore {
                 &c.vu_blob,
                 &c.ca_blob,
             );
-            conn.execute(
-                "UPDATE _fathomdb_vector_chunks
-                 SET live_count = ?2, active_head_count = ?3,
-                     min_valid_from = ?4, max_valid_until = ?5,
-                     min_created_at = ?6, max_created_at = ?7,
-                     rowids_blob = ?8, bin_blob = ?9, active_mask = ?10,
-                     lifecycle_blob = ?11, valid_from_blob = ?12, valid_until_blob = ?13,
-                     created_at_blob = ?14, statuses_blob = ?15
-                 WHERE chunk_id = ?1",
-                rusqlite::params![
-                    chunk_id,
-                    new_live as i64,
-                    new_active_heads as i64,
-                    min_vf,
-                    max_vu,
-                    min_ca,
-                    max_ca,
-                    c.rowids_blob.as_slice(),
-                    c.bin_blob.as_slice(),
-                    c.active_mask.as_slice(),
-                    c.lc_blob.as_slice(),
-                    c.vf_blob.as_slice(),
-                    c.vu_blob.as_slice(),
-                    c.ca_blob.as_slice(),
-                    new_statuses.as_slice(),
-                ],
-            )?;
+            if Self::chunks_table_has_active_head_count(conn)? {
+                conn.execute(
+                    "UPDATE _fathomdb_vector_chunks
+                     SET live_count = ?2, active_head_count = ?3,
+                         min_valid_from = ?4, max_valid_until = ?5,
+                         min_created_at = ?6, max_created_at = ?7,
+                         rowids_blob = ?8, bin_blob = ?9, active_mask = ?10,
+                         lifecycle_blob = ?11, valid_from_blob = ?12, valid_until_blob = ?13,
+                         created_at_blob = ?14, statuses_blob = ?15
+                     WHERE chunk_id = ?1",
+                    rusqlite::params![
+                        chunk_id,
+                        new_live as i64,
+                        new_active_heads as i64,
+                        min_vf,
+                        max_vu,
+                        min_ca,
+                        max_ca,
+                        c.rowids_blob.as_slice(),
+                        c.bin_blob.as_slice(),
+                        c.active_mask.as_slice(),
+                        c.lc_blob.as_slice(),
+                        c.vf_blob.as_slice(),
+                        c.vu_blob.as_slice(),
+                        c.ca_blob.as_slice(),
+                        new_statuses.as_slice(),
+                    ],
+                )?;
+            } else {
+                conn.execute(
+                    "UPDATE _fathomdb_vector_chunks
+                     SET live_count = ?2,
+                         min_valid_from = ?3, max_valid_until = ?4,
+                         min_created_at = ?5, max_created_at = ?6,
+                         rowids_blob = ?7, bin_blob = ?8, active_mask = ?9,
+                         lifecycle_blob = ?10, valid_from_blob = ?11, valid_until_blob = ?12,
+                         created_at_blob = ?13, statuses_blob = ?14
+                     WHERE chunk_id = ?1",
+                    rusqlite::params![
+                        chunk_id,
+                        new_live as i64,
+                        min_vf,
+                        max_vu,
+                        min_ca,
+                        max_ca,
+                        c.rowids_blob.as_slice(),
+                        c.bin_blob.as_slice(),
+                        c.active_mask.as_slice(),
+                        c.lc_blob.as_slice(),
+                        c.vf_blob.as_slice(),
+                        c.vu_blob.as_slice(),
+                        c.ca_blob.as_slice(),
+                        new_statuses.as_slice(),
+                    ],
+                )?;
+            }
             if quant_mode == QuantMode::Bin1Sq8F32 {
                 let mut sq8_blob =
                     Self::load_chunk_sq8_blob(conn, chunk_id, c.row_count, sq8_stride)?;
@@ -3523,21 +3723,30 @@ impl PackedVectorStore {
         let mut f32_stmt =
             conn.prepare_cached("SELECT embedding FROM _fathomdb_vector_f32 WHERE rowid = ?1")?;
 
+        let has_ahc = Self::chunks_table_has_active_head_count(conn)?;
         let (raw, chunk_kind, chunk_source_type, quant_factors_blob): (
             RawChunkTuple,
             String,
             String,
             Option<Vec<u8>>,
         ) = conn
-            .prepare_cached(
+            .prepare_cached(if has_ahc {
                 "SELECT row_count, live_count, active_head_count, min_valid_from, max_valid_until,
                         min_created_at, max_created_at,
                         rowids_blob, bin_blob, active_mask,
                         lifecycle_blob, valid_from_blob, valid_until_blob, created_at_blob,
                         statuses_blob, kind, source_type, quant_factors_blob
                  FROM _fathomdb_vector_chunks
-                 WHERE chunk_id = ?1",
-            )?
+                 WHERE chunk_id = ?1"
+            } else {
+                "SELECT row_count, live_count, 0, min_valid_from, max_valid_until,
+                        min_created_at, max_created_at,
+                        rowids_blob, bin_blob, active_mask,
+                        lifecycle_blob, valid_from_blob, valid_until_blob, created_at_blob,
+                        statuses_blob, kind, source_type, quant_factors_blob
+                 FROM _fathomdb_vector_chunks
+                 WHERE chunk_id = ?1"
+            })?
             .query_row([chunk_id], |row| {
                 Ok((
                     (
@@ -3748,7 +3957,7 @@ impl PackedVectorStore {
                 ),
             });
         }
-        if expected_active_heads != c.active_head_count {
+        if has_ahc && expected_active_heads != c.active_head_count {
             return Err(PackedVecError::CorruptChunk {
                 chunk_id,
                 reason: format!(
@@ -3787,8 +3996,9 @@ impl PackedVectorStore {
         let mut f32_stmt =
             conn.prepare_cached("SELECT embedding FROM _fathomdb_vector_f32 WHERE rowid = ?1")?;
 
-        let (sql, bound_id) = match after_chunk_id {
-            Some(id) => (
+        let has_ahc = Self::chunks_table_has_active_head_count(conn)?;
+        let (sql, bound_id) = match (after_chunk_id, has_ahc) {
+            (Some(id), true) => (
                 "SELECT chunk_id, row_count, live_count, active_head_count, min_valid_from, max_valid_until,
                         min_created_at, max_created_at,
                         rowids_blob, bin_blob, active_mask,
@@ -3799,8 +4009,30 @@ impl PackedVectorStore {
                  ORDER BY chunk_id ASC",
                 id,
             ),
-            None => (
+            (Some(id), false) => (
+                "SELECT chunk_id, row_count, live_count, 0, min_valid_from, max_valid_until,
+                        min_created_at, max_created_at,
+                        rowids_blob, bin_blob, active_mask,
+                        lifecycle_blob, valid_from_blob, valid_until_blob, created_at_blob,
+                        statuses_blob, kind, source_type, quant_factors_blob
+                 FROM _fathomdb_vector_chunks
+                 WHERE chunk_id > ?1
+                 ORDER BY chunk_id ASC",
+                id,
+            ),
+            (None, true) => (
                 "SELECT chunk_id, row_count, live_count, active_head_count, min_valid_from, max_valid_until,
+                        min_created_at, max_created_at,
+                        rowids_blob, bin_blob, active_mask,
+                        lifecycle_blob, valid_from_blob, valid_until_blob, created_at_blob,
+                        statuses_blob, kind, source_type, quant_factors_blob
+                 FROM _fathomdb_vector_chunks
+                 WHERE chunk_id >= ?1
+                 ORDER BY chunk_id ASC",
+                i64::MIN,
+            ),
+            (None, false) => (
+                "SELECT chunk_id, row_count, live_count, 0, min_valid_from, max_valid_until,
                         min_created_at, max_created_at,
                         rowids_blob, bin_blob, active_mask,
                         lifecycle_blob, valid_from_blob, valid_until_blob, created_at_blob,
@@ -4030,7 +4262,7 @@ impl PackedVectorStore {
                     reason: format!("live_count {} != active popcount {chunk_live}", c.live_count),
                 });
             }
-            if chunk_active_heads != c.active_head_count {
+            if has_ahc && chunk_active_heads != c.active_head_count {
                 return Err(PackedVecError::CorruptChunk {
                     chunk_id,
                     reason: format!(

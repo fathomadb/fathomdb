@@ -1,8 +1,8 @@
 ---
 title: Retrieval Subsystem Design
-date: 2026-12-14
-target_release: 0.8.37
-desc: Current lexical, vector, fusion, reranking, bounded grouping, precomputed query input, graph, frozen-view, explanation, and evidence pipeline
+date: 2026-12-30
+target_release: 0.8.39
+desc: Current lexical, vector, fusion, reranking, bounded grouping, precomputed query input, F3 predicates, read.catalog, paginated graph, frozen-view, explanation, and evidence pipeline
 blast_radius: fathomdb-query; fathomdb-engine retrieval/frozen/evidence/graph paths; SDK search and graph interfaces
 status: ACTIVE
 ---
@@ -60,7 +60,8 @@ Independent include_superseded/include_inactive flags widen lifecycle visibility
 without weakening validity, dependency or mandatory edge-expiry rules. Historical
 property predicates use canonical rows; incomplete historical dense coverage
 uses lexical fallback. Dense direct lifecycle/validity and dynamic `Filterable`
-`String`/`Bool` `Eq` and `Ne` eligibility are evaluated pre-KNN inside the Path A
+`String`/`Bool` `Eq`, `Ne`, and `0.8.39` `F3` scalar `In` / bounded `And`/`Or`
+(`ADR #111`) eligibility are evaluated pre-KNN inside the Path A
 packed-BLOB chunk scanner before its shortlist cap, replacing the old whole-store
 eligibility scan; ranges, numeric `Eq`/`Ne`, and relaxed `ReadView` property
 predicates use same-key-grouped `canonical_property_values` relational
@@ -68,6 +69,8 @@ preselection followed by batched `_fathomdb_vector_row_loc` resolution and Path 
 1-bit Hamming / optional SQ8 SIMD pruning before exact-`f32` rescoring. Lexical
 node eligibility likewise merges same-key `property_predicates` into a single
 `canonical_property_values` `EXISTS` primary-key probe per distinct key.
+Snapshot-consistent metadata discovery is provided by governed `read.catalog()`
+(`ADR #112`).
 
 Query stop words are fixed at open, matched exactly before stemming, and
 identified by their effective hash. Context pack is a stateless SDK renderer;
@@ -225,9 +228,12 @@ Two bounded graph mechanisms are current:
   context, and explicit depth/work/result bounds.
 
 Graph seed and target eligibility is applied before seed truncation and
-expansion. Results are deterministic one-page targets with compact origin and
-degradation state. General continuation, full paths, associative diffusion,
-and semantic truth inference remain deferred.
+expansion. As of `0.8.39` (`ADR #113`), `graph.neighbors` (`GraphNeighborsPageV1`)
+and `graph.expand` (`schema_version = 2`) support bounded authenticated `fdbgc1.`
+(`<= 2,048 B`) keyset pagination with truthful `complete` / `truncation_reason`
+(`"result_limit" | "work_limit" | "cte_cap"`, `cte_cap = 2500` at depth `2..=3`).
+Unbounded analytical/Cypher queries, full path enumeration, associative diffusion,
+and semantic truth inference remain deferred/parked.
 
 ## Explanation and evidence
 

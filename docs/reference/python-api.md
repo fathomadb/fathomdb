@@ -792,21 +792,29 @@ search-plus-expansion. Its reads ride the same **ReaderWorkerPool DEFERRED-tx
 snapshot path** as the retrieval verbs in `read.*`; projection introspection
 uses the ordinarily opened engine connection instead.
 
-### `graph.neighbors(engine, logical_id, depth, direction="both") -> list[NodeRecord]`
+### `graph.neighbors(engine, logical_id, depth, direction="both", *, view=None, limit=None, cursor=None) -> GraphNeighborsPageV1`
 
-G5 — bounded BFS from `logical_id` over `canonical_edges`.
+G5 — bounded BFS from `logical_id` over `canonical_edges` with keyset pagination (`0.8.39`, `ADR #113`).
 
 - `logical_id` (`str`) — the root node's stable identity.
 - `depth` (`int`) — hop limit; **must be 1, 2, or 3**.
   Depth > 3 raises `InvalidArgumentError`.
 - `direction` (`str`) — edge direction to follow: `"outgoing"` (from→to),
   `"incoming"` (to→from), or `"both"`.
+- `view` (`ReadView | None`) — optional validity/lifecycle `ReadView`.
+- `limit` (`int | None`) — optional page size (default `50`, bounded `1..=500`).
+- `cursor` (`str | None`) — optional authenticated `fdbgc1.` (`<= 2,048 B`)
+  continuation cursor from a prior `GraphNeighborsPageV1.next_cursor`.
 
-Returns up to **50** `NodeRecord`s reachable within `depth` hops
-(root excluded). Edges with `t_invalid` in the past are silently skipped
-(valid-time filter). Returns `[]` when the root has no reachable neighbors.
+Returns a `GraphNeighborsPageV1` (`schema_version`, `nodes: list[NodeRecord]`,
+`complete: bool`, `truncation_reason: str | None`, `next_cursor: str | None`)
+of reachable nodes within `depth` hops (root excluded). Edges with `t_invalid`
+in the past are silently skipped (valid-time filter). Returns an empty page
+(`nodes=[]`, `complete=True`, `next_cursor=None`) when the root has no
+reachable neighbors.
 
-Raises `InvalidArgumentError` for depth > 3 or an unrecognised direction.
+Raises `InvalidArgumentError` for depth > 3, an unrecognised direction, or an
+invalid/mismatched continuation cursor.
 
 ### `graph.search_expand(engine, query, depth, *, source_type=None, kind=None, created_after=None, status=None, search_limit=10, view=None) -> SearchExpandResult`
 
@@ -982,7 +990,9 @@ population source yet), so a
 `attributes` is ordered AND equality over declared `filterable` projections;
 its values are canonical text, so projected string `"1"` and number `1` both
 match `"1"`. `property_predicates` adds closed typed predicates (`eq`, `ne`,
-`lt`, `lte`, `gt`, `gte`) over materialized properties. In frozen evidence
+`lt`, `lte`, `gt`, `gte`, plus `0.8.39` `F3` homogeneous scalar `in`
+[`1..=64` items] and bounded `and`/`or` groups [`1..=8` branches]) over
+materialized properties. In frozen evidence
 resolution (`search_with_evidence`, `resolve_evidence`, `resolve_evidence_many`,
 `graph.expand(..., include_evidence=True)`, `resolve_graph_evidence`),
 `property_predicates` is artifact-scoped (like `kind` and `source_type`) while
@@ -1015,6 +1025,7 @@ class CounterSnapshot:
     admin_ops: int = 0
     cache_hit: int = 0
     cache_miss: int = 0
+    errors_by_code: dict[str, int] = field(default_factory=dict)
 ```
 
 ### `ExpandedNode`
@@ -1034,9 +1045,11 @@ Returned in `SearchExpandResult.expanded`. Only nodes NOT already in
 ```python
 @dataclass(frozen=True)
 class SearchExpandResult:
-    search_hits: list[SearchHit]     # original RRF-scored search results
-    expanded: list[ExpandedNode]     # nodes reachable by traversal, not in search_hits
-    all_logical_ids: list[str]       # deduplicated union of both sets
+    search_hits: list[SearchHit]       # original RRF-scored search results
+    expanded: list[ExpandedNode]       # nodes reachable by traversal, not in search_hits
+    all_logical_ids: list[str]         # deduplicated union of both sets
+    complete: bool                     # True unless graph expansion hit a cap (0.8.39)
+    truncation_reason: str | None      # "result_limit" | "work_limit" | "cte_cap" | None
 ```
 
 Returned by `graph.search_expand`. `all_logical_ids` contains the

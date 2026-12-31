@@ -33,6 +33,10 @@
         "dev/adr/ADR-0.8.37-group-aware-bounded-grouping.md",
         "dev/adr/ADR-0.8.38-cross-process-readonly-lock-coexistence.md",
         "dev/adr/ADR-0.8.38-wal-checkpoint-and-stage1-replication.md",
+        "dev/adr/ADR-0.8.39-f3-property-predicate-in-and-bounded-or.md",
+        "dev/adr/ADR-0.8.39-governed-read-catalog.md",
+        "dev/adr/ADR-0.8.39-graph-neighbor-pagination-and-truthfulness.md",
+        "dev/adr/ADR-0.8.39-low-latency-observability-and-error-ergonomics.md",
         "dev/interfaces/rust.md"
       ],
       "implementation_witness": [
@@ -66,7 +70,8 @@
       "semantic_authority": [
         "dev/adr/ADR-0.6.0-embedder-protocol.md",
         "dev/adr/ADR-0.8.28-vector-compatibility-open-policy.md",
-        "dev/adr/ADR-0.8.37-bounded-ce-observations-windows.md"
+        "dev/adr/ADR-0.8.37-bounded-ce-observations-windows.md",
+        "dev/adr/ADR-0.8.39-candle-cpu-batch-pacing-and-ort-parking.md"
       ],
       "implementation_witness": [
         "src/rust/crates/fathomdb-embedder/src/ce_windows.rs",
@@ -106,7 +111,8 @@
       "profile": "current",
       "semantic_authority": [
         "dev/adr/ADR-0.6.0-error-taxonomy.md",
-        "dev/adr/ADR-0.8.38-cross-process-readonly-lock-coexistence.md"
+        "dev/adr/ADR-0.8.38-cross-process-readonly-lock-coexistence.md",
+        "dev/adr/ADR-0.8.39-low-latency-observability-and-error-ergonomics.md"
       ],
       "implementation_witness": [
         "src/rust/crates/fathomdb-engine/tests/default_core/error_taxonomy.rs",
@@ -161,6 +167,12 @@
         "dev/adr/ADR-0.8.37-group-aware-bounded-grouping.md",
         "dev/adr/ADR-0.8.38-cross-process-readonly-lock-coexistence.md",
         "dev/adr/ADR-0.8.38-wal-checkpoint-and-stage1-replication.md",
+        "dev/adr/ADR-0.8.39-candle-cpu-batch-pacing-and-ort-parking.md",
+        "dev/adr/ADR-0.8.39-f3-property-predicate-in-and-bounded-or.md",
+        "dev/adr/ADR-0.8.39-governed-read-catalog.md",
+        "dev/adr/ADR-0.8.39-graph-neighbor-pagination-and-truthfulness.md",
+        "dev/adr/ADR-0.8.39-low-latency-observability-and-error-ergonomics.md",
+        "dev/adr/ADR-0.8.39-node-lts-window-and-cli-release-binaries.md",
         "dev/interfaces/rust.md",
         "dev/requirements.md"
       ],
@@ -235,6 +247,8 @@
         "dev/adr/ADR-0.8.37-group-aware-bounded-grouping.md",
         "dev/adr/ADR-0.8.38-cross-process-readonly-lock-coexistence.md",
         "dev/adr/ADR-0.8.38-wal-checkpoint-and-stage1-replication.md",
+        "dev/adr/ADR-0.8.39-governed-read-catalog.md",
+        "dev/adr/ADR-0.8.39-graph-neighbor-pagination-and-truthfulness.md",
         "dev/interfaces/mcp.md"
       ],
       "implementation_witness": [
@@ -264,6 +278,8 @@
         "dev/adr/ADR-0.8.37-group-aware-bounded-grouping.md",
         "dev/adr/ADR-0.8.38-cross-process-readonly-lock-coexistence.md",
         "dev/adr/ADR-0.8.38-wal-checkpoint-and-stage1-replication.md",
+        "dev/adr/ADR-0.8.39-governed-read-catalog.md",
+        "dev/adr/ADR-0.8.39-graph-neighbor-pagination-and-truthfulness.md",
         "dev/interfaces/mcp.md"
       ],
       "implementation_witness": [
@@ -355,6 +371,7 @@
       "path": "dev/design/release.md",
       "profile": "current",
       "semantic_authority": [
+        "dev/adr/ADR-0.8.39-node-lts-window-and-cli-release-binaries.md",
         "dev/requirements.md"
       ],
       "implementation_witness": [
@@ -374,6 +391,9 @@
         "dev/adr/ADR-0.8.32-frozen-read-additive-stability-and-evidence-eligibility.md",
         "dev/adr/ADR-0.8.37-bounded-ce-observations-windows.md",
         "dev/adr/ADR-0.8.37-group-aware-bounded-grouping.md",
+        "dev/adr/ADR-0.8.39-f3-property-predicate-in-and-bounded-or.md",
+        "dev/adr/ADR-0.8.39-governed-read-catalog.md",
+        "dev/adr/ADR-0.8.39-graph-neighbor-pagination-and-truthfulness.md",
         "dev/interfaces/rust.md"
       ],
       "implementation_witness": [
@@ -394,7 +414,8 @@
         "dev/adr/ADR-0.6.0-vector-index-location.md",
         "dev/adr/ADR-0.8.28-vector-compatibility-open-policy.md",
         "dev/adr/ADR-0.8.36-path-a-vector-storage.md",
-        "dev/adr/ADR-0.8.37-group-aware-bounded-grouping.md"
+        "dev/adr/ADR-0.8.37-group-aware-bounded-grouping.md",
+        "dev/adr/ADR-0.8.39-f3-property-predicate-in-and-bounded-or.md"
       ],
       "implementation_witness": [
         "src/rust/crates/fathomdb-engine/src/packed_vector/grouped.rs",
@@ -409,7 +430,8 @@
       "path": "dev/design/scheduler.md",
       "profile": "current",
       "semantic_authority": [
-        "dev/adr/ADR-0.6.0-scheduler-shape.md"
+        "dev/adr/ADR-0.6.0-scheduler-shape.md",
+        "dev/adr/ADR-0.8.39-candle-cpu-batch-pacing-and-ort-parking.md"
       ],
       "implementation_witness": [
         "src/rust/crates/fathomdb-engine/tests/test_hooks_core/projection_runtime.rs"

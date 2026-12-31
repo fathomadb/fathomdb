@@ -431,11 +431,11 @@ chunk larger cohorts accordingly). Mirror of Python
 Drain and stop background projection and maintenance workers, release SQLite
 handles, and release the on-disk lock. Idempotent.
 
-### `engine.drain(timeoutMs) -> Promise<void>`
+### `engine.drain(timeoutMs?) -> Promise<void>`
 
 Block until pending background projection and scheduler work completes or
-`timeoutMs` elapses. Argument unit is **milliseconds** (Python counterpart uses
-seconds).
+`timeoutMs` elapses (optional as of `0.8.39`; defaults to the engine's drain
+timeout). Argument unit is **milliseconds** (Python counterpart uses seconds).
 
 ### `engine.counters() -> CounterSnapshot`
 
@@ -920,7 +920,9 @@ population source yet), so a
 `attributes` is ordered AND equality over declared `filterable` projections;
 its values are canonical text, so projected string `"1"` and number `1` both
 match `"1"`. `propertyPredicates` adds closed typed predicates (`eq`, `ne`,
-`lt`, `lte`, `gt`, `gte`) over materialized properties. In frozen evidence
+`lt`, `lte`, `gt`, `gte`, plus `0.8.39` `F3` homogeneous scalar `in`
+[`1..=64` items] and bounded `and`/`or` groups [`1..=8` branches]) over
+materialized properties. In frozen evidence
 resolution (`searchWithEvidence`, `resolveEvidence`, `resolveEvidenceMany`,
 `graph.expand(..., { includeEvidence: true })`, `resolveGraphEvidence`),
 `propertyPredicates` is artifact-scoped (like `kind` and `sourceType`) while
@@ -949,6 +951,7 @@ interface CounterSnapshot {
   adminOps: number;
   cacheHit: number;
   cacheMiss: number;
+  errorsByCode: Record<string, number>;
 }
 ```
 
@@ -963,19 +966,26 @@ search-plus-expansion. Its reads ride the same **ReaderWorkerPool DEFERRED-tx
 snapshot path** as the retrieval verbs in `read.*`; projection introspection
 uses the ordinarily opened engine connection instead.
 
-### `graph.neighbors(engine, logicalId, depth, direction?): Promise<NodeRecord[]>`
+### `graph.neighbors(engine, logicalId, depth, direction?, view?, options?): Promise<GraphNeighborsPageV1>`
 
-G5 — bounded BFS from `logicalId` over `canonical_edges`.
+G5 — bounded BFS from `logicalId` over `canonical_edges` with keyset pagination (`0.8.39`, `ADR #113`).
 
 - `logicalId` (`string`) — the root node's stable identity.
 - `depth` (`number`) — hop limit; **must be 1, 2, or 3**.
   Depth > 3 raises `InvalidArgumentError`.
 - `direction` (`"outgoing" | "incoming" | "both"`, default `"both"`) — edge
   direction to follow.
+- `view` (`ReadView | undefined`) — optional validity/lifecycle `ReadView`.
+- `options` (`NeighborsOptions | undefined`) — optional `{ limit?: number; cursor?: string }`
+  for bounded page sizing (`1..=500`, default `50`) and authenticated `fdbgc1.`
+  (`<= 2,048 B`) continuation cursors.
 
-Returns up to **50** `NodeRecord`s reachable within `depth` hops
-(root excluded). Edges with `t_invalid` in the past are silently skipped
-(valid-time filter). Returns `[]` when the root has no reachable neighbors.
+Returns a `GraphNeighborsPageV1` (`schemaVersion`, `nodes: NodeRecord[]`,
+`complete: boolean`, `truncationReason?: "result_limit" | "work_limit" | "cte_cap"`,
+`nextCursor?: string`) of reachable nodes within `depth` hops (root excluded).
+Edges with `t_invalid` in the past are silently skipped (valid-time filter).
+Returns an empty page (`nodes: []`, `complete: true`) when the root has no
+reachable neighbors.
 
 ### `graph.searchExpand(engine, query, depth, filter?, options?): Promise<SearchExpandResult>`
 
@@ -1010,9 +1020,11 @@ interface ExpandedNode {
 
 ```ts
 interface SearchExpandResult {
-  searchHits: SearchHit[];     // original RRF-scored search results
-  expanded: ExpandedNode[];    // nodes reachable by traversal, not in searchHits
-  allLogicalIds: string[];     // deduplicated union of both sets
+  searchHits: SearchHit[];                                        // original RRF-scored search results
+  expanded: ExpandedNode[];                                       // nodes reachable by traversal, not in searchHits
+  allLogicalIds: string[];                                        // deduplicated union of both sets
+  complete: boolean;                                              // true unless graph expansion hit a cap (0.8.39)
+  truncationReason?: "result_limit" | "work_limit" | "cte_cap";   // set when complete === false
 }
 ```
 

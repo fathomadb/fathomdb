@@ -13,8 +13,9 @@ status boards, and canonical release-planning prompts.
   current program schedule of record (`0.8.6-0.8.16-PROGRAM-SEQUENCING.md` is
   retained historical sequencing evidence).
 - `<version>/` — per-release directory (`0.8.30/`, `0.8.31/`, `0.8.32/`,
-  `0.8.33/`, `0.8.34/`, `0.8.35/`, `0.8.36/`, `0.8.37/`, `0.8.38/`, `0.8.39/`, `0.9.0/`)
-  holding the release `plan.md`, `scope.md`, slice plans, and closeout summary.
+  `0.8.33/`, `0.8.34/`, `0.8.35/`, `0.8.36/`, `0.8.37/`, `0.8.38/`, `0.8.39/`,
+  `0.8.40/`, `0.9.0/`) holding the release `plan.md`, `scope.md`, slice plans,
+  and closeout summary.
 - `release-state-<version>.json` — single-writer machine state per release;
   enforced against generated Markdown regions by
   `scripts/check-release-state-views.sh`.
@@ -70,6 +71,6 @@ normal release work — see inline threshold rationales in
 | `0.8.20`–`0.8.29` | Shipped / closed | `plan-0.8.<N>.md`, `release-state-0.8.<N>.json`, `runs/STATUS-0.8.<N>.md` |
 | `0.8.30`–`0.8.32` | Shipped / published | `<version>/plan.md`, `release-state-<version>.json`, `runs/STATUS-<version>.md` |
 | `0.8.33` | Internal-only hygiene (complete) | [`0.8.33/CLOSEOUT.md`](0.8.33/CLOSEOUT.md), [`0.8.33/plan.md`](0.8.33/plan.md), [`0.8.33/scope.md`](0.8.33/scope.md) (no tag or publish) |
-| `0.8.34`–`0.8.38` | Shipped / published (`v0.8.38` latest published) | [`0.8.34/plan.md`](0.8.34/plan.md), [`0.8.35/plan.md`](0.8.35/plan.md), [`0.8.36/plan.md`](0.8.36/plan.md), [`0.8.37/plan.md`](0.8.37/plan.md), [`0.8.38/plan.md`](0.8.38/plan.md), [`runs/STATUS-0.8.38.md`](runs/STATUS-0.8.38.md) |
-| `0.8.39` | Active (`dev/0.8.39`, Schema `41` unchanged; Gate 1 ruled `seq-456`) | [`0.8.39/plan.md`](0.8.39/plan.md), [`0.8.39/scope.md`](0.8.39/scope.md), [`runs/STATUS-0.8.39.md`](runs/STATUS-0.8.39.md) |
-| `0.9.0` | Proposed / backlog | [`0.9.0/backlog.md`](0.9.0/backlog.md) |
+| `0.8.34`–`0.8.39` | Shipped / published (`v0.8.39` latest published, `2026-12-26`) | [`0.8.34/plan.md`](0.8.34/plan.md), [`0.8.35/plan.md`](0.8.35/plan.md), [`0.8.36/plan.md`](0.8.36/plan.md), [`0.8.37/plan.md`](0.8.37/plan.md), [`0.8.38/plan.md`](0.8.38/plan.md), [`0.8.39/plan.md`](0.8.39/plan.md), [`runs/STATUS-0.8.39.md`](runs/STATUS-0.8.39.md) |
+| `0.8.40` | Active (`dev/0.8.40`, Workstreams A & B, Schema `41 -> 42`, CUDA `12.6` unchanged; Gate 1 ruled `seq-460`) | [`0.8.40/plan.md`](0.8.40/plan.md), [`0.8.40/scope.md`](0.8.40/scope.md), [`runs/STATUS-0.8.40.md`](runs/STATUS-0.8.40.md) |
+| `0.8.41` / `0.9.0` | Proposed / backlog (`1G` Public OSS / MkDocs moved to `0.8.41`) | [`0.8.33/rolled-forward-public-oss-scope.md`](0.8.33/rolled-forward-public-oss-scope.md), [`0.9.0/backlog.md`](0.9.0/backlog.md) |

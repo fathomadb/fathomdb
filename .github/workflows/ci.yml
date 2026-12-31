@@ -120,6 +120,7 @@ jobs:
       inspector: ${{ steps.filter.outputs.inspector }}
       rust: ${{ steps.filter.outputs.rust }}
       python: ${{ steps.python_non_windows.outputs.python }}
+      experiments: ${{ steps.filter.outputs.experiments }}
       typescript: ${{ steps.filter.outputs.typescript }}
       windows: ${{ steps.filter.outputs.windows }}
       ci_workflow: ${{ steps.filter.outputs.ci_workflow }}
@@ -213,6 +214,9 @@ jobs:
               - 'scripts/release/native-artifact-receipts.py'
             inspector:
               - 'src/inspector/**'
+            experiments:
+              - 'experiments/**'
+              - 'tests/experiments/**'
             rust:
               - 'src/rust/**'
               - 'Cargo.toml'
@@ -679,6 +683,7 @@ jobs:
         (
           needs.changes.outputs.rust == 'true' ||
           needs.changes.outputs.python == 'true' ||
+          needs.changes.outputs.experiments == 'true' ||
           needs.changes.outputs.typescript == 'true' ||
           needs.changes.outputs.inspector == 'true' ||
           needs.changes.outputs.verify_harness == 'true'
@@ -843,6 +848,7 @@ jobs:
         (
           needs.changes.outputs.rust == 'true' ||
           needs.changes.outputs.python == 'true' ||
+          needs.changes.outputs.experiments == 'true' ||
           needs.changes.outputs.inspector == 'true' ||
           needs.changes.outputs.verify_harness == 'true'
         ) &&
@@ -1192,6 +1198,7 @@ jobs:
         (
           needs.changes.outputs.rust == 'true' ||
           needs.changes.outputs.python == 'true' ||
+          needs.changes.outputs.experiments == 'true' ||
           needs.changes.outputs.typescript == 'true' ||
           needs.changes.outputs.inspector == 'true' ||
           needs.changes.outputs.verify_harness == 'true' ||
@@ -1212,6 +1219,7 @@ jobs:
           OUT_CI_MODE: ${{ needs.changes.outputs.ci_mode }}
           OUT_RUST: ${{ needs.changes.outputs.rust }}
           OUT_PYTHON: ${{ needs.changes.outputs.python }}
+          OUT_EXPERIMENTS: ${{ needs.changes.outputs.experiments }}
           OUT_TYPESCRIPT: ${{ needs.changes.outputs.typescript }}
           OUT_INSPECTOR: ${{ needs.changes.outputs.inspector }}
           OUT_VERIFY_HARNESS: ${{ needs.changes.outputs.verify_harness }}
@@ -1250,10 +1258,10 @@ jobs:
             if [ "$OUT_RUST" = "true" ] || [ "$OUT_INSPECTOR" = "true" ] || [ "$OUT_VERIFY_HARNESS" = "true" ] || [ "$OUT_RUST_TEST_HARNESS" = "true" ]; then
               expect_rust=true
             fi
-            if [ "$OUT_RUST" = "true" ] || [ "$OUT_PYTHON" = "true" ] || [ "$OUT_TYPESCRIPT" = "true" ] || [ "$OUT_INSPECTOR" = "true" ] || [ "$OUT_VERIFY_HARNESS" = "true" ]; then
+            if [ "$OUT_RUST" = "true" ] || [ "$OUT_PYTHON" = "true" ] || [ "$OUT_EXPERIMENTS" = "true" ] || [ "$OUT_TYPESCRIPT" = "true" ] || [ "$OUT_INSPECTOR" = "true" ] || [ "$OUT_VERIFY_HARNESS" = "true" ]; then
               expect_builder=true
             fi
-            if [ "$OUT_RUST" = "true" ] || [ "$OUT_PYTHON" = "true" ] || [ "$OUT_INSPECTOR" = "true" ] || [ "$OUT_VERIFY_HARNESS" = "true" ]; then
+            if [ "$OUT_RUST" = "true" ] || [ "$OUT_PYTHON" = "true" ] || [ "$OUT_EXPERIMENTS" = "true" ] || [ "$OUT_INSPECTOR" = "true" ] || [ "$OUT_VERIFY_HARNESS" = "true" ]; then
               expect_python=true
             fi
             if [ "$OUT_RUST" = "true" ] || [ "$OUT_TYPESCRIPT" = "true" ] || [ "$OUT_VERIFY_HARNESS" = "true" ]; then
@@ -2461,5 +2469,5 @@ jobs:
         with:
           python-version: "3.12"
           enable-cache: true
-      - run: uv pip install --system mkdocs
+      - run: uv pip install --system -r tools/docs/requirements.txt
       - run: mkdocs build --strict

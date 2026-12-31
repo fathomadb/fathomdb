@@ -1,7 +1,7 @@
 ---
 title: Bindings Subsystem Design
-date: 2026-12-23
-target_release: 0.8.38
+date: 2026-12-30
+target_release: 0.8.39
 desc: Cross-language binding strategy (Python, TypeScript, CLI) — concerns that span all bindings collectively, distinct from per-surface signatures owned by interfaces/{python,ts,cli}.md
 blast_radius: src/rust/crates/fathomdb (Rust facade); src/rust/crates/fathomdb-embedder-api (semver-pinned trait crate; REQ-047 link-time check); src/python/ (PyO3 cdylib); src/ts/ (napi-rs cdylib); src/rust/crates/fathomdb-cli (binary); interfaces/{python,ts,cli,rust,wire}.md (per-surface signatures); design/errors.md (variant→class matrix owner); design/release.md (CI smoke gate owner); ADR-error-taxonomy + ADR-async-surface + ADR-python-api-shape + ADR-typescript-api-shape + ADR-cli-scope + ADR-embedder-protocol + ADR-prepared-write-shape + ADR-corruption-open-behavior; design/lifecycle.md (event and profile payload authority); build pipelines (pip + npm)
 status: locked
@@ -9,7 +9,7 @@ status: locked
 
 # Bindings — Design
 
-## Current profile (0.8.38)
+## Current profile (0.8.39)
 
 Rust, Python, and TypeScript expose one changed-in-place V1 actuation grammar
 with the same six operation capabilities (`0.8.32` added `PutLatestState`) and
@@ -30,15 +30,17 @@ open error unless opt-in SDK `OpenOptions { migrate, migrate_backup_dir }`
 requested. `data-plane-integrity` remains CLI-only and is absent from governed
 Python and TypeScript surfaces.
 
-The `0.8.28`–`0.8.38` additions preserve three-SDK spelling/default parity for
+The `0.8.28`–`0.8.39` additions preserve three-SDK spelling/default parity for
 context pack, query stop words, independent historical-view flags,
-metadata/property filters, filtered direct body FTS, explicit erasure
-maintenance, bounded CE observations/windows (`0.8.37` Slice 20), stateless
-exact evidence packaging (`0.8.37` Slice 40A), group-aware bounded grouping
-(`0.8.37` Slice 40B), compatible provider-free `QueryVectorInput` (`0.8.37`
-Slice 50), and cross-process read-only coexistence `Engine::open_readonly` /
-`openReadonly` + Stage 1 `WalReplicationMode` + `Engine::status` (`0.8.38`,
-`ADR #108`/`ADR #109`). Detailed contracts remain in the interfaces and maintained
+metadata/property filters (including `0.8.39` `F3` `in`/`and`/`or` per `ADR #111`),
+filtered direct body FTS, explicit erasure maintenance, bounded CE
+observations/windows (`0.8.37` Slice 20), stateless exact evidence packaging
+(`0.8.37` Slice 40A), group-aware bounded grouping (`0.8.37` Slice 40B),
+compatible provider-free `QueryVectorInput` (`0.8.37` Slice 50), cross-process
+read-only coexistence `Engine::open_readonly` / `openReadonly` + Stage 1
+`WalReplicationMode` + `Engine::status` (`0.8.38`, `ADR #108`/`ADR #109`), and
+`engine.metrics_snapshot()` + `read.catalog()` + `1F` `fdbgc1.` graph pagination
+(`0.8.39`, `ADR #110`/`#112`/`#113`). Detailed contracts remain in the interfaces and maintained
 retrieval/maintenance owners. Rust's application SDK is distinct from the
 lower-level facade; PyO3/NAPI remain native transport bindings, not three
 interchangeable ABI implementations.
@@ -65,13 +67,13 @@ Per-binding _signatures_ still belong in `interfaces/{python,ts,cli}.md`. This f
 
 Both Python and TypeScript SDK public application-command surfaces MUST equal
 the live canonical-operation set. The raw-byte-pinned signed source remains
-`src/conformance/governed-surface-allowlist.json` (`109` signed allowlist
+`src/conformance/governed-surface-allowlist.json` (`110` signed allowlist
 spellings, `5` core, `5` `recovery_denylist`, `2` `runtime_controls`, pinned in
 `scripts/governed-surface-pin.json`). `src/conformance/governed-operation-parity.json`
 is the executable companion map that groups those tokens into canonical
 operation identities and records each binding's locator and idiomatic runtime
-spelling. The companion currently defines **`65` live canonical operations**
-(alongside `50` shared error classes and `68` governed `fathomdb` Rust facade
+spelling. The companion currently defines **`66` live canonical operations**
+(alongside `50` shared error classes and `78` governed `fathomdb` Rust facade
 types).
 
 The executable oracle introspects all governed command locations: package

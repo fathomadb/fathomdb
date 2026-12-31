@@ -79,11 +79,11 @@ without making FathomDB resistant to necessary change.
 
 ## Release-planning use
 
-Owner seq-406 requests explicit application to the0.8.30 priorities. The
+Owner `seq-406` requests explicit application to the `0.8.30` priorities. The
 coverage audit (`../plans/0.8.30/coverage-audit.md`, historical, pruned) maps existing assertions,
-actual execution and gaps. Under ownerseq-407, draft50 retains runtime/resource
-work,55 implements data-integrity/recovery tests,70 qualifies source behavior
-and75 qualifies installed artifacts/platforms. These plans retain composed index/temporal
+actual execution and gaps. Under owner `seq-407`, draft `50` retains runtime/resource
+work, `55` implements data-integrity/recovery tests, `70` qualifies source behavior
+and `75` qualifies installed artifacts/platforms. These plans retain composed index/temporal
 state tests, bounded product-input fuzz, CPU crash/WAL and first/persistent
 failure checks, all-doctor outcomes/effects, behavioral parity and targeted
 oracle sensitivity. Their execution remains to be proved. Erasure is a
@@ -139,3 +139,36 @@ backlog (`R32-04`, `R32-05`) on `dev/0.8.32` (pre-publish):
    `check-integrity --full` + `data-plane-integrity` (`0` findings), and added
    FD/thread/lock lifecycle leak checks for Engine (`None` + dense) and
    `fathomdb-mcp`.
+
+## `0.8.34`–`0.8.39` progress record (`2026-12-04`–`2026-12-26`)
+
+1. **`0.8.34`–`0.8.38` durability, migration & coexistence qualification:**
+   Shipped standing `MigrationChainRunner` + golden Schema `37..40` fixtures,
+   streaming `fathomdb.logical-export/v2`, resumable/`--unbounded` `doctor
+   data-plane-integrity`, `dm-flakey` `4/4` mid-migrate & WAL-replication
+   power-loss proofs, real FUSE `ENOSPC` injection, and dual-lockfile
+   (`Engine::open_readonly`) cross-process stress checks.
+2. **`0.8.39` Slice `75` adversarial hunt & 2-core hardening:**
+   Expanded standalone `fuzz/` coverage to `14` targets (`1.14M+` runs, `0`
+   crashes), added pre-/post-`ANALYZE` `EXPLAIN QUERY PLAN` seek verification
+   catching SQLite `3.54.1` `Both`-direction plan flips on 2-core runners, and
+   verified `taskset -c 0,1` low-core concurrency suites.
+
+## `0.8.40` Workstreams A & B mapping (`seq-460`)
+
+- **Apply:** (1) **Anomaly / fault injection** mid-Schema-`41 -> 42` migration,
+  corrupt `active_mask`/`lifecycle_blob` fail-closed rollback, mid-compaction /
+  active-only retention cleanup, mid-`ActivateStagedSource` cutover rollback,
+  and out-of-band SQL tamper invalidation of `_fathomdb_scope_visibility_watermarks`;
+  (2) **Resource-leak checks** (FD/WAL/temp/worker cleanup after `100k`/`1M`
+  compaction, `--unbounded` DPI, and failed multi-hundred-chunk cutovers);
+  (3) **Boundary-value & mutation sensitivity** (`active_head_count` popcount
+  parity across all 5 `packed_vector` write paths, exact `100k` observation
+  budget in `grouped.rs`, `chunk_cap` looping, pre-/post-`ANALYZE` EQP non-scan
+  assertions on all 4 erasure queries + Inspector `graph.rs`); and
+  (4) **Disabled-optimization differential oracles** (`active_head_count > 0`
+  zone-map skip vs. full active-set scan, fixed `vector_arm_requires_fallback`
+  vs. reference eligibility, watermarked `status()` vs. full `doctor`/`check_integrity`).
+- **Defer:** whole-workspace `100%` MC/DC, SQLite B-tree fuzzing, all-allocation
+  OOM sweeps, Path B ANN proofs (`1H-2` parked post-`1.0`), and full repeat
+  `dm-flakey` sweeps unless WAL/checkpoint commit ordering changes.

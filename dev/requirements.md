@@ -41,9 +41,9 @@ default automatic migration) and `REQ-037`/`AC-041` remain intact via companion
 `[project.scripts]` empty).
 Current release-local needs/requirements and accepted measurement replacements
 live in the canonical active release selected by `scripts/release-current.py`
-(published `v0.8.38` at `ecea52b20` / `2026-12-22` / Schema `41` is the latest
+(published `v0.8.39` at `15f0e9fdd` / `2026-12-26` / Schema `41` is the latest
 published baseline; active branch development is
-[`dev/plans/0.8.39/plan.md`](plans/0.8.39/plan.md)).
+[`dev/plans/0.8.40/plan.md`](plans/0.8.40/plan.md)).
 Historical migration fixtures do not establish a default automatic upgrade
 path; global acceptance IDs/thresholds in `dev/acceptance.md` are unchanged.
 
@@ -903,3 +903,103 @@ claims are separate measured outcomes, not this capability's acceptance gate.
   `recovery.md#projection-generation`, harden version-pin/smoke/SBOM scripts,
   triage live `security-audit.yml`, execute Slice `55` `$almost-escape-hunt`,
   and qualify cross-OS `CI` before pre-publish hold.
+
+## 0.8.39 release requirements (published `v0.8.39`, `15f0e9fdd`, `ADR #110`–`#115`)
+
+- **R39-OBS-ERRORS (`N39-OBS`, `ADR #110`):** Ship `engine.metrics_snapshot()`,
+  `CounterSnapshot.errors_by_code`, opt-in `QueryTrace.timings_ms` /
+  `GraphFrontierStats`, single-source `ErrorCategory` / `is_retryable()`,
+  zero-echo `WriteValidationError.{field, reason}`, and Python/TS ergonomics
+  with zero hot-path latency regression when disabled (`66` governed ops /
+  `110` allowlist / `50` error classes / `78` facade types / `23` doctor verbs).
+- **R39-F3-CATALOG (`N39-FILTER-CAT`, `ADR #111`, `ADR #112`):** Ship closed
+  `F3` `PropertyPredicate` homogeneous scalar `in` (`1..=64`) and bounded
+  `and`/`or` groups (`1..=8`) with Path A attr pushdown, plus governed
+  snapshot-consistent `read.catalog()` (`open_readonly` & `D01` scope-safe).
+- **R39-GRAPH-PAG (`N39-GRAPH-PAG`, `ADR #113`):** Replace bare-list
+  `graph.neighbors` with `GraphNeighborsPageV1`, bump `GraphExpandResultV1` to
+  `schema_version = 2`, report truthful `complete` / `truncation_reason`
+  (`result_limit`, `work_limit`, `cte_cap = 2500`), and support bounded
+  authenticated `fdbgc1.` (`<= 2,048 B`) keyset cursors.
+- **R39-DIST-PACING (`N39-DIST-CPU`, `ADR #114`, `ADR #115`):** Ship prebuilt
+  5-target `fathomdb-cli` GitHub Release binaries, enforce `Node 24 LTS + Node
+  26 LTS`, and ship opt-in `CpuBatchPacingConfig` (`enabled = false` default;
+  Slice `53` `PART A: DEFERRED`).
+
+## 0.8.40 release requirements (`seq-460`)
+
+### Workstream A — High-scale qualification & superseded-vector retention (`1F` / `1H-2`)
+
+- **R40-SCALE-100K-1M (`N40-SCALE`):** Qualify `canonical_edges` covering
+  active indexes (`(scope, from_id, kind, to_id)` / `(scope, to_id, kind,
+  from_id)` `WHERE superseded_at IS NULL`), partial `WHERE body IS NOT NULL`
+  edge indexes, bounded iterative Rust BFS (`cte_cap = 2500` truthful
+  truncation), `graph.expand` keyset pushdown + `prepare_cached`, bounded
+  `search(use_graph_arm=true)` per-arm `LIMIT 64/256`, streaming
+  `check_integrity` / `projection_rebuild` / DPI work-unit accounting, and
+  watermarked `status()` (after adding streaming `registered_provenance_integrity`
+  to `doctor data-plane-integrity` and `Engine::check_integrity(full=true)`) at
+  `100k` nodes / `1M` bodyless edges / `100k` active 384-d vectors, with pre-
+  and post-`ANALYZE` `EXPLAIN QUERY PLAN` non-scan proofs (including all 4
+  rewritten engine erasure queries and Inspector `graph.rs`).
+- **R40-SUP-BENCH (`N40-RETENTION`):** Benchmark Path A scan latency, RSS, WAL,
+  and DB size at `100k` active + `1M` superseded 384-d vectors, measuring
+  `active_head_count > 0` skipping and `ActiveOnly` reclamation against
+  unoptimized full scans.
+- **R40-RET-ACTIVE (`N40-RETENTION`):** Ship chunk-level `active_head_count`
+  zone map + partial index `WHERE active_head_count > 0` across all 5
+  `packed_vector` write paths (`P1`) and explicit opt-in
+  `VectorRetentionMode::{AllRevisions, ActiveOnly}` persisted in
+  `_fathomdb_embedder_profiles.vector_retention` (default `'all_revisions'`,
+  included in `declaration_digest`, `P2`) with inline superseded slot
+  retirement + `PRAGMA secure_delete = ON` zeroing, `projection_worker`
+  supersession-before-drain guard, lifted-cap `compact_dead_chunks_on_conn` +
+  `CompactReport` compacted-chunk count, `SoftFallback { branch: Vector }` on
+  `include_superseded = true`, active-only streaming `projection_rebuild`,
+  `logical-export/v2` `vector_retention` round-trip, and `doctor` parity.
+- **R40-VEC-REUSE (`N40-RETENTION`):** Ship default-on unchanged-body vector
+  reuse (`P3`) on metadata-only node updates (`0` embedder calls / `0` new
+  vector rows) with all 5 mandatory edge guards (`mean_vec IS NULL`
+  fallback/accumulator, `old.kind == new.kind` + 4-table commit guard,
+  read-before-`P2`-delete ordering, synchronous `_fathomdb_projection_terminal
+  = 'up_to_date'`, and preserved `lifecycle` + `active_head_count`), plus
+  batched per-chunk `backfill_node_vector_attrs`.
+
+### Workstream B — `1E` parent/chunk lifecycle & scored-text separation
+
+- **R40-1E-P0-CLOSURE (`N40-PCHUNK`):** Fix
+  `dependency_closure::vector_arm_requires_fallback` so active-read checks
+  inspect only live eligible derived owners (preventing one superseded parent
+  from disabling the dense vector arm scope-wide while leaking zero retired
+  v1 dependents), hoist cached parent body hash, batch `apply_soft_effects`
+  (`EraseTargets::Many`), and replace N+1 `soft_proof` queries with bounded
+  `json_each` checks.
+- **R40-1E-CUTOVER (`N40-PCHUNK`):** Ship Option B2
+  `ActuationOperationV1::ActivateStagedSource` (`O(1)`-op atomic cutover, `+0`
+  top-level governed ops, unbounded chunks, zero `_fathomdb_actuation_receipts`
+  rebuild): strict `Pending`-only `write_commit` relaxation, revision-scoped
+  chunk `logical_id`, optional `require_embedded: bool` guard, single-tx
+  parent-before-child activation + batched `lifecycle_blob (1->0)` &
+  `active_head_count` updates + v1 soft-closure retirement + parent-only
+  `affected_revision_ids` receipt + `erase_source` redaction parity +
+  `state IN ('active','pending')` abandoned-staging GC.
+- **R40-1E-HYDRATE-MCP (`N40-PCHUNK`):** Tune `collapse/hydrate.rs`
+  `TextLedger` (`128× -> 8–12×`, drop duplicate evidence charge, deduplicate
+  `source_body` by `source_revision_id`), align `fathomdb-py`/`fathomdb-napi`
+  `grouped_output.rs` (`2,048 B`/key), and add opt-in/bounded `properties`
+  readback on `fathomdb-mcp` (`Hit`/`RecordOut`/`Target`), while keeping `1A`
+  caller-owned chunking and Pattern 5 parked for `1.x`.
+
+### Governance, Schema `41 -> 42` & Qualification
+
+- **R40-SCHEMA42 (`N40-QUAL`):** Ship ONE additive Schema `41 -> 42` migration
+  (`S42-SCALE-RETENTION`, `-- MIGRATION-ACCRETION-EXEMPTION`, zero table
+  rebuilds, zero `INSERT…SELECT`), atomic `declaration_digest` +
+  `rehash_serving_declaration_for_schema_42`, fail-closed `apply_42_pre_stamp`
+  popcount backfill, shared Path A + Schema 42 `verify_42_post`, golden
+  `dev/fixtures/golden-0.8.39-schema41.sqlite`, and cross-crate/SDK/Inspector/
+  smoke parity.
+- **R40-QUAL (`N40-QUAL`):** Enforce `$0.00` paid API spend, zero new crates,
+  CUDA `12.6` unchanged, `1G` MkDocs held for `0.8.41`, Gate 1 Ruling #2
+  settings->behavior documentation clarity, Gate 1 Ruling #4 watermark
+  unit+E2E test rigor, and pre-publish hold until `$release-publish-gate`.

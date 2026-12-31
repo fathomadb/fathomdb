@@ -440,7 +440,7 @@ jobs:
           name: jetson-tegra-pages-payload-${{ github.run_id }}-${{ github.run_attempt }}
           path: evidence
       - name: Install the documentation builder
-        run: python3 -m pip install --disable-pip-version-check mkdocs
+        run: python3 -m pip install --disable-pip-version-check -r tools/docs/requirements.txt
       # The wheel and the Node tarball from this one Jetson run publish
       # together, beside every artifact in the retained list that the docs
       # deployer also rebuilds.

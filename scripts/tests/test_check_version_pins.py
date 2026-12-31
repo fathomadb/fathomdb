@@ -194,6 +194,57 @@ class CheckVersionPinsTests(unittest.TestCase):
             )
             self.assertEqual(proc_fail.returncode, 1)
 
+    def test_catches_inspector_readmes_and_active_prose_pins(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _init_temp_repo(Path(tmp), workspace_version="0.8.40")
+            (repo / "src/inspector/package").mkdir(parents=True)
+            (repo / "src/inspector/tools").mkdir(parents=True)
+            (repo / "docs/operations").mkdir(parents=True)
+
+            (repo / "src/inspector/package/README.md").write_text(
+                "Builds against FathomDB `0.8.39` Engine source.\n",
+                encoding="utf-8",
+            )
+            (repo / "src/inspector/tools/README.md").write_text(
+                "Inspector targets FathomDB `0.8.39`.\n",
+                encoding="utf-8",
+            )
+            (repo / "docs/operations/index.md").write_text(
+                "Operations docs cover FathomDB **0.8.39**.\n"
+                "Before opening under `0.8.39`, run migrate.\n"
+                "Excluded from 0.8.39 qualification.\n"
+                "Historical range: Schema 41 under `0.8.36`–`0.8.39`; Schema 40 under `0.8.34`/`0.8.35`.\n"
+                "Historical range plain: 0.8.36–0.8.39.\n",
+                encoding="utf-8",
+            )
+            _git_add_all(repo)
+
+            proc = subprocess.run(
+                [sys.executable, str(SCRIPT), "--repo-root", str(repo), "--json"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 1)
+            payload = json.loads(proc.stdout)
+            self.assertEqual(payload["status"], "fail")
+            files = {item["file"] for item in payload["findings"]}
+            kinds = {item["kind"] for item in payload["findings"]}
+            self.assertIn("src/inspector/package/README.md", files)
+            self.assertIn("src/inspector/tools/README.md", files)
+            self.assertEqual(
+                kinds,
+                {
+                    "fathomdb_backtick_pin",
+                    "fathomdb_bold_pin",
+                    "under_version_pin",
+                    "qualification_version_pin",
+                },
+            )
+            # Historical ranges (`0.8.36`–`0.8.39`, `0.8.34`/`0.8.35`, `0.8.36–0.8.39`)
+            # must NOT trigger false positives.
+            self.assertEqual(len(payload["findings"]), 5)
+
     def test_real_repo_passes_on_current_main(self) -> None:
         proc = subprocess.run(
             [sys.executable, str(SCRIPT), "--repo-root", str(ROOT), "--json"],

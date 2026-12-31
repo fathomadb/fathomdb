@@ -1,15 +1,15 @@
 ---
 title: CLI Public Interface
-date: 2026-12-19
-target_release: 0.8.38
-desc: Current 0.8.38 operator CLI surface (doctor, recover, migrate, export, import, exit codes, JSON wrapping, and read-only lock coexistence)
+date: 2026-12-30
+target_release: 0.8.39
+desc: Current 0.8.39 operator CLI surface (doctor, recover, migrate, export, import, exit codes, JSON wrapping, and read-only lock coexistence)
 blast_radius: src/rust/crates/fathomdb-cli/src/lib.rs; dev/design/recovery.md; dev/design/errors.md
 status: locked
 ---
 
 # CLI Interface
 
-Public CLI surface for the `0.8.38` operator binary (`fathomdb`). Recovery
+Public CLI surface for the `0.8.39` operator binary (`fathomdb`). Recovery
 semantics are owned by [`recovery.md`](../design/recovery.md); shared open,
 erasure, and error theory live in [`contracts/open-config.md`](contracts/open-config.md),
 [`contracts/erasure-maintenance.md`](contracts/erasure-maintenance.md), and

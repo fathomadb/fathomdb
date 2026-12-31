@@ -30,27 +30,25 @@ authoritative:
   `<db>.rlock` (`try_lock_shared()`), which joins the `AC-002` allowed sibling
   set in `0.8.38` Slice `20` while offline exclusive maintenance acquires
   `.lock -> .rlock`.
-- **`AC-040a` (`doctor` verb count):** Expanded from 7 read-only verbs to 21
+- **`AC-040a` (`doctor` verb count):** Expanded from 7 read-only verbs to 23
   `doctor` verbs (including authorized non-lossy `recompute-mean`, `compact`,
-  and `0.8.38` live WAL health `status`) across five CLI roots (`doctor`,
-  `recover`, `migrate`, `export`, `import`) per `ADR-0.8.26 #55`,
-  `ADR-0.8.34 #104`, `ADR-0.8.38 #108`, and `ADR-0.8.38 #109`; in `0.8.38`,
-  the nine read-only database `doctor` verbs (including `safe-export` and
-  `status`) route through `open_readonly` while offline exclusive verbs retain
-  dual `.lock -> .rlock` exit `71`.
+  `0.8.38` live WAL health `status`, and `0.8.39` `catalog` & `metrics`) across
+  five CLI roots (`doctor`, `recover`, `migrate`, `export`, `import`) per
+  `ADR-0.8.26 #55`, `ADR-0.8.34 #104`, `ADR-0.8.38 #108`, `ADR-0.8.38 #109`,
+  `ADR-0.8.39 #110`, and `ADR-0.8.39 #112`; in `0.8.39`, the eleven read-only
+  database `doctor` verbs (including `status`, `catalog`, `metrics`, and
+  `safe-export`) route through `open_readonly` while offline exclusive verbs
+  retain dual `.lock -> .rlock` exit `71`.
 - **`AC-074` (Rust facade governed surface):** The original `17`-type `0.8.0`
-  Rust facade allowlist is superseded by the live `63`-type
+  Rust facade allowlist is superseded by the live `78`-type
   `GOVERNED_SURFACE_ALLOWLIST` in
-  `src/rust/crates/fathomdb/tests/governed_surface.rs` (expanding published
-  `v0.8.37` `61` types with `EngineStatus` and `WalReplicationMode` across
-  `0.8.38` Slices `30`/`40` alongside `open_readonly` and `ReadOnly` per Gate 1
-  `seq-447`).
+  `src/rust/crates/fathomdb/tests/governed_surface.rs` (published `v0.8.39`
+  baseline across `ADR #110`–`#115`).
 - **`AC-079` (governed surface allowlist):** The original `30`-member `0.6.0`
   allowlist baseline is superseded by `scripts/governed-surface-pin.json`
-  (`107` allowlist members / `64` live governed operations, `5` core, `5`
+  (`110` allowlist members / `66` live governed operations, `5` core, `5`
   `recovery_denylist`, `2` `runtime_controls`, `50` shared error classes in
-  `0.8.38`, expanding published `v0.8.37`'s `105` / `63` / `49` baseline via
-  Gate 1 `seq-447` `open_readonly`, `ReadOnly`, and `WalReplicationMode`).
+  published `v0.8.39`).
 - **Schema `41` Path A vector storage (`AC-044`, `AC-055`, `AC-066`):** Historical
   `vec0` / `sqlite-vec` wording in locked `0.6.0` criteria is superseded by
   pure-Rust packed-BLOB `_fathomdb_vector_*` tables per `ADR-0.8.36 #105`
@@ -1199,7 +1197,7 @@ Added 2026-05-02 as an HITL amendment to the locked corpus per
 **Assertion (tiered by corpus size N; the binding release gate for the 0.x and 1.x lines is the 10k tier):**
 
 - **10,000-row tier — BINDING:** p50 ≤ 80 ms AND p99 ≤ 300 ms over ≥ P-PERF-SAMPLES samples. MET (real bge p50 36 / p99 49 ms at N≈7,667; synthetic 384-d 15/17 ms).
-- **100,000 / 1,000,000 tiers — TRACKED, not gated:** same 80/300 target, deferred to post-1.0 (pre-2.1) ANN-index work — the vec0 bit-KNN is a per-query O(N) linear scan. Measured 100k ≈ 147 ms p50; 1M ≈ 1.5 s (O(N) extrapolation). See `dev/design/ann-index-vec0.md`.
+- **100,000 / 1,000,000 tiers — TRACKED, not gated:** same 80/300 target. *(Post-`0.8.36` Path A update: legacy `vec0` brute-force `100k ≈ 147 ms` / `1M ≈ 1.5 s` was superseded by Path A packed-BLOB Rust SIMD per `ADR-0.8.36 #105`, measuring `25.4 ms` p50 @ `1M` and `50.1 ms` p50 @ `2M` [`PATH-TO-PRODUCTION-CHECKLIST.md`], with `0.8.39` Slice `80` `ac_013` `n=10k` p50=`54 ms` / p99=`61 ms`; `0.8.40` Workstream A qualifies `100k` active + `1M` superseded vectors alongside `100k` nodes / `1M` bodyless edges while keeping Path B ANN parked post-`1.0`.)*
 **Measurement:** LOCAL once-per-release exercise (real-embedder canonical N=1M is infeasible on CI — ~166 h seed at 1.67 docs/s vs a 240-min timeout); per-push CI runs only the FTS-isolated read-path smoke. In code the budget is asserted only at `n ≤ AC013_GATE_N` (10,000); larger N is reported (`AC013_TIER_INFO`). Full data: `dev/plans/runs/0.7.2-PR-3-perf-data.md`.
 **Fixture:** real-corpus (`data/corpus-data`) via `eu7_real_corpus_ac.rs` for the verdict anchor; synthetic `VaryingEmbedder` in `perf_gates` for the gate + smoke.
 
@@ -1354,7 +1352,7 @@ build-once test artifacts, not threshold decisions:
 
 | Test-plan.md owes                                                                                             | Used by AC                    |
 | ------------------------------------------------------------------------------------------------------------- | ----------------------------- |
-| 1 M chunk-row corpus + FTS5 + `vec0` indexes                                                                  | AC-012, AC-013, AC-019        |
+| 1 M chunk-row corpus + FTS5 + Path A `_fathomdb_vector_*` indexes (historically `vec0`) | AC-012, AC-013, AC-019 |
 | 1 GB seeded DB                                                                                                | AC-035                        |
 | Open-path corruption matrix (4 fixtures: WAL replay, header probe, schema probe, embedder-profile corruption) | AC-035a/b/c                   |
 | Power-cut harness (kill -9 mid-commit timing strategy + reopen loop)                                          | AC-034a, AC-034b              |
@@ -1561,3 +1559,23 @@ labeled in Slice 30 and Slice 60 receipts.
 | `AC38-REP-LITESTREAM` | `R38-REP-LITESTREAM` | 40 | `WalReplicationMode::ExternalLitestream` across SDKs + MCP (`SC-10`): fail-closed `None`/`Autonomous` refusal on fresh & existing DBs; `wal_autocheckpoint == 0` on writer + runtime workers; `50`-cycle writer restart WAL/salt preservation under pinned `BEGIN DEFERRED` external reader; clean Option 2 (`NO_CKPT_ON_CLOSE = 0`) self-contained close when stopped; `stat("-wal")` gauge + threshold in `status()`/`doctor`; fail-closed `ErasureIncomplete` while pinned and `0`-canary `TRUNCATE` after pause |
 | `AC38-WAL-BOUNDS` | `R38-WAL-BOUNDS` | 50 | `1k`–`10k` bulk-ingest + `drain()` footprint gate proving bounded steady-state `-wal` under explicit `wal_autocheckpoint = 1000` + post-`drain()`/outer-loop checkpoints within `AC-018` (`<= 2 s`) and `AC-017` (`<= 5 s`); zero `open_readonly` blocking; `ExternalLitestream` suppression; `windows-wal-attribution` compatibility; 2-core `check-low-core-concurrency.sh` pass |
 | `AC38-HUNT-QUAL` | `R38-QUAL-HYGIENE` | 55, 60 | Slice `55` `$almost-escape-hunt` adversarial soak + regression tests; Slice `60` full `agent-verify.sh`, `AGENT_LONG=1`, `mkdocs build --strict`, `local-dry-run.sh`, and green 5-platform `ci.yml` + `CodeQL` + `security-audit.yml` on `main` before HITL publish hold |
+
+## 0.8.39 release acceptance criteria (published `v0.8.39`, `15f0e9fdd`, `ADR #110`–`#115`)
+
+| Criterion | Requirement | Slice | Verification witness |
+| --- | --- | --- | --- |
+| `AC39-OBS-ERRORS` | `R39-OBS-ERRORS` | 30 | `engine.metrics_snapshot()`, `CounterSnapshot.errors_by_code`, `ErrorCategory`/`is_retryable()`, `WriteValidationError.{field,reason}`, `py.typed`, context managers, matched zero-regression hot-path benchmark, `66` ops / `110` allowlist / `50` errors / `78` facade types / `23` doctor verbs |
+| `AC39-F3-CATALOG` | `R39-F3-CATALOG` | 40 | Cross-SDK `F3` `PropertyPredicate` `in` (`1..=64`) + `and`/`or` (`1..=8`) Path A pushdown & `0x50 0x02` frozen framing; governed `read.catalog()` (`open_readonly` + `D01` scope-isolated) |
+| `AC39-GRAPH-PAG` | `R39-GRAPH-PAG` | 50 | `GraphNeighborsPageV1`, `GraphExpandResultV1` `schema_version = 2`, `fdbgc1.` keyset pagination (`<= 2,048 B`), `cte_cap = 2500` truthful truncation, SQLite `3.54.1` `Both`-direction plan guard |
+| `AC39-DIST-PACING` | `R39-DIST-PACING` | 52, 53, 75, 80 | 5-target prebuilt `fathomdb-cli` Release binaries, `Node 24 LTS + Node 26 LTS`, opt-in `CpuBatchPacingConfig` (`enabled = false` / `PART A: DEFERRED`), Slice `75` `1.14M+` fuzz runs, `v0.8.39` published (`seq-459`) |
+
+## 0.8.40 release acceptance criteria (`seq-460`, `ADR #116`–`#118`)
+
+| Criterion | Requirement | Slice | Target verification witness |
+| --- | --- | --- | --- |
+| `AC40-SCHEMA42` | `R40-SCHEMA42` | 10 | Single additive `STEP_42_SQL` (`S42-SCALE-RETENTION`, `-- MIGRATION-ACCRETION-EXEMPTION`, `scripts/agent-lint-migrations.sh` PASS); atomic `declaration_digest` + `rehash_serving_declaration_for_schema_42`; golden `dev/fixtures/golden-0.8.39-schema41.sqlite` `41 -> 42` CLI + SDK `migrate=true` upgrade with exact `active_head_count` backfill (mixed + all-superseded chunks); chained `37..40 -> 42` invoking shared Path A verification inside `verify_42_post`; fail-closed rollback on corrupt `active_mask`/`lifecycle_blob` or fault injection; pre- & post-`ANALYZE` EQP non-scan proofs on all 4 rewritten erasure queries (`erasure.rs:1074,1131,1309`, `erasure_queue.rs:535-556`) and real-DB Inspector `graph.rs:555-558` test |
+| `AC40-RET-ACTIVE` | `R40-RET-ACTIVE`, `R40-SUP-BENCH` | 20, 65 | `grouped.rs` P0 active-only observation & exact-`100k` fixes; `active_head_count` parity across all 5 `packed_vector` write paths + `WHERE active_head_count > 0` differential oracle vs. full scan; opt-in `VectorRetentionMode::ActiveOnly` slot retirement + `PRAGMA secure_delete = ON` zeroing + `projection_worker` supersession-before-drain guard + lifted-cap `compact_dead_chunks` reclaiming disk bytes + `CompactReport` count + `SoftFallback { branch: Vector }` on `include_superseded = true` + active-only `projection_rebuild` + `logical-export/v2` `vector_retention` round-trip + `doctor` parity |
+| `AC40-VEC-REUSE` | `R40-VEC-REUSE` | 20 | Metadata-only node update performs `0` `.embed()` calls / `0` new vector rows while refreshing attrs/eligibility/terminal status; enforces all 5 edge guards (`mean_vec IS NULL`, `old.kind == new.kind` + 4-table commit, read-before-`P2`-delete, synchronous `up_to_date`, preserved `lifecycle`/`active_head_count`); batched per-chunk `backfill_node_vector_attrs` |
+| `AC40-SCALE-100K-1M` | `R40-SCALE-100K-1M` | 30, 65 | Real DB at `100k` nodes / `1M` bodyless edges / `100k` active (`+ 1M` superseded) 384-d vectors passing pre-/post-`ANALYZE` EQP seek checks, bounded iterative Rust BFS (`cte_cap = 2500` truthful truncation), `graph.expand` keyset pushdown + `prepare_cached`, bounded `GraphArm` `LIMIT 64/256`, streaming `check_integrity` / `projection_rebuild` / per-active-slot DPI work-unit accounting, streaming `registered_provenance_integrity` in `doctor` & `check_integrity(full=true)`, and watermarked `status()` with Gate 1 Ruling #4 happy-path + tamper/crash/race failure-mode unit & E2E reliability/perf tests |
+| `AC40-PCHUNK-ATOM` | `R40-1E-P0-CLOSURE`, `R40-1E-CUTOVER`, `R40-1E-HYDRATE-MCP` | 40 | Fixed `dependency_closure::vector_arm_requires_fallback` (superseding 1 parent never disables scope-wide vector search; zero retired-v1 leakage); batched `apply_soft_effects` & `json_each` `soft_proof`; `ActuationOperationV1::ActivateStagedSource` atomic `200–1,500`-chunk cutover (`Pending`-only guard, revision-scoped `logical_id`, optional `require_embedded`, parent-before-child + `lifecycle_blob`/`active_head_count` update, v1 retirement, parent-only receipt, `erase_source` parity, abandoned-staging GC); tuned `TextLedger` (`8–12×`) + `grouped_output.rs` (`2,048 B`) + bounded MCP `properties` readback |
+| `AC40-QUAL` | `R40-QUAL` | 10, 50, 65, 70 | Cross-SDK/CLI/MCP parity & settings->behavior docs (Gate 1 Ruling #2); `$0.00` spend, `0` new crates, CUDA `12.6` unchanged, `1G` held for `0.8.41`, `dev/ <= 620` files, `check-public-doc-truth.py`, `agent-verify.sh`, `AGENT_LONG=1`, 2-core stress, hosted 5-platform `ci.yml` + `security-audit.yml` GREEN before `$release-publish-gate` |

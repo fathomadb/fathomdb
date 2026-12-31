@@ -51,7 +51,7 @@ exclude_path = [
   "dev/notes",
   "dev/plans/runs",
   "dev/plans/plan-0\\.8\\..*\\.md$",
-  "dev/plans/0\\.8\\.(30|31|32)/plan\\.md$",
+  "dev/plans/0\\.8\\.(30|31|32|34|35|36|37|38|39)/(plan|scope)\\.md$",
   "dev/plans/0\\.8\\.6-0\\.8\\.16-PROGRAM-SEQUENCING\\.md$",
   "dev/DOC-INDEX\\.md$",
   "experiments/configs/scale-01/slice95-release-fidelity-postrun\\.md$",

@@ -1194,3 +1194,155 @@ fn is30_05_fix1_regressions_ambiguous_op_id_null_source_link_and_dist_precision(
         assert!(!v.is_sign_negative(), "distributions must normalize -0.0 to +0.0 for {field}");
     }
 }
+
+#[test]
+fn is50_fix1_dpi_physical_erasure_and_unknown_sanitation_no_cache_poisoning() {
+    use fathomdb_engine::{InitialState, PreparedWrite, SourceId};
+    crate::admission::initialize().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("dpi-cache-poison.sqlite");
+    {
+        let opened = Engine::open_with_choice(&path, EmbedderChoice::None).unwrap();
+        opened
+            .engine
+            .write(&[PreparedWrite::Node {
+                kind: "doc".into(),
+                body: "active node for cache poisoning regression".into(),
+                source_id: SourceId::new("src:is50").unwrap(),
+                logical_id: Some("doc:is50".into()),
+                state: InitialState::Active,
+                reason: None,
+                valid_from: None,
+                valid_until: None,
+                properties: None,
+            }])
+            .unwrap();
+        opened.engine.drain(30_000).unwrap();
+        opened.engine.close().unwrap();
+    }
+
+    // Insert a committed receipt with `projection_generation_id = NULL` referencing the existing
+    // active node cursor so `mutation_readiness` (with no dense projection generation) emits
+    // `mutation_readiness_corrupt` carrying BOTH `write_cursor` and `operation_id`, while
+    // `_fathomdb_erasure_requests` stays empty.
+    let active_cursor: i64;
+    let active_rev: String;
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let (c, r): (i64, String) = conn
+            .query_row(
+                "SELECT n.write_cursor, ar.revision_id \
+                 FROM canonical_nodes n \
+                 JOIN _fathomdb_artifact_revisions ar \
+                   ON ar.scope=n.scope AND ar.artifact_class='node' AND ar.write_cursor=n.write_cursor \
+                 WHERE n.scope='' AND n.state='active' AND n.superseded_at IS NULL \
+                 LIMIT 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        active_cursor = c;
+        active_rev = r;
+        let eq_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM _fathomdb_erasure_requests", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(eq_count, 0, "fixture must start with empty _fathomdb_erasure_requests");
+        let retired_gen = "pgen1:0123456789abcdef0123456789abcdef";
+        conn.execute(
+            "INSERT INTO _fathomdb_projection_generations(\
+                schema_version, generation_id, declaration_sha256, transition_boundary, \
+                role, origin, retired_boundary\
+             ) VALUES(\
+                1, ?1, \
+                'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc', \
+                999, 'retired', 'configuration', 999\
+             )",
+            [retired_gen],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO _fathomdb_actuation_receipts(\
+                schema_version, scope, operation_id, request_sha256, operations_count, \
+                outcome, refused_operation_index, refused_field_path, reason_codes_json, \
+                affected_revision_ids_json, resulting_write_boundary, resulting_dependency_generation, \
+                pending_projection_write_cursors_json, closure_operation_ids_json, \
+                projection_generation_id\
+             ) VALUES(\
+                1, '', 'op-is50-cache-test', \
+                'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 1, \
+                'committed', NULL, NULL, '[]', ?1, ?2, 1, ?3, '[]', ?4\
+             )",
+            rusqlite::params![
+                format!("[\"{active_rev}\"]"),
+                active_cursor,
+                format!("[\"{active_cursor}\"]"),
+                retired_gen,
+            ],
+        )
+        .unwrap();
+    }
+
+    let mut reader = Reader::new(Session::attach(&path, Policy::default()).unwrap());
+    // Baseline without active open_state markers: finding is permitted and exposes both fields.
+    let baseline = dispatch(
+        &mut reader,
+        json!({
+            "op": "data_plane_integrity",
+            "checks": ["mutation_readiness"],
+            "max_work_units": 2000,
+            "max_findings": 50
+        }),
+    )
+    .expect("baseline dpi");
+    let base_f = baseline["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["operation_id"] == "op-is50-cache-test")
+        .expect("baseline mutation_readiness finding with operation_id and write_cursor");
+    assert_eq!(base_f["redacted_by_policy"], false);
+    assert_eq!(base_f["write_cursor"], active_cursor.to_string());
+
+    // Now inject active `_fathomdb_physical_erasure` AND unknown `_fathomdb_fts_sanitation` phase
+    // while `_fathomdb_erasure_requests` remains empty: step 2 (write_cursor) and step 4
+    // (operation_id) share one cache and MUST redact without cache poisoning!
+    for (open_key, open_val) in [
+        ("_fathomdb_physical_erasure", r#"{"phase":"executing"}"#),
+        ("_fathomdb_fts_sanitation", r#"{"phase":"unknown_future"}"#),
+        ("_fathomdb_fts_sanitation", r#"{}"#),
+    ] {
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute(
+                "INSERT OR REPLACE INTO _fathomdb_open_state(key, value) VALUES (?1, ?2)",
+                rusqlite::params![open_key, open_val],
+            )
+            .unwrap();
+        }
+        let dpi_redacted = dispatch(
+            &mut reader,
+            json!({
+                "op": "data_plane_integrity",
+                "checks": ["mutation_readiness"],
+                "max_work_units": 2000,
+                "max_findings": 50
+            }),
+        )
+        .expect("dpi under active erasure/sanitation");
+        let findings = dpi_redacted["findings"].as_array().unwrap();
+        assert!(!findings.is_empty(), "expected mutation_readiness finding for {open_key}");
+        for f in findings {
+            assert_eq!(
+                f["redacted_by_policy"], true,
+                "finding must be redacted under {open_key}={open_val} with empty erasure_requests"
+            );
+            assert!(f["write_cursor"].is_null());
+            assert!(f["operation_id"].is_null());
+        }
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute("DELETE FROM _fathomdb_open_state WHERE key=?1", [open_key]).unwrap();
+        }
+    }
+    reader.session.close().unwrap();
+}

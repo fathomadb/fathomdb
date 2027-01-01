@@ -744,6 +744,9 @@ impl Reader {
             }
             (relaxed_rows, relaxed_bytes)
         } else {
+            if edge_fts_shadow_bytes > BYTE_CAP || edge_fts_canonical_bytes > BYTE_CAP {
+                return Err("budget_exhausted");
+            }
             // If search_index_edges is non-empty, also bound tampered rows pointing at bodyless
             // canonical_edges carrying large properties (zero cost on bodyless-edge stores).
             let joined_edge_bytes = if edge_fts_rows > 0 {
@@ -1164,7 +1167,7 @@ impl Reader {
         }
 
         let continuation = if partial { Some(last_id.to_string()) } else { None };
-        Self::lexical_bounded(json!({
+        let mut response = json!({
             "status": if partial { "partial" } else { "complete" },
             "items": items,
             "request": {
@@ -1191,7 +1194,26 @@ impl Reader {
                 "policy": self.session.policy,
                 "response_byte_cap": RESPONSE,
             }
-        }))
+        });
+        loop {
+            if serde_json::to_vec(&response).map_err(|_| "storage")?.len() <= RESPONSE {
+                return Ok(response);
+            }
+            let arr = response["items"].as_array_mut().ok_or("budget_exhausted")?;
+            if arr.pop().is_none() {
+                return Err("budget_exhausted");
+            }
+            let returned = arr.len();
+            let next_cont = match arr.last().and_then(|v| v["shadow_id"].as_str()) {
+                Some(s) => s.to_string(),
+                None => return Err("budget_exhausted"),
+            };
+            response["status"] = json!("partial");
+            response["scope"]["partial"] = json!(true);
+            response["scope"]["returned"] = json!(returned);
+            response["scope"]["continuation"] = json!(next_cont);
+            response["scope"]["reason"] = json!("serialized_response_byte_cap");
+        }
     }
 
     pub(super) fn lexical_bounded(mut response: Value) -> Result<Value, &'static str> {

@@ -6,7 +6,7 @@ independent final review, Terra verification or the repository source gate.
 
 | Tool | Prerequisites | Scope |
 | --- | --- | --- |
-| `node src/inspector/tools/qualify-startup.mjs` | Linux, ptrace-capable executor, existing `/usr/bin/strace` or absolute `INSPECTOR_STRACE`, checkout `.venv/bin/python`, offline Rust dependencies, current default binary | Calibrate socket denial; run the real worker environment/header/lock/close oracle under hostile parent; trace owned worker/thread network/cache access and preserve a partial cache. Model-free startup only; model-operation positive qualification remains40. |
+| `node src/inspector/tools/qualify-startup.mjs` | Linux, ptrace-capable executor, existing `/usr/bin/strace` or absolute `INSPECTOR_STRACE`, checkout `.venv/bin/python`, offline Rust dependencies, current default binary | Calibrate socket denial; run the real worker environment/header/lock/close oracle under hostile parent; trace owned worker/thread network/cache access and preserve a partial cache. Model-free startup only; model-operation positive qualification remains 40. |
 
 The startup probe creates and removes only its own fresh temporary directory.
 It never reads a production database or model cache. It reports build identity
@@ -129,18 +129,20 @@ policy independently of generation updates. Neither fixture is a product control
 Installed/all-view technical checks completed70/75; the unperformed human
 study is historical and removed.
 
-## Installed 0.3.0 qualification
+## Installed 0.4.0 qualification
 
-Inspector targets FathomDB `0.8.39` (compiled schema `41`, `40`-table
+Inspector `0.4.0` targets FathomDB 0.8.40 (compiled schema `42`, `40`-table
 `TABLE_MANIFEST`-backed Path A admission without `sqlite-vec`, refusing Schema
-`40` and older) and retains
-the `D4 = B` Docker-free native Ubuntu 24.04 (`glibc 2.39`) qualification stack
-(Chromium + bundled SQLite + Landlock; zero Docker, Ubuntu 22.04, `openbox`,
-`xdotool`, or `sudo`). Build with pinned Rust 1.95.0, locked offline
-dependencies, explicit `--features cached-cpu`, and an isolated build target
-directory. Package using `package.sh` (which derives `VERSION` dynamically from
-`src/inspector/Cargo.toml`), inspect ELF versioned GLIBC requirements
-(`<= 2.39`), and independently extract the tar to run the extracted executable.
+`41` and older, and read-only `integrity-check` with zero `operator` recovery
+symbols verified via `src/inspector/tools/check-no-operator-symbols.sh`) and
+retains the `D4 = B` Docker-free native Ubuntu 24.04 (`glibc 2.39`)
+qualification stack (Chromium + bundled SQLite + Landlock; zero Docker, Ubuntu
+22.04, `openbox`, `xdotool`, or `sudo`). Build with pinned Rust 1.95.0, locked
+offline dependencies, explicit `--features cached-cpu`, and an isolated build
+target directory. Package using `package.sh` (which derives `VERSION`
+dynamically from `src/inspector/Cargo.toml`), inspect ELF versioned GLIBC
+requirements (`<= 2.39`), verify `check-no-operator-symbols.sh`, and
+independently extract the tar to run the extracted executable.
 
 `run-installed.sh ABSOLUTE_EXTRACTED_PACKAGE ABSOLUTE_FIXTURE_BASELINES
 ABSOLUTE_BUILD_TARGET [node test arguments...]` runs existing native/workspace/
@@ -275,10 +277,10 @@ Stable top-level candidate contents (with version derived dynamically from
 `src/inspector/Cargo.toml`):
 
 ```text
-fathomdb-inspector-0.3.0-linux-x86_64.tar.gz
+fathomdb-inspector-0.4.0-linux-x86_64.tar.gz
 SHA256SUMS                       # archive checksum
 candidate.json                   # actual source/build/hash/support metadata
-fathomdb-inspector-0.3.0-linux-x86_64/
+fathomdb-inspector-0.4.0-linux-x86_64/
   fathomdb-inspector
   build-description.json
   LICENSE
@@ -287,12 +289,13 @@ fathomdb-inspector-0.3.0-linux-x86_64/
 ```
 
 `candidate.json` is unsigned local provenance. It binds actual
-archive/executable bytes to clean packaging HEAD, workspace engine version,
-compiled schema `41`, features and declared `D4 = B` support. It is not a
-registry signature or proof of bit-reproducible compilation. Verify candidate
-source before releasing and retain the real source SHA even when later
-status/docs commits have a different HEAD. The candidate source remains
-reviewable in Git.
+archive/executable bytes to clean packaging HEAD, workspace engine version
+(recorded dynamically from `[workspace.package].version` at packaging time;
+`0.8.40` at release cut), compiled schema `42`, features and declared `D4 = B`
+support. It is not a registry signature or proof of bit-reproducible
+compilation. Verify candidate source before releasing and retain the real
+source SHA even when later status/docs commits have a different HEAD. The
+candidate source remains reviewable in Git.
 
 To promote a verified candidate locally to the gitignored local release
 directory:
@@ -300,9 +303,9 @@ directory:
 ```sh
 .venv/bin/python src/inspector/tools/local-release.py verify /absolute/candidate --source
 mkdir -p dist/inspector
-.venv/bin/python src/inspector/tools/local-release.py promote /absolute/candidate "$PWD/dist/inspector/0.3.0"
-.venv/bin/python src/inspector/tools/local-release.py verify "$PWD/dist/inspector/0.3.0" --source
-git check-ignore dist/inspector/0.3.0/candidate.json
+.venv/bin/python src/inspector/tools/local-release.py promote /absolute/candidate "$PWD/dist/inspector/0.4.0"
+.venv/bin/python src/inspector/tools/local-release.py verify "$PWD/dist/inspector/0.4.0" --source
+git check-ignore dist/inspector/0.4.0/candidate.json
 git ls-files dist
 ```
 
@@ -312,11 +315,11 @@ replacing it. A fresh sibling stage is revalidated before Linux atomic
 `RENAME_NOREPLACE`. Failed or interrupted copy removes only that self-created
 stage; unrelated entries remain.
 
-For FathomDB `0.8.39` release automation, `.github/workflows/release.yml`
+For FathomDB 0.8.40 release automation, `.github/workflows/release.yml`
 includes the `build-inspector` job on `ubuntu-24.04`, which runs
 `cargo fetch --locked`, `package.sh`, `scripts/check-glibc-floor.sh --floor 2.39`,
 `local-release.py seal`, and `local-release.py verify --source`, stages
-non-colliding `fathomdb-inspector-0.3.0-linux-x86_64.tar.gz` and
-`fathomdb-inspector-0.3.0-linux-x86_64.tar.gz.sha256` assets via
+non-colliding `fathomdb-inspector-0.4.0-linux-x86_64.tar.gz` and
+`fathomdb-inspector-0.4.0-linux-x86_64.tar.gz.sha256` assets via
 `upload-artifact-retry` (`inspector-linux-x64-gnu`), gates `all-builds-passed`,
 and attaches both files in `github-release`.

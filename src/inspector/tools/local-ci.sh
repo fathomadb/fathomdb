@@ -238,6 +238,7 @@ if [[ "$mode" != "installed-only" ]]; then
     glibc_version="$(getconf GNU_LIBC_VERSION)" || return $?
     [[ "$glibc_version" == "glibc 2.39" ]] || return 1
     CARGO_TARGET_DIR="$build_target" bash src/inspector/tools/package.sh "$candidate" || return $?
+    bash src/inspector/tools/check-no-operator-symbols.sh "$candidate/$bundle_name/fathomdb-inspector" || return $?
     cargo build --locked --offline --release --target x86_64-unknown-linux-gnu --target-dir "$build_target" --no-default-features --features cached-cpu -p fathomdb-inspector --examples || return $?
   }
   stage native-build native_build

@@ -364,7 +364,52 @@ status: APPROVED
 - **AC-IS40-03 (Supervisor confinement, FIFO/hardlink safety, no-clobber & fail-closed cancel/partial):** End-to-end `OwnedWorker` tests (`tests/worker.rs`) verify `workspace_save`, `workspace_load`, and `filtered_export` enforce `O_CREAT | O_EXCL | O_NOFOLLOW` (`0o600`), non-blocking FIFO refusal (`O_NONBLOCK`), DB/sidecar hardlink `(dev, ino)` refusal, symlink/existing-file/DB/cache/private-root rejection, supervisor `fstat == 0` unlink on refusal, and fail-closed `partial`/`cancelled` status (never `"complete"`) on mid-stream write failure or cancellation.
 - **AC-IS40-04 (Browser UI & CI wiring):** Playwright suite `workspaces-export-0840.mjs` verifies in-session history, bookmarking a record (and absence on attribute detail), saving & loading a workspace JSON file across a live state transition (`invalidate()` preserving locators as `needs_revalidate` -> restore showing `valid` + `changed` + `withheld_or_missing` badges), re-running a saved query, exporting filtered browse & query results in JSON/NDJSON/CSV, zero `localStorage` persistence, and zero console/page/external-network/XSS errors, registered in `local-ci.sh`, `run-installed.sh`, and `.github/workflows/ci.yml`.
 
-## 7. Explicitly Excluded (Blocked or Out-of-Boundary)
+## 7. Slice IS-50 Scoped Spec & Blast-Radius Audit (`DOCS-VERSION-HARDENING-AND-QUAL`)
+
+### 7.1 Owned Files
+
+- **Version bump (`D-IS-01`):**
+  - `src/inspector/Cargo.toml` (`version = "0.4.0"`)
+  - `Cargo.lock` (updated offline via `cargo update --offline -p fathomdb-inspector` only)
+- **Targeted residual hardening (non-blocking IS-20 / IS-30 / IS-40 nits):**
+  - `src/inspector/src/storage.rs` (check `_fathomdb_open_state` active physical-erasure/FTS-sanitation matching `storage.rs:2994` inside `actuation_receipts` / `classify_receipt_row` when `!show_erased`; reject whitespace-padded `"[]"` or non-canonical numeric strings in receipt validation)
+  - `src/inspector/src/lexical.rs` (early `edge_fts_shadow_bytes > BYTE_CAP || edge_fts_canonical_bytes > BYTE_CAP` short-circuit before the `search_index_edges JOIN canonical_edges` query)
+  - `src/inspector/assets/app.js` (restore `req.filter.attributes[0]` into `servingFilter.attr_name`/`attr_value` in `reRunSavedQuery` for `serving`, and honor `current.servingLimit` [clamped `1..=50`] in `executeServing`)
+- **Public documentation (`docs/inspector/` & `mkdocs.yml`):**
+  - `docs/inspector/releases/0.4.0.md` (**new** release notes for Inspector `0.4.0` / FathomDB `0.8.40` / Schema `42`, documenting all IS-10..IS-40 capabilities and explicit `D-IS-02` / `RM-04` / `RM-12` / `INSP-B10` boundaries)
+  - `mkdocs.yml` (add `0.4.0: inspector/releases/0.4.0.md` under Inspector `Releases`, retaining `0.3.0`, `0.2.1`, `0.2.0`)
+  - `docs/inspector/{index,ROADMAP}.md`, `docs/inspector/{getting-started,guides,operations,reference,contributing}/index.md` (sync `0.4.0`, FathomDB `0.8.40`, Schema `42`, `fathomdb-inspector-0.4.0-linux-x86_64.tar.gz`, and all new views/ops)
+- **Package & Tooling READMEs (`src/inspector/`):**
+  - `src/inspector/{README,package/README,tools/README}.md`, `src/inspector/docs/catalog-vs-sdk.md` (if Schema/op sync needed)
+- **Internal engineering docs (`dev/inspector/`):**
+  - `dev/inspector/{README,ROADMAP,BACKLOG,requirements,acceptance,plan-0.4.0}.md` (update `target_release: 0.4.0`, mark `RM-01`, `RM-02`, `RM-03`, `RM-08`, `RM-09`, `RM-10`, `RM-11` and `INSP-B05..INSP-B09` as `DELIVERED 0.4.0`, keep `RM-04`, `RM-12`, `INSP-B10`, and `D-IS-02` CE explicitly deferred/excluded)
+
+### 7.2 Technical Design & Qualification Scope
+
+1. **Version Bump & Release Packaging (`D-IS-01`):**
+   - Bump `src/inspector/Cargo.toml` `version = "0.3.0"` -> `"0.4.0"` and sync `Cargo.lock` offline (`cargo update --offline -p fathomdb-inspector`).
+   - Verify `local-release.py`, `package.sh`, `test_local_release.py`, `test_package.py`, `test_local_ci.py`, `tests/cli.rs`, and `tests/launch.rs` automatically derive `0.4.0` and pass 100%.
+   - Build, seal, and verify a real `fathomdb-inspector-0.4.0-linux-x86_64.tar.gz` candidate bundle in `/tmp` via `package.sh` + `local-release.py seal` + `local-release.py verify --source` + ELF `GLIBC <= 2.39` check (removing temp dir afterward so the repo stays clean).
+2. **Residual Hardening:**
+   - Wire `has_active_erasure_or_sanitation` (`_fathomdb_open_state` `_fathomdb_physical_erasure` / `_fathomdb_fts_sanitation` `phase IN ('cleaning','finalizing')`) into `actuation_receipts` / `classify_receipt_row` when `!show_erased`.
+   - Short-circuit `lexical_admission` before the `search_index_edges JOIN canonical_edges` query when `edge_fts_shadow_bytes > BYTE_CAP || edge_fts_canonical_bytes > BYTE_CAP`.
+   - Map `req.filter.attributes[0]` to `servingFilter.attr_name`/`attr_value` in `reRunSavedQuery` and pass `current.servingLimit` (`1..=50`, default `10`) in `executeServing`.
+3. **Documentation Truth & Link Verification:**
+   - Update all public (`docs/inspector/`, `mkdocs.yml`), package (`src/inspector/{README,package/README,tools/README}.md`), and internal (`dev/inspector/*`) docs cleanly (using `npm run format:md` ONLY if auto-fixing; never `prettier` or unguarded `markdownlint-cli2 --fix`).
+   - Pass `./scripts/agent-lint-md.sh`, `./scripts/agent-lint-docs.sh`, `scripts/check-public-doc-truth.py` (if applicable), and `mkdocs build --strict` (if installed in checkout-owned `.venv`).
+4. **Checkout-Owned `.venv` & Full Qualification Gate:**
+   - Provision checkout-owned `.venv` inside `/mnt/data/worktrees/fathomdb-0.8.40-inspector` via `bash scripts/setup-python-owned.sh --provision` (never borrowing another checkout's `.venv`).
+   - Run full source, feature-matrix, standalone `nm` symbol-boundary, tooling Python unit tests (`25/25`), JS unit tests (`15/15`), and full Playwright suite across ALL browser suites (including `comparison.mjs` and `graph.mjs` using checkout-owned `.venv/bin/python`!).
+   - Pass independent **`2× pro` final adversarial review** across the full `dev/0.8.40..HEAD` branch (`IS-10..IS-50`).
+
+### 7.3 Acceptance Criteria (IS-50)
+
+- **AC-IS50-01:** `fathomdb-inspector --build-description` reports version `"0.4.0"`, `Cargo.lock` passes `--locked --offline` builds, `package.sh` + `local-release.py seal/verify --source` + ELF `GLIBC <= 2.39` pass on a clean `fathomdb-inspector-0.4.0-linux-x86_64.tar.gz` bundle, and standalone `check-no-operator-symbols.sh` confirms `0` forbidden `operator` symbols in both debug and release packaged binaries.
+- **AC-IS50-02:** All docs (`docs/inspector/*`, `mkdocs.yml`, `src/inspector/{README,package/README,tools/README}.md`, `dev/inspector/*`) accurately reflect Inspector `0.4.0` / FathomDB `0.8.40` / Schema `42` and pass `./scripts/agent-lint-md.sh` and `./scripts/agent-lint-docs.sh`.
+- **AC-IS50-03:** Full qualification passes cleanly using checkout-owned `.venv`: `cargo fmt --check`, `cargo clippy` (default & `cached-cpu`), `cargo test --locked -p fathomdb-inspector` (default & `cached-cpu`), `fathomdb-engine` feature matrix checks, `fathomdb --doc --no-default-features`, `check-sdk-surface-parity.py` (`110/66`), `check-test-target-coverage.py` (`270`), `unittest discover -s src/inspector/tests/tools`, `node --test` unit suites, full Playwright browser suites (incl. `comparison.mjs` and `graph.mjs`), and `actionlint`.
+- **AC-IS50-04:** Independent `2× pro` final adversarial review approves the complete `dev/0.8.40..HEAD` diff with zero open `P0`/`P1` findings.
+
+## 8. Explicitly Excluded (Blocked or Out-of-Boundary)
 
 - Cross-Encoder Reranker / Best-Window CE (`D-IS-02`: no sealed cache-only loader in `fathomdb-embedder`).
 - Multi-window vectors (`RM-12` / `S9-010`: Engine enforces single head window `0`).

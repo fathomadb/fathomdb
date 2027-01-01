@@ -2320,11 +2320,7 @@ impl Reader {
                     |r| r.get(0),
                 )
                 .map_err(|_| "storage")?;
-            let empty_array = |raw: &Option<String>| -> bool {
-                raw.as_deref()
-                    .and_then(|s| serde_json::from_str::<Vec<String>>(s).ok())
-                    .is_some_and(|v| v.is_empty())
-            };
+            let empty_array = |raw: &Option<String>| -> bool { raw.as_deref() == Some("[]") };
             let valid_tombstone = !child_exists
                 && request_sha256_len.is_none()
                 && request_sha256.is_none()
@@ -2358,7 +2354,7 @@ impl Reader {
             Some(_reason_codes),
             Some(affected_revision_ids),
             Some(pending_cursors),
-            Some(_closure_ops),
+            Some(closure_ops),
         ) = (
             parse_str_vec(reason_codes_json),
             parse_str_vec(affected_revision_ids_json),
@@ -2405,28 +2401,11 @@ impl Reader {
         if !policy.show_erased
             && (!all_source_refs.is_empty()
                 || !affected_revision_ids.is_empty()
-                || !pending_cursors.is_empty())
+                || !pending_cursors.is_empty()
+                || !closure_ops.is_empty())
+            && scope_has_active_erasure_or_sanitation(c, row_scope, scope_erasure_cache)?
         {
-            let non_terminal = if let Some(&cached) = scope_erasure_cache.get(row_scope) {
-                cached
-            } else {
-                let exists: bool = c
-                    .query_row(
-                        "SELECT EXISTS(\
-                            SELECT 1 FROM _fathomdb_erasure_requests \
-                            WHERE phase NOT IN ('complete','withdrawn_before_removal') \
-                              AND scope=?1\
-                        )",
-                        [row_scope],
-                        |r| r.get(0),
-                    )
-                    .map_err(|_| "storage")?;
-                scope_erasure_cache.insert(row_scope.to_string(), exists);
-                exists
-            };
-            if non_terminal {
-                return Ok(false);
-            }
+            return Ok(false);
         }
 
         let check_closure = |root_kind: &str,
@@ -2500,12 +2479,9 @@ impl Reader {
             if std::time::Instant::now() >= deadline {
                 return Err("budget_exhausted");
             }
-            let Ok(cursor_val) = raw_cursor.parse::<i64>() else {
+            let Some(cursor_val) = parse_canonical_positive_i64(raw_cursor) else {
                 return Ok(false);
             };
-            if cursor_val < 0 {
-                return Ok(false);
-            }
             let mut cur_stmt = c
                 .prepare_cached(
                     "SELECT artifact_class, rowid FROM _fathomdb_artifact_revisions \
@@ -2834,11 +2810,7 @@ impl Reader {
                         |r| r.get(0),
                     )
                     .map_err(|_| "storage")?;
-                let empty_array = |raw: &Option<String>| -> bool {
-                    raw.as_deref()
-                        .and_then(|s| serde_json::from_str::<Vec<String>>(s).ok())
-                        .is_some_and(|v| v.is_empty())
-                };
+                let empty_array = |raw: &Option<String>| -> bool { raw.as_deref() == Some("[]") };
                 let valid_tombstone = !child_exists
                     && request_sha256_len.is_none()
                     && request_sha256.is_none()
@@ -2977,35 +2949,18 @@ impl Reader {
                 break;
             }
 
-            // P2-4: When !show_erased, any non-erased receipt referencing any artifact/source/cursor
-            // fails closed while a non-terminal erasure exists in the receipt's scope (including
-            // revision-only refused receipts during executing/sanitizing/finalizing phases).
+            // P2-4 / IS-50: When !show_erased, any non-erased receipt referencing any
+            // artifact/source/cursor/closure fails closed while a non-terminal erasure exists in
+            // the receipt's scope or while active physical erasure / FTS sanitation is present.
             if permitted
                 && !policy.show_erased
                 && (!all_source_refs.is_empty()
                     || !affected_revision_ids.as_deref().unwrap_or(&[]).is_empty()
-                    || !pending_cursors.as_deref().unwrap_or(&[]).is_empty())
+                    || !pending_cursors.as_deref().unwrap_or(&[]).is_empty()
+                    || !closure_ops.as_deref().unwrap_or(&[]).is_empty())
+                && scope_has_active_erasure_or_sanitation(&c, &row_scope, &mut scope_erasure_cache)?
             {
-                let non_terminal = if let Some(&cached) = scope_erasure_cache.get(&row_scope) {
-                    cached
-                } else {
-                    let exists: bool = c
-                        .query_row(
-                            "SELECT EXISTS(\
-                                SELECT 1 FROM _fathomdb_erasure_requests \
-                                WHERE phase NOT IN ('complete','withdrawn_before_removal') \
-                                  AND scope=?1\
-                            )",
-                            [&row_scope],
-                            |r| r.get(0),
-                        )
-                        .map_err(|_| "storage")?;
-                    scope_erasure_cache.insert(row_scope.clone(), exists);
-                    exists
-                };
-                if non_terminal {
-                    permitted = false;
-                }
+                permitted = false;
             }
 
             // Classify pending_projection_write_cursors_json.
@@ -3021,14 +2976,10 @@ impl Reader {
                         inner_budget_hit = true;
                         break;
                     }
-                    let Ok(cursor_val) = raw_cursor.parse::<i64>() else {
+                    let Some(cursor_val) = parse_canonical_positive_i64(raw_cursor) else {
                         permitted = false;
                         break;
                     };
-                    if cursor_val < 0 {
-                        permitted = false;
-                        break;
-                    }
                     let mut cur_stmt = c
                         .prepare_cached(
                             "SELECT artifact_class, rowid FROM _fathomdb_artifact_revisions \
@@ -3599,7 +3550,7 @@ impl Reader {
         }
         let active_physical: bool = c
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM _fathomdb_open_state WHERE key='_fathomdb_physical_erasure' OR (key='_fathomdb_fts_sanitation' AND json_extract(value,'$.phase') IN ('cleaning','finalizing')))",
+                "SELECT EXISTS(SELECT 1 FROM _fathomdb_open_state WHERE key='_fathomdb_physical_erasure' OR (key='_fathomdb_fts_sanitation' AND COALESCE(json_extract(value,'$.phase'), '') NOT IN ('clean','dirty')))",
                 [],
                 |r| r.get(0),
             )
@@ -4006,6 +3957,50 @@ fn utf8_prefix(bytes: &[u8], limit: usize) -> Result<(String, usize), &'static s
         Err(_) => return Err("invalid_utf8_boundary"),
     };
     Ok((std::str::from_utf8(&bytes[..n]).map_err(|_| "invalid_utf8")?.to_string(), n))
+}
+
+fn parse_canonical_positive_i64(raw: &str) -> Option<i64> {
+    let bytes = raw.as_bytes();
+    if bytes.is_empty() || !matches!(bytes[0], b'1'..=b'9') || !bytes.iter().all(u8::is_ascii_digit)
+    {
+        return None;
+    }
+    raw.parse::<i64>().ok().filter(|&v| v > 0)
+}
+
+pub(crate) fn scope_has_active_erasure_or_sanitation(
+    c: &crate::session::ReadConnection,
+    scope: &str,
+    cache: &mut HashMap<String, bool>,
+) -> Result<bool, &'static str> {
+    if let Some(&cached) = cache.get(scope) {
+        return Ok(cached);
+    }
+    let map_err = |err: rusqlite::Error| {
+        if err.sqlite_error_code() == Some(rusqlite::ErrorCode::OperationInterrupted) {
+            "budget_exhausted"
+        } else {
+            "storage"
+        }
+    };
+    let exists: bool = c
+        .query_row(
+            "SELECT EXISTS(\
+                SELECT 1 FROM _fathomdb_erasure_requests \
+                WHERE phase NOT IN ('complete','withdrawn_before_removal') \
+                  AND scope=?1\
+            ) OR EXISTS(\
+                SELECT 1 FROM _fathomdb_open_state \
+                WHERE key='_fathomdb_physical_erasure' \
+                   OR (key='_fathomdb_fts_sanitation' \
+                       AND COALESCE(json_extract(value,'$.phase'), '') NOT IN ('clean','dirty'))\
+            )",
+            [scope],
+            |r| r.get(0),
+        )
+        .map_err(map_err)?;
+    cache.insert(scope.to_string(), exists);
+    Ok(exists)
 }
 
 #[cfg(test)]

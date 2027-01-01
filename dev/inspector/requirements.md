@@ -1,26 +1,26 @@
 ---
 title: Inspector requirements
-date: 2026-12-14
+date: 2026-12-31
 product: FathomDB Inspector
-target_release: 0.3.0
-desc: Product requirements and adopted scope through FathomDB 0.8.39 / Schema 41
+target_release: 0.4.0
+desc: Product requirements and adopted scope through FathomDB 0.8.40 / Schema 42
 status: ACTIVE
 ---
 
 # Inspector requirements
 
-Current delivery scope targets FathomDB `0.8.39` (Schema `41`, unchanged from `0.8.36`; `40`-table
-`TABLE_MANIFEST`-backed Path A admission without `sqlite-vec` and refusing
-Schema `40` and older), building on `0.8.34`/`0.8.35` (Schema `40`), `0.8.32`
-(Schema `39` / `R32-06`), Inspector `0.3.0` (`R31-08` /
-`AC31-60-01`..`AC31-60-09`), and the completed owner-adopted `0.2.0` and `0.2.1`
-baselines. Functional INS/V01/X, T-01–T-05,
-High investigation goals, `AC31-60-*`, `R32-06`, and `0.8.34` whole-DB backup /
-`logical-export/v2` requirements remain required; repo-level
-`dev/acceptance.md` stays locked. The five-person study remains removed by
-owner decision (INS-020-LOCAL-RELEASE); no human sessions occurred or count as
-passed. Historical `0.2.0` / `0.2.1` source/design evidence retains its actual
-version and execution scope.
+Current delivery scope (`0.4.0`) targets FathomDB `0.8.40` (Schema `42`,
+`40`-table `TABLE_MANIFEST`-backed Path A admission without `sqlite-vec` and
+refusing Schema `41` and older), building on `0.8.36`–`0.8.39` (Schema `41`),
+`0.8.34`/`0.8.35` (Schema `40`), `0.8.32` (Schema `39` / `R32-06`), Inspector
+`0.3.0` (`R31-08` / `AC31-60-01`..`AC31-60-09`), and the completed
+owner-adopted `0.2.0` and `0.2.1` baselines. Functional INS/V01/X, T-01–T-05,
+High investigation goals, `AC31-60-*`, `R32-06`, `0.8.34` whole-DB backup /
+`logical-export/v2`, and `0.4.0` (`AC-IS10-*`..`AC-IS50-*` in `plan-0.4.0.md`)
+requirements remain required; repo-level `dev/acceptance.md` stays locked. The
+five-person study remains removed by owner decision (INS-020-LOCAL-RELEASE); no
+human sessions occurred or count as passed. Historical `0.2.0` / `0.2.1` /
+`0.3.0` source/design evidence retains its actual version and execution scope.
 
 ## Conceptual distinctions and identity rules
 
@@ -112,16 +112,21 @@ neither retrieval eligibility nor retrieval readiness; session runtime evidence
 keeps its own scope and source.
 
 UN-09 and UN-10 apply throughout. UN-02 is covered for registered structures,
-record detail, and scoped observed fields; exhaustive schema inference is
-deferred. UN-03 is covered for scoped counts and kind/collection summaries;
-statistical distributions are deferred. UN-05 is covered for implemented,
-declared constraints; arbitrary predicates and SQL are deferred. UN-11, UN-17,
-and UN-18 retain only incidental coverage: comprehensive anomaly analysis,
-persistent investigation workspaces, and arbitrary query-result export/sharing
-workflows remain deferred. The owner-authorized narrow `--show-erased` export
-below (`0.2.0`) and whole-database hot backup / `fathomdb.logical-export/v2`
-archive export (`0.8.34`) are in scope.
-Record-navigation context is required but does not imply persistent storage.
+record detail, and scoped observed fields; exhaustive schema inference over
+arbitrary unstructured blobs remains deferred. UN-03, UN-05, UN-11, UN-17, and
+UN-18 were expanded in Inspector `0.4.0` (`plan-0.4.0.md`): bounded
+`D-01`-filtered Data Summaries & Property Distributions (`distributions`),
+Engine-parity Browse `Filter.property_predicates` over declared `Filterable`
+`canonical_property_values` (arbitrary ad-hoc SQL remains excluded), read-only
+Health & Anomalies (`integrity_check` + resumable `data_plane_integrity` via
+`D-IS-03` with zero automatic repair), explicit local DB-bound Investigation
+Workspaces (`fathomdb-inspector-workspace-v1`, zero browser storage), and
+supervisor-brokered Filtered Subset & Handle Export (JSON / NDJSON /
+formula-neutralized CSV) join the owner-authorized narrow `--show-erased`
+export (`0.2.0`) and whole-database hot backup / `fathomdb.logical-export/v2`
+archive export (`0.8.34`).
+Record-navigation context is required and stays memory-only unless explicitly
+saved to a user-chosen local workspace file.
 Critical scope includes direct recorded object/origin links and revision
 distinction. INS-07 adds tracing beyond those direct links and navigation
 through retained canonical revision chains; it does not promise overwritten
@@ -207,6 +212,46 @@ Stored indexed text/configured declarations/effective schema tokenizer and later
 exact-origin/policy reads have their own scope, never an invented query snapshot.
 Native allocation and relaxed scratch amplification require bounded admission;
 resource refusal is explicit and does not waive positive lexical functionality.
+
+### Inspector 0.4.0 / FathomDB 0.8.40 contract additions (Schema 42, scale-safe admission, retrieval parity, diagnostics, workspaces & filtered export)
+
+Inspector `0.4.0` (`plan-0.4.0.md`, `D-IS-01`..`D-IS-03`, `IS-10`..`IS-50`)
+upgrades Inspector onto Schema `42` (refusing Schema `41` and older cleanly)
+and adds the following requirements without modifying `dev/acceptance.md`:
+
+- **Scale-safe SQL admission & `ActiveOnly` export parity (`IS-10`):**
+  Single-pass SQL aggregate `lexical_admission` and `graph_admission` with a
+  dedicated `2_000_000`-tick / 30 s admission connection so `100k`-node /
+  `1M`-bodyless-edge stores avoid bogus `100k`-row `budget_exhausted` refusals
+  while preserving `16 MiB` `VALUE_CAP` and `64 MiB` `BYTE_CAP` guards;
+  `database_export` forwards `vector_retention` from `ManifestV2`.
+- **`0.8.40` retrieval parity & staged lifecycle (`IS-20`):**
+  `CollapseOptions` + `GroupingDiagnostics` on `lexical` (`Body`/`Property`)
+  and `serving` (`search_frozen_with_ce_options`, `rerank_depth = 0`, preserving
+  `D-IS-02` zero-CE exclusion); full `ReadView`, `SearchFilter`,
+  `GraphArmOptions`, `SnippetOptions`, `hints`, and live `SoftFallback` on
+  `serving`; strict `absent_under_active_only_retention_policy` attribution in
+  `vectors()`; Browse lifecycle `state` filter (`active`/`pending`/`deleted`
+  for nodes); read-only Actuation Receipts (`op: "actuation_receipts"`, opaque
+  `r<32-hex>` cursors, full `D-01` redaction matrix incl. active
+  `_fathomdb_physical_erasure` / `_fathomdb_fts_sanitation`); and keyset-paginated
+  derived children in `associations` and `investigate`.
+- **Read-only integrity diagnostics, data distributions, vector stage compare & stored FTS history (`IS-30`, `D-IS-03`):**
+  Split read-only `integrity-check` out of `fathomdb-engine/operator` with zero
+  `operator` recovery symbols linked into `fathomdb-inspector` (enforced by
+  `check-no-operator-symbols.sh`); wire bounded `integrity_check` and resumable
+  `data_plane_integrity` (`i<32-hex>` cursors) with whole-DB scoped redaction
+  and finding-level `D-01` redaction; add bounded `D-01`-filtered
+  `distributions` and Engine-parity Browse `Filter.property_predicates`; add
+  `vector_stage_compare` (Binary Hamming / optional SQ8 / exact f32 L2 +
+  optional zero-CDN 2D Gram-matrix PCA inline SVG) and `lexical_stored_history`.
+- **Workspaces & bounded filtered export (`IS-40`):**
+  Memory-only session history/saved queries/bookmarks (zero browser storage),
+  explicit local DB-bound `fathomdb-inspector-workspace-v1` Save/Load with
+  server-side handle-derived bookmark metadata and live `D-01` / revision
+  re-validation, and supervisor-brokered `filtered_export` (JSON / NDJSON /
+  formula-neutralized CSV, `0o600`, `O_EXCL`, FIFO/hardlink refusal, per-row
+  `D-01` re-evaluation, fail-closed cancel/partial/zero-byte unlink).
 
 ### FathomDB 0.8.36 contract additions (Schema 41 Path A & whole-DB backup / `logical-export/v2`)
 
@@ -493,8 +538,10 @@ The 2026-10-31 owner ruling resolves B16-01 and qualifies the original
 
 `--show-erased` explicitly authorizes export of selected still-retained content
 awaiting physical erasure, after all applicable gates. Alongside `0.8.34`'s
-whole-database hot backup and `fathomdb.logical-export/v2` archive export above,
-arbitrary query-result export/share and saved investigations remain deferred. An export preserves the exact selected value/content
+whole-database hot backup / `fathomdb.logical-export/v2` archive export and
+`0.4.0`'s DB-bound `fathomdb-inspector-workspace-v1` workspaces and bounded
+`filtered_export` (JSON/NDJSON/CSV) above, every export path enforces `D-01`
+at delivery time and never broadens disclosure. An export preserves the exact selected value/content
 and its database/class/identity/revision/observation scope where disclosable;
 no formatter silently changes numeric/text values. Use bounded local streaming
 under the existing byte/work/cancel budgets and an explicit user-selected local
@@ -509,8 +556,8 @@ forensic reconstruction. Positive Engine display/export is required only when
 a qualified supported Engine legitimately exposes readable retained-erasure
 content. An Autonomous Engine that atomically deletes content has no such
 retained target: report unavailable/not-applicable for that content. Current
-Engine compositions (since `0.8.29`, carried forward through `0.8.39` / Schema
-`41`) also honor existing ExplicitMaintenance stores: queued intent
+Engine compositions (since `0.8.29`, carried forward through `0.8.40` / Schema
+`42`) also honor existing ExplicitMaintenance stores: queued intent
 retains its exact frozen cursor scope without logical removal. Legitimately
 retained targets in that scope obey the erasure-content gate and narrow export;
 queuing does not itself make an active record inactive. Inspector neither queues

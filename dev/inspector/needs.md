@@ -1,24 +1,33 @@
 ---
 title: Inspector user needs
-date: 2026-12-14
+date: 2026-12-31
 product: FathomDB Inspector
-target_release: 0.3.0
-desc: Research and user outcomes for FathomDB-native inspection through FathomDB 0.8.39 / Schema 41
+target_release: 0.4.0
+desc: Research and user outcomes for FathomDB-native inspection through FathomDB 0.8.40 / Schema 42
 status: ACTIVE
 ---
 
 # Inspector user needs
 
-Current delivery scope targets FathomDB `0.8.39` (Schema `41`, unchanged from `0.8.36`; `40`-table
-`TABLE_MANIFEST`-backed Path A admission without `sqlite-vec` and refusing
-Schema `40` and older), building on the `0.8.34`/`0.8.35` (Schema `40`),
-`0.8.32` (Schema `39` / `R32-06`), `0.3.0` (`0.8.31`, Schema `38`), `0.2.1`
-(`0.8.30`), and owner-adopted `0.2.0` baselines. Functional INS/V01/X,
-T-01–T-05, High investigation goals, `AC31-60-*`, and `R32-06` requirements
-remain required. Inspector provides `TABLE_MANIFEST`-backed Schema `41` Path A
-admission, whole-database hot backup (`VACUUM INTO`) and
-`fathomdb.logical-export/v2` archive export UI/API
-(`0.8.34`, strictly separate from deferred arbitrary query-result sharing), an
+Current delivery scope (`0.4.0`) targets FathomDB `0.8.40` (Schema `42`,
+`40`-table `TABLE_MANIFEST`-backed Path A admission without `sqlite-vec` and
+refusing Schema `41` and older), building on `0.8.36`–`0.8.39` (Schema `41`),
+`0.8.34`/`0.8.35` (Schema `40`), `0.8.32` (Schema `39` / `R32-06`), `0.3.0`
+(`0.8.31`, Schema `38`), `0.2.1` (`0.8.30`), and owner-adopted `0.2.0`
+baselines. Functional INS/V01/X, T-01–T-05, High investigation goals,
+`AC31-60-*`, `R32-06`, and `0.4.0` slice criteria (`AC-IS10-*`..`AC-IS50-*` in
+[plan-0.4.0.md](plan-0.4.0.md)) remain required. Inspector `0.4.0` provides
+scale-safe SQL admission, `CollapseOptions` grouped search + full Serving
+`ReadView`/`SearchFilter`/`GraphArmOptions`/`SoftFallback`/`Snippets`/`Hints`,
+staged lifecycle & read-only Actuation Receipts, paginated derived children,
+read-only Health & Anomalies (`integrity-check` feature split with zero
+`operator` recovery symbols), bounded Data Summaries & Property Distributions +
+Browse `property_predicates`, Vector Stage Compare + zero-CDN 2D PCA inline
+SVG, Stored FTS History, memory-only session history/bookmarks + portable
+DB-bound Workspaces (`fathomdb-inspector-workspace-v1`), and supervisor-brokered
+Filtered Export (JSON/NDJSON/formula-neutralized CSV) alongside `TABLE_MANIFEST`
+Path A admission, whole-database hot backup (`VACUUM INTO`) and
+`fathomdb.logical-export/v2` archive export (with `vector_retention`), an
 active-`scope` switcher and per-view scope filters strictly subordinate to the
 8-flag `D-01` erasure/inactive nondisclosure policy, outside-`body` node/edge
 `properties` inspection, historical `as_of` graph exploration, hosted
@@ -26,10 +35,11 @@ active-`scope` switcher and per-view scope filters strictly subordinate to the
 `--scoped` default `local-ci.sh`, bounded `P7-02` subprocess/browser timeouts,
 retained `D4 = B` native Ubuntu 24.04 (`glibc 2.39`) Chromium + bundled SQLite
 qualification, and GitHub Release artifact delivery via
-`.github/workflows/release.yml` (`build-inspector`). The five-person study
-remains removed by owner decision (INS-020-LOCAL-RELEASE); no human sessions
-occurred or count as passed. Historical `0.2.0` / `0.2.1` / `0.3.0`
-source/design evidence retains its actual version and execution scope.
+`.github/workflows/release.yml` (`build-inspector`,
+`fathomdb-inspector-0.4.0-linux-x86_64.tar.gz`). The five-person study remains
+removed by owner decision (INS-020-LOCAL-RELEASE); no human sessions occurred
+or count as passed. Historical `0.2.0` / `0.2.1` / `0.3.0` source/design
+evidence retains its actual version and execution scope.
 
 ## Purpose and status
 
@@ -44,11 +54,11 @@ The broader needs inventory is informed by research into existing tools;
 the owner has placed the assessed Need and Should actions in Inspector v0.2.0
 scope. Usability targets and unresolved detailed contracts remain proposals.
 Inspector versions are separate from FathomDB database release numbering.
-Inspector currently targets FathomDB `0.8.39` (Schema `41` Path A, unchanged from `0.8.36`, without
-`sqlite-vec`), superseding the earlier `0.8.34`/`0.8.35` (Schema `40`), `0.8.32`
-(Schema `39`), `0.3.0` (`0.8.31`, Schema `38`), `0.2.1` (`0.8.30`, Schema `37`),
-and `0.2.0` (`0.8.29`) records; the original preparation material retains its
-historical source context.
+Inspector `0.4.0` currently targets FathomDB `0.8.40` (Schema `42` Path A,
+without `sqlite-vec`), superseding the earlier `0.8.36`–`0.8.39` (Schema `41`),
+`0.8.34`/`0.8.35` (Schema `40`), `0.8.32` (Schema `39`), `0.3.0` (`0.8.31`,
+Schema `38`), `0.2.1` (`0.8.30`, Schema `37`), and `0.2.0` (`0.8.29`) records;
+the original preparation material retains its historical source context.
 
 The Inspector is a tool for inspecting a database, not a tutor or explanatory
 agent. Users build their mental model through documentation and operation of

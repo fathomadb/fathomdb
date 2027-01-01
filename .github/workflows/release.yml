@@ -1293,6 +1293,7 @@ jobs:
             }
           ' src/inspector/Cargo.toml)"
           test -n "$VERSION"
+          bash src/inspector/tools/check-no-operator-symbols.sh "$RUNNER_TEMP/inspector-dist/fathomdb-inspector-${VERSION}-linux-x86_64/fathomdb-inspector"
           bash scripts/check-glibc-floor.sh --floor 2.39 "$RUNNER_TEMP/inspector-dist/fathomdb-inspector-${VERSION}-linux-x86_64/fathomdb-inspector"
           python3 src/inspector/tools/local-release.py seal "$RUNNER_TEMP/inspector-dist"
           python3 src/inspector/tools/local-release.py verify --source "$RUNNER_TEMP/inspector-dist"

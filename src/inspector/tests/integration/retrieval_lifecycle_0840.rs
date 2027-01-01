@@ -1321,7 +1321,194 @@ fn is20_03_browse_lifecycle_state_filter_and_actuation_receipts_d01_matrix() {
         .find(|r| r["operation_id"] == "op:06-refused-rev-only")
         .unwrap();
     assert_eq!(rev_only_done["redacted_by_policy"], false);
+
+    // IS-50 hardening: active _fathomdb_physical_erasure and _fathomdb_fts_sanitation
+    // (phase IN ('cleaning', 'finalizing')) in _fathomdb_open_state must redact receipts when
+    // !show_erased, while phase='dirty' must not, and show_erased=true must still permit them.
+    for (open_key, open_val, should_redact) in [
+        ("_fathomdb_physical_erasure", r#"{"phase":"executing"}"#, true),
+        ("_fathomdb_fts_sanitation", r#"{"phase":"cleaning"}"#, true),
+        ("_fathomdb_fts_sanitation", r#"{"phase":"finalizing"}"#, true),
+        ("_fathomdb_fts_sanitation", r#"{"phase":"unknown_future_phase"}"#, true),
+        ("_fathomdb_fts_sanitation", r#"{}"#, true),
+        ("_fathomdb_fts_sanitation", r#"{"phase":"clean"}"#, false),
+        ("_fathomdb_fts_sanitation", r#"{"phase":"dirty"}"#, false),
+    ] {
+        {
+            let conn = rusqlite::Connection::open(&d01_path).unwrap();
+            conn.execute(
+                "INSERT OR REPLACE INTO _fathomdb_open_state(key, value) VALUES (?1, ?2)",
+                rusqlite::params![open_key, open_val],
+            )
+            .unwrap();
+        }
+        let list_os = dispatch(&mut r_q, json!({"op": "actuation_receipts", "limit": 50})).unwrap();
+        let rec_os = list_os["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["operation_id"] == "op:01-many-ok")
+            .unwrap();
+        assert_eq!(
+            rec_os["redacted_by_policy"], should_redact,
+            "open_state {open_key}={open_val} expected redacted={should_redact} under !show_erased"
+        );
+        let rev_os = list_os["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["operation_id"] == "op:06-refused-rev-only")
+            .unwrap();
+        assert_eq!(
+            rev_os["redacted_by_policy"], should_redact,
+            "open_state {open_key}={open_val} expected rev-only redacted={should_redact}"
+        );
+        // Also verify classify_receipt_row directly (used by data_plane_integrity).
+        {
+            let conn_ro = r_q.session.connection().unwrap();
+            let mut cache = std::collections::HashMap::new();
+            let permitted_cls = Reader::classify_receipt_row(
+                &conn_ro,
+                "",
+                "op:01-many-ok",
+                Policy::default(),
+                std::time::Instant::now() + std::time::Duration::from_secs(5),
+                &mut cache,
+            )
+            .unwrap();
+            assert_eq!(
+                permitted_cls, !should_redact,
+                "classify_receipt_row for {open_key}={open_val}"
+            );
+            let mut cache_se = std::collections::HashMap::new();
+            let permitted_se = Reader::classify_receipt_row(
+                &conn_ro,
+                "",
+                "op:01-many-ok",
+                Policy { show_erased: true, ..Policy::default() },
+                std::time::Instant::now() + std::time::Duration::from_secs(5),
+                &mut cache_se,
+            )
+            .unwrap();
+            assert!(
+                permitted_se,
+                "classify_receipt_row with show_erased=true must permit {open_key}={open_val}"
+            );
+        }
+        {
+            let conn = rusqlite::Connection::open(&d01_path).unwrap();
+            conn.execute("DELETE FROM _fathomdb_open_state WHERE key=?1", [open_key]).unwrap();
+        }
+    }
     r_q.session.close().unwrap();
+
+    // Remove the raw-SQL-mutated test erasure row before re-attaching a fresh Session.
+    {
+        let conn = rusqlite::Connection::open(&d01_path).unwrap();
+        conn.execute("DELETE FROM _fathomdb_erasure_requests", []).unwrap();
+    }
+
+    // Verify show_erased=true permits actuation_receipts while _fathomdb_physical_erasure is active.
+    let mut r_se2 = Reader::new(
+        Session::attach(&d01_path, Policy { show_erased: true, ..Policy::default() }).unwrap(),
+    );
+    {
+        let conn = rusqlite::Connection::open(&d01_path).unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO _fathomdb_open_state(key, value) VALUES ('_fathomdb_physical_erasure', '{\"phase\":\"executing\"}')",
+            [],
+        )
+        .unwrap();
+    }
+    let list_se = dispatch(&mut r_se2, json!({"op": "actuation_receipts", "limit": 50})).unwrap();
+    let rec_se = list_se["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["operation_id"] == "op:01-many-ok")
+        .unwrap();
+    assert_eq!(
+        rec_se["redacted_by_policy"], false,
+        "show_erased=true must permit receipts during active _fathomdb_physical_erasure"
+    );
+    {
+        let conn = rusqlite::Connection::open(&d01_path).unwrap();
+        conn.execute("DELETE FROM _fathomdb_open_state WHERE key='_fathomdb_physical_erasure'", [])
+            .unwrap();
+    }
+
+    // IS-50 hardening: whitespace-padded "[ ]" on erased tombstones must fail closed, and
+    // non-canonical pending_projection_write_cursors ("+1", "01", "0") must fail closed.
+    {
+        let conn = rusqlite::Connection::open(&d01_path).unwrap();
+        let valid_cursor: i64 = conn
+            .query_row("SELECT write_cursor FROM canonical_nodes LIMIT 1", [], |r| r.get(0))
+            .unwrap();
+        conn.execute(
+            "INSERT INTO _fathomdb_actuation_receipts(\
+                scope,operation_id,schema_version,request_sha256,operations_count,outcome,\
+                refused_operation_index,refused_field_path,reason_codes_json,affected_revision_ids_json,\
+                resulting_write_boundary,resulting_dependency_generation,\
+                pending_projection_write_cursors_json,closure_operation_ids_json,projection_generation_id\
+             ) VALUES ('','op:07-erased-ws',1,NULL,NULL,'erased',NULL,NULL,'[ ]','[]',NULL,NULL,'[]','[]',NULL)",
+            [],
+        )
+        .unwrap();
+        for (op_id, cur_str) in [
+            ("op:08-plus-cursor", format!("[ \"+{valid_cursor}\" ]")),
+            ("op:09-leading-zero", format!("[\"0{valid_cursor}\"]")),
+            ("op:10-zero-cursor", "[\"0\"]".to_string()),
+        ] {
+            conn.execute(
+                "INSERT INTO _fathomdb_actuation_receipts(\
+                    scope,operation_id,schema_version,request_sha256,operations_count,outcome,\
+                    refused_operation_index,refused_field_path,reason_codes_json,affected_revision_ids_json,\
+                    resulting_write_boundary,resulting_dependency_generation,\
+                    pending_projection_write_cursors_json,closure_operation_ids_json,projection_generation_id\
+                 ) VALUES ('',?1,1,'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',1,'committed',NULL,NULL,'[]','[]',1,1,?2,'[]','pg-1')",
+                rusqlite::params![op_id, cur_str],
+            )
+            .unwrap();
+        }
+    }
+    let list_strict =
+        dispatch(&mut r_se2, json!({"op": "actuation_receipts", "limit": 50})).unwrap();
+    let items_strict = list_strict["items"].as_array().unwrap();
+    assert!(
+        items_strict.iter().all(|r| r["operation_id"] != "op:07-erased-ws"),
+        "whitespace-padded '[ ]' erased tombstone must be withheld even with show_erased=true"
+    );
+    for op_id in ["op:08-plus-cursor", "op:09-leading-zero", "op:10-zero-cursor"] {
+        let row = items_strict
+            .iter()
+            .find(|r| r["operation_id"] == op_id)
+            .unwrap_or_else(|| panic!("missing {op_id}"));
+        assert_eq!(
+            row["redacted_by_policy"], true,
+            "non-canonical pending cursor in {op_id} must fail closed"
+        );
+    }
+    {
+        let conn_ro = r_se2.session.connection().unwrap();
+        let mut cache = std::collections::HashMap::new();
+        for op_id in
+            ["op:07-erased-ws", "op:08-plus-cursor", "op:09-leading-zero", "op:10-zero-cursor"]
+        {
+            assert!(
+                !Reader::classify_receipt_row(
+                    &conn_ro,
+                    "",
+                    op_id,
+                    Policy { show_erased: true, ..Policy::default() },
+                    std::time::Instant::now() + std::time::Duration::from_secs(5),
+                    &mut cache,
+                )
+                .unwrap(),
+                "classify_receipt_row must reject {op_id}"
+            );
+        }
+    }
+    r_se2.session.close().unwrap();
 }
 
 #[test]

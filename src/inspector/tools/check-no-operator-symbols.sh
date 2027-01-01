@@ -36,6 +36,8 @@ forbidden=(
   "excise_source"
   "rebuild_"
   "recover_truncate_wal"
+  "truncate_wal"
+  "truncate_all_row_projections"
   "open_for_recovery"
   "open_exclusive"
   "safe_export"
@@ -44,6 +46,8 @@ forbidden=(
   "inspect_data_plane_integrity"
   "pending_erasures"
   "migrate_to_current"
+  "dump_"
+  "trace_source_ref"
 )
 
 failed=0

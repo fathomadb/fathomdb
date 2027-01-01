@@ -70,7 +70,7 @@ fn has_active_erasure_or_sanitation(
                 SELECT 1 FROM _fathomdb_open_state \
                 WHERE key='_fathomdb_physical_erasure' \
                    OR (key='_fathomdb_fts_sanitation' \
-                       AND json_extract(value,'$.phase') IN ('cleaning','finalizing'))\
+                       AND COALESCE(json_extract(value,'$.phase'), '') NOT IN ('clean','dirty'))\
             )",
             [],
             |r| r.get(0),
@@ -115,21 +115,7 @@ fn scope_has_non_terminal_erasure(
     scope: &str,
     cache: &mut HashMap<String, bool>,
 ) -> Result<bool, &'static str> {
-    if let Some(&cached) = cache.get(scope) {
-        return Ok(cached);
-    }
-    let exists: bool = c
-        .query_row(
-            "SELECT EXISTS(\
-                SELECT 1 FROM _fathomdb_erasure_requests \
-                WHERE phase NOT IN ('complete','withdrawn_before_removal') AND scope=?1\
-            )",
-            [scope],
-            |r| r.get(0),
-        )
-        .map_err(map_sql_err)?;
-    cache.insert(scope.to_string(), exists);
-    Ok(exists)
+    super::scope_has_active_erasure_or_sanitation(c, scope, cache)
 }
 
 fn resolve_canonical_by_rowid(

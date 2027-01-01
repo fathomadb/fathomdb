@@ -1436,7 +1436,7 @@ function renderInventory() {
   panel.append(healthSection);
   const vcInv = formatVectorChunks(data.database?.vector_chunks);
   const vectorSection = el("section", null, {
-    class: "wal-health",
+    class: "vector-hygiene",
     "aria-label": "Vector retention and chunk hygiene",
     "data-testid": "inventory-vector-hygiene",
   });
@@ -2775,8 +2775,10 @@ function renderVector(){
     const graphSeedKVal=parsedSeedK.value;
     const hasGraphOpts=gSeedSelect.value!=="graph_fts"||graphSeedKVal!==10||edgeKinds.length>0||parsedGraphPreds.value.length>0;
     const graphOptsObj=hasGraphOpts?{graph_seed:gSeedSelect.value,graph_seed_k:graphSeedKVal,graph_edge_kinds:edgeKinds,graph_edge_predicates:parsedGraphPreds.value}:null;
+    const rawServingLimit=(typeof current.servingLimit==="number"||typeof current.servingLimit==="string")&&current.servingLimit!==""?Number(current.servingLimit):NaN;
+    const servingLimit=Number.isInteger(rawServingLimit)?Math.min(50,Math.max(1,rawServingLimit)):10;
     const req={
-      op:"serving",query:input.value,limit:10,
+      op:"serving",query:input.value,limit:servingLimit,
       ...(current.servingScope!==null?{scope:current.servingScope}:{}),
       ...(parsedPreds.value.length?{property_predicates:parsedPreds.value}:{}),
       ...(Object.keys(filterObj).length?{filter:filterObj}:{}),
@@ -5175,6 +5177,12 @@ async function reRunSavedQuery(entry) {
     remember(current, focus);
     const srvFilter =
       req.filter && typeof req.filter === "object" ? structuredClone(req.filter) : {};
+    if (Array.isArray(srvFilter.attributes) && Array.isArray(srvFilter.attributes[0])) {
+      const [attrName, attrValue] = srvFilter.attributes[0];
+      if (typeof attrName === "string") srvFilter.attr_name = attrName;
+      if (typeof attrValue === "string") srvFilter.attr_value = attrValue;
+    }
+    delete srvFilter.attributes;
     const preds =
       Array.isArray(req.property_predicates) && req.property_predicates.length
         ? req.property_predicates

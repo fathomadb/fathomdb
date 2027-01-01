@@ -7,11 +7,12 @@ use fathomdb_engine::{
     decode_dependency_trace_result_v1, decode_graph_expand_request_v1,
     decode_graph_expand_result_v1, decode_logical_export_v1, decode_manifest_v2, decode_round_body,
     decode_round_body_json, encode_logical_export_v1, encode_round_body, encode_round_body_json,
-    validate_logical_export_v1, verify_ustar_archive_bytes, ActuationBatchV1, ActuationOperationV1,
-    ArtifactRevisionId, CanonicalHash, ContextPart, EmbedderChoice, Engine, InitialState,
-    LatestStateActuationV1, LifecycleActuationV1, LifecycleState, PreparedWrite, ProvenancedEdgeV1,
-    ProvenancedNodeV1, SourceDependencyRegistrationV1, SourceId, SourceLocator, SourceRevisionId,
-    SourceVersionId, WriteOptions, WriteProvenanceV1, LOGICAL_EXPORT_FORMAT_V1,
+    validate_logical_export_v1, verify_ustar_archive_bytes, ActivateStagedSourceV1,
+    ActuationBatchV1, ActuationOperationV1, ArtifactRevisionId, CanonicalHash, ContextPart,
+    EmbedderChoice, Engine, InitialState, LatestStateActuationV1, LifecycleActuationV1,
+    LifecycleState, PreparedWrite, ProvenancedEdgeV1, ProvenancedNodeV1,
+    SourceDependencyRegistrationV1, SourceId, SourceLocator, SourceRevisionId, SourceVersionId,
+    WriteOptions, WriteProvenanceV1, LOGICAL_EXPORT_FORMAT_V1, LOGICAL_EXPORT_FORMAT_V2,
 };
 use libfuzzer_sys::fuzz_target;
 use tempfile::TempDir;
@@ -100,12 +101,18 @@ fuzz_target!(|data: &[u8]| {
 
     match mode {
         0 => {
-            // Structured fathomdb.logical-export/v1 JSON archive fuzzing.
+            // Structured fathomdb.logical-export/v1 JSON archive + ManifestV2 vector_retention fuzzing.
             let include_audit = u.arbitrary().unwrap_or(false);
             let include_vectors = u.arbitrary().unwrap_or(false);
             let policy = match u.int_in_range(0..=2).unwrap_or(0) {
                 0 => "autonomous".to_string(),
                 1 => "explicit_maintenance".to_string(),
+                _ => arb_str(&mut u, 24),
+            };
+            let retention_str = match u.int_in_range(0..=3).unwrap_or(0) {
+                0 => "all_revisions".to_string(),
+                1 => "active_only".to_string(),
+                2 => String::new(),
                 _ => arb_str(&mut u, 24),
             };
             let dim = u.int_in_range(0..=8).unwrap_or(4);
@@ -115,19 +122,38 @@ fuzz_target!(|data: &[u8]| {
                 let v = if u.arbitrary().unwrap_or(true) { 0.25_f32 } else { 1.0_f32 };
                 emb.push(v);
             }
+            let schema_version = if u.arbitrary().unwrap_or(true) {
+                fathomdb_schema::SCHEMA_VERSION
+            } else if u.arbitrary().unwrap_or(true) {
+                41_u32
+            } else {
+                u.arbitrary().unwrap_or(0)
+            };
+            let mut v1_embedder = serde_json::Map::new();
+            v1_embedder.insert(
+                "profile".to_string(),
+                serde_json::json!(if u.arbitrary().unwrap_or(true) {
+                    "default".to_string()
+                } else {
+                    arb_str(&mut u, 16)
+                }),
+            );
+            v1_embedder.insert("name".to_string(), serde_json::json!(arb_str(&mut u, 24)));
+            v1_embedder.insert("revision".to_string(), serde_json::json!(arb_str(&mut u, 24)));
+            v1_embedder.insert("dimension".to_string(), serde_json::json!(dim as u32));
+            // Occasionally inject `vector_retention` into v1 embedder to fuzz `deny_unknown_fields`
+            // while keeping the common path valid so deep v1 validation executes cleanly.
+            if u.int_in_range(0..=7).unwrap_or(0) == 0 {
+                v1_embedder
+                    .insert("vector_retention".to_string(), serde_json::json!(retention_str));
+            }
             let payload = serde_json::json!({
                 "format_version": if u.arbitrary().unwrap_or(true) {
                     LOGICAL_EXPORT_FORMAT_V1.to_string()
                 } else {
                     arb_str(&mut u, 32)
                 },
-                "schema_version": if u.arbitrary().unwrap_or(true) {
-                    41_u32
-                } else if u.arbitrary().unwrap_or(true) {
-                    39_u32
-                } else {
-                    u.arbitrary().unwrap_or(0)
-                },
+                "schema_version": schema_version,
                 "include_audit": include_audit,
                 "include_vectors": include_vectors,
                 "physical_erasure_policy": policy,
@@ -159,7 +185,8 @@ fuzz_target!(|data: &[u8]| {
                     "source_dependencies": [],
                     "projection_registry": [],
                     "vector_kinds": [],
-                    "commit_timestamps": []
+                    "commit_timestamps": [],
+                    "non_canonical_terminal_cursors": []
                 },
                 "audit": if include_audit {
                     Some(serde_json::json!({
@@ -189,12 +216,7 @@ fuzz_target!(|data: &[u8]| {
                 },
                 "vectors": if include_vectors {
                     Some(serde_json::json!({
-                        "embedder": {
-                            "profile": if u.arbitrary().unwrap_or(true) { "default".to_string() } else { arb_str(&mut u, 16) },
-                            "name": arb_str(&mut u, 24),
-                            "revision": arb_str(&mut u, 24),
-                            "dimension": dim as u32
-                        },
+                        "embedder": serde_json::Value::Object(v1_embedder),
                         "rows": [{
                             "rowid": u.arbitrary::<i64>().unwrap_or(1),
                             "write_cursor": u.arbitrary::<u64>().unwrap_or(1),
@@ -215,6 +237,32 @@ fuzz_target!(|data: &[u8]| {
             if let Ok(archive) = decode_logical_export_v1(encoded.as_bytes()) {
                 let _ = encode_logical_export_v1(&archive);
             }
+
+            // Structured ManifestV2 payload exercising `embedder_identity.vector_retention`.
+            let manifest_v2 = serde_json::json!({
+                "format": LOGICAL_EXPORT_FORMAT_V2,
+                "source_schema_version": schema_version,
+                "fathomdb_version": "0.8.40",
+                "embedder_identity": if include_vectors {
+                    Some(serde_json::json!({
+                        "profile": "default",
+                        "name": arb_str(&mut u, 24),
+                        "revision": arb_str(&mut u, 24),
+                        "dimension": dim as u32,
+                        "vector_retention": retention_str
+                    }))
+                } else {
+                    None
+                },
+                "vector_dimension": if include_vectors { Some(dim as u32) } else { None },
+                "physical_erasure_policy": policy,
+                "dependency_generation": u.arbitrary::<u64>().unwrap_or(0),
+                "max_closure_sequence": u.arbitrary::<u64>().unwrap_or(0),
+                "include_vectors": include_vectors,
+                "include_audit": include_audit,
+                "files": []
+            });
+            let _ = decode_manifest_v2(manifest_v2.to_string().as_bytes());
         }
         1 => {
             // Identity constructors + ActuationBatchV1 construction & validation.
@@ -223,7 +271,7 @@ fuzz_target!(|data: &[u8]| {
             let mut ops = Vec::new();
             let op_count = u.int_in_range(0..=6).unwrap_or(0);
             for _ in 0..op_count {
-                match u.int_in_range(0..=5).unwrap_or(0) {
+                match u.int_in_range(0..=6).unwrap_or(0) {
                     0 => {
                         if let (Ok(src), Ok(rev), Ok(sv)) = (
                             SourceId::new(arb_str(&mut u, 40)),
@@ -312,6 +360,51 @@ fuzz_target!(|data: &[u8]| {
                             ) {
                                 ops.push(ActuationOperationV1::TransitionLifecycle(lc));
                             }
+                        }
+                    }
+                    4 => {
+                        let staged_id = arb_str(&mut u, 40);
+                        let staged_rev = arb_str(&mut u, 40);
+                        if let Ok(mut act) = ActivateStagedSourceV1::new(staged_id, staged_rev) {
+                            if u.arbitrary().unwrap_or(false) {
+                                if let Ok(with_sup) = act
+                                    .clone()
+                                    .with_supersede(arb_str(&mut u, 40), arb_str(&mut u, 40))
+                                {
+                                    act = with_sup;
+                                }
+                            }
+                            if let Some(reason) = arb_opt_str(&mut u, 24) {
+                                act = act.with_reason(reason);
+                            }
+                            act = act.with_require_embedded(u.arbitrary().unwrap_or(true));
+                            // Round-trip serde codec invariant on validated ActivateStagedSourceV1.
+                            if let Ok(encoded) = serde_json::to_vec(&act) {
+                                let decoded: ActivateStagedSourceV1 = serde_json::from_slice(
+                                    &encoded,
+                                )
+                                .expect("serialized ActivateStagedSourceV1 must round-trip");
+                                assert_eq!(decoded, act);
+                            }
+                            ops.push(ActuationOperationV1::ActivateStagedSource(act));
+                        }
+                        // Also fuzz raw camelCase JSON deserialization (including deny_unknown_fields).
+                        let mut raw_act = serde_json::json!({
+                            "stagedLogicalId": arb_str(&mut u, 32),
+                            "expectedStagedRevisionId": arb_str(&mut u, 32),
+                            "supersedeLogicalId": arb_opt_str(&mut u, 32),
+                            "expectedSupersededRevisionId": arb_opt_str(&mut u, 32),
+                            "reason": arb_opt_str(&mut u, 24),
+                            "requireEmbedded": u.arbitrary::<bool>().unwrap_or(true),
+                        });
+                        if u.int_in_range(0..=5).unwrap_or(0) == 0 {
+                            raw_act["unknownExtraField"] = serde_json::json!(true);
+                            assert!(
+                                serde_json::from_value::<ActivateStagedSourceV1>(raw_act).is_err(),
+                                "ActivateStagedSourceV1 must enforce deny_unknown_fields"
+                            );
+                        } else {
+                            let _ = serde_json::from_value::<ActivateStagedSourceV1>(raw_act);
                         }
                     }
                     _ => {

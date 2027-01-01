@@ -419,11 +419,17 @@ impl ProjectionGenerationStatusCache {
 
     /// Fail-closed, deadlock-free check that no external connection committed since
     /// `wm.last_committer` established `wm`. Uses `try_lock()` exclusively so it can
-    /// never block or deadlock against an active writer.
+    /// never block or deadlock against an active writer. When `retry_on_contention`
+    /// is `true` (unlocked snapshot `status()` reads), applies a bounded 25 ms retry
+    /// loop to absorb microsecond-scale read-only contention; when `false`
+    /// (`prepare_trusted_commit`, where `BEGIN IMMEDIATE` is already held), performs
+    /// a single non-sleeping `try_lock()` so cross-writer contention never sleeps
+    /// under a write lock.
     fn verify_no_external_commit_since(
         &self,
         wm: &ProvenanceVerifiedWatermark,
         current_conn: Option<(TrustedCommitter, &Connection)>,
+        retry_on_contention: bool,
     ) -> bool {
         if let Some((committer, conn)) = current_conn {
             if committer == wm.last_committer {
@@ -447,8 +453,39 @@ impl ProjectionGenerationStatusCache {
         let Some(conn_arc) = target_arc else {
             return false;
         };
-        let Ok(guard) = conn_arc.try_lock() else {
-            return false;
+        // Bounded non-blocking try_lock retry (only when `retry_on_contention` is true,
+        // i.e., unlocked snapshot `status()` reads) absorbs microsecond-scale read-only
+        // contention (e.g., `drain()` polling `primary_connection` or a projection
+        // worker checking `ENABLE_TRIGGER` on 2-core preemption) while remaining
+        // strictly deadlock-free and fail-closed on sustained contention or ABBA.
+        const TRY_LOCK_BUDGET: std::time::Duration = std::time::Duration::from_millis(25);
+        let guard = match conn_arc.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::Poisoned(_)) => return false,
+            Err(std::sync::TryLockError::WouldBlock) => {
+                if !retry_on_contention {
+                    return false;
+                }
+                let deadline = std::time::Instant::now() + TRY_LOCK_BUDGET;
+                let mut spins = 0_u8;
+                loop {
+                    if spins < 4 {
+                        spins += 1;
+                        std::thread::yield_now();
+                    } else {
+                        std::thread::sleep(std::time::Duration::from_micros(250));
+                    }
+                    match conn_arc.try_lock() {
+                        Ok(guard) => break guard,
+                        Err(std::sync::TryLockError::Poisoned(_)) => return false,
+                        Err(std::sync::TryLockError::WouldBlock) => {
+                            if std::time::Instant::now() >= deadline {
+                                return false;
+                            }
+                        }
+                    }
+                }
+            }
         };
         let Some(conn) = guard.as_ref() else {
             return false;
@@ -497,7 +534,7 @@ impl ProjectionGenerationStatusCache {
             || pre_vis.0 != wm.trusted_vis_gen
             || pre_vis.1 != wm.trusted_vis_nonce
             || pre_scope_watermarks != wm.expected_scope_watermarks
-            || !self.verify_no_external_commit_since(&wm, Some((committer, tx)))
+            || !self.verify_no_external_commit_since(&wm, Some((committer, tx)), false)
         {
             self.invalidate_provenance_watermark();
             return None;
@@ -765,6 +802,7 @@ impl ProjectionGenerationStatusCache {
                             wm,
                             matches!(slot, StatusCacheConnectionSlot::Primary)
                                 .then_some((TrustedCommitter::Primary, tx)),
+                            true,
                         ) =>
                 {
                     Some(wm)
@@ -4279,5 +4317,136 @@ mod tests {
         assert_eq!(fast.failed_count, sql_failed);
         assert_eq!(fast.first_incomplete, sql_first);
         assert_eq!(fast.first_incomplete, Some(1));
+    }
+
+    #[test]
+    fn s65_watermark_verify_absorbs_transient_committer_lock_contention_and_stays_bounded() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s65-wm-contention.sqlite");
+        let opened = Engine::open_with_choice(&path, crate::EmbedderChoice::None).unwrap();
+        opened.engine.close().unwrap();
+
+        let primary_conn = Arc::new(Mutex::new(Some(Connection::open(&path).unwrap())));
+        let worker_conn = Arc::new(Mutex::new(Some(Connection::open(&path).unwrap())));
+        let cache = ProjectionGenerationStatusCache::new(
+            1,
+            true,
+            #[cfg(feature = "test-hooks")]
+            Arc::new(AtomicU64::new(0)),
+            #[cfg(feature = "test-hooks")]
+            Arc::new(AtomicU64::new(0)),
+            #[cfg(feature = "test-hooks")]
+            Arc::new(AtomicU64::new(0)),
+        );
+        cache.register_primary_connection(Arc::clone(&primary_conn));
+        cache.register_worker_connection(0, Arc::clone(&worker_conn));
+
+        let (dv, tc) = {
+            let g = primary_conn.lock().unwrap();
+            let c = g.as_ref().unwrap();
+            let dv: u64 = c.pragma_query_value(Some("main"), "data_version", |r| r.get(0)).unwrap();
+            (dv, c.total_changes())
+        };
+        let wm = ProvenanceVerifiedWatermark {
+            cache_epoch: 0,
+            schema_version: 1,
+            trusted_vis_gen: 1,
+            trusted_vis_nonce: String::new(),
+            expected_scope_watermarks: BTreeMap::new(),
+            verified_max_artifact_rowid: None,
+            verified_max_link_rowid: None,
+            verified_max_dep_rowid: None,
+            last_committer: TrustedCommitter::Primary,
+            last_committer_data_version: dv,
+            last_committer_total_changes: tc,
+        };
+
+        let (worker_dv, worker_tc) = {
+            let g = worker_conn.lock().unwrap();
+            let c = g.as_ref().unwrap();
+            let dv: u64 = c.pragma_query_value(Some("main"), "data_version", |r| r.get(0)).unwrap();
+            (dv, c.total_changes())
+        };
+        let worker_wm = ProvenanceVerifiedWatermark {
+            last_committer: TrustedCommitter::ProjectionWorker(0),
+            last_committer_data_version: worker_dv,
+            last_committer_total_changes: worker_tc,
+            ..wm.clone()
+        };
+
+        for (label, target_conn, target_wm) in
+            [("primary", &primary_conn, &wm), ("projection_worker_0", &worker_conn, &worker_wm)]
+        {
+            // 1. Transient contention (e.g., drain() polling primary_connection or a projection
+            //    worker checking ENABLE_TRIGGER on 2 cores) must NOT spuriously fail closed when
+            //    `retry_on_contention = true`. Use a barrier + pre-drop timestamp so we prove the
+            //    holder still holds the lock at `verify_no_external_commit_since` entry (non-vacuous
+            //    `WouldBlock`) and that verification succeeds once released.
+            let barrier = Arc::new(std::sync::Barrier::new(2));
+            let holder = {
+                let target_conn = Arc::clone(target_conn);
+                let barrier = Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    let guard = target_conn.lock().unwrap();
+                    barrier.wait();
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    let pre_drop = std::time::Instant::now();
+                    drop(guard);
+                    pre_drop
+                })
+            };
+            barrier.wait();
+            let entered = std::time::Instant::now();
+            let verified_transient = cache.verify_no_external_commit_since(target_wm, None, true);
+            let exited = std::time::Instant::now();
+            let pre_drop = holder.join().unwrap();
+            assert!(
+                entered < pre_drop,
+                "{label}: holder must still hold mutex when verify_no_external_commit_since enters (non-vacuous WouldBlock)"
+            );
+            assert!(
+                exited >= pre_drop,
+                "{label}: verify_no_external_commit_since must wait until lock release before succeeding"
+            );
+            assert!(
+                verified_transient,
+                "{label}: transient ~5ms committer mutex contention must not spuriously invalidate provenance watermark"
+            );
+
+            // 2. Sustained lock hold (simulating long writer or ABBA cycle) with
+            //    `retry_on_contention = true` must wait for the bounded 25ms retry budget and
+            //    fail closed without blocking indefinitely.
+            let _long_guard = target_conn.lock().unwrap();
+            let started = std::time::Instant::now();
+            let verified_sustained = cache.verify_no_external_commit_since(target_wm, None, true);
+            let elapsed = started.elapsed();
+            assert!(
+                !verified_sustained,
+                "{label}: sustained contention must fail closed without blocking indefinitely"
+            );
+            assert!(
+                elapsed >= std::time::Duration::from_millis(25),
+                "{label}: retry_on_contention=true must exercise the full 25ms retry budget on sustained hold (took {elapsed:?})"
+            );
+            assert!(
+                elapsed < std::time::Duration::from_millis(250),
+                "{label}: bounded try_lock retry must return promptly on sustained contention (took {elapsed:?})"
+            );
+
+            // 3. Sustained lock hold with `retry_on_contention = false` (write-locked
+            //    `prepare_trusted_commit` path) must fail closed immediately without sleeping.
+            let started_no_retry = std::time::Instant::now();
+            let verified_no_retry = cache.verify_no_external_commit_since(target_wm, None, false);
+            let elapsed_no_retry = started_no_retry.elapsed();
+            drop(_long_guard);
+            assert!(
+                !verified_no_retry,
+                "{label}: retry_on_contention=false must fail closed on locked committer mutex"
+            );
+            assert!(
+                elapsed_no_retry < std::time::Duration::from_millis(10),
+                "{label}: retry_on_contention=false must return immediately without sleeping (took {elapsed_no_retry:?})"
+            );
+        }
     }
 }

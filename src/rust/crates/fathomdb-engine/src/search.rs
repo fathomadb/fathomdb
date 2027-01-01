@@ -35,7 +35,7 @@ pub(crate) use fts_fast_path::prepare_search_statement;
 #[cfg(feature = "test-hooks")]
 pub(crate) use fts_fast_path::{
     append_json_witness_for_test, record_slice71_profile_statement_for_test,
-    set_slice41_sql_trace_enabled, slice41_sql_trace, slice71_search_statement_trace,
+    set_slice41_sql_trace_enabled, slice41_sql_trace, take_slice71_search_statement_trace,
 };
 #[cfg(test)]
 pub(crate) use fts_fast_path::{

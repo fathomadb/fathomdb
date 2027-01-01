@@ -231,3 +231,105 @@ fn fuzz_regression_mcp_tool_args_anti_spoof_and_forbidden_tools() {
     assert!(parse_tool_arguments_for_fuzz("expand", r#"{"refs": []}"#).is_err());
     assert!(parse_tool_arguments_for_fuzz("use_store", r#"{"store": "../bad"}"#).is_err());
 }
+
+#[test]
+fn fuzz_regression_0840_mcp_retention_activate_and_include_properties() {
+    let base = Path::new("/tmp/fathomdb-mcp-regressions-0840");
+
+    // 1. Config vector_retention: RO store (SC-03), roots (SC-05), alias conflict (SC-06), bad values.
+    assert!(Config::from_json_str(
+        r#"{"stores":{"ro":{"path":"/tmp/vr_ro.sqlite","allow_writes":false,"vector_retention":"active_only"}}}"#,
+        base
+    )
+    .is_err());
+    assert!(Config::from_json_str(
+        r#"{"roots":[{"path":"/tmp/vr_root","vector_retention":"active_only"}]}"#,
+        base
+    )
+    .is_err());
+    for bad in ["null", "\"ACTIVE_ONLY\"", "\"bogus\"", "1"] {
+        let cfg = format!(
+            r#"{{"allow_writes":true,"stores":{{"a":{{"path":"/tmp/vr_bad.sqlite","allow_writes":true,"scope":{{"read":["t"],"write":"t"}},"vector_retention":{bad}}}}}}}"#
+        );
+        assert!(Config::from_json_str(&cfg, base).is_err(), "must reject vector_retention={bad}");
+    }
+    assert!(Config::from_json_str(
+        r#"{
+            "allow_writes": true,
+            "stores": {
+                "a": {"path": "/tmp/vr_alias.sqlite", "allow_writes": true, "scope": {"read": ["t"], "write": "t"}, "vector_retention": "active_only"},
+                "b": {"path": "/tmp/vr_alias.sqlite", "allow_writes": true, "scope": {"read": ["t"], "write": "t"}, "vector_retention": "all_revisions"}
+            }
+        }"#,
+        base
+    )
+    .is_err());
+    assert!(Config::from_json_str(
+        r#"{
+            "allow_writes": true,
+            "stores": {
+                "a": {"path": "/tmp/vr_ok.sqlite", "allow_writes": true, "scope": {"read": ["t"], "write": "t"}, "vector_retention": "active_only"}
+            }
+        }"#,
+        base
+    )
+    .is_ok());
+
+    // 2. actuate activate_staged_source: valid, strict require_embedded bool, anti-spoof, paired supersede.
+    assert!(parse_tool_arguments_for_fuzz(
+        "actuate",
+        r#"{
+            "operation_id": "op-act-1",
+            "operations": [{
+                "op": "activate_staged_source",
+                "staged_logical_id": "l:doc-v2",
+                "expected_staged_revision_id": "rev-v2",
+                "supersede_logical_id": "l:doc-v1",
+                "expected_superseded_revision_id": "rev-v1",
+                "reason": "cutover",
+                "require_embedded": true
+            }]
+        }"#
+    )
+    .is_ok());
+    for bad_op in [
+        r#"{"op":"activate_staged_source","staged_logical_id":"doc-v2","expected_staged_revision_id":"rev-v2","require_embedded":null}"#,
+        r#"{"op":"activate_staged_source","staged_logical_id":"doc-v2","expected_staged_revision_id":"rev-v2","require_embedded":"true"}"#,
+        r#"{"op":"activate_staged_source","staged_logical_id":"doc-v2","expected_staged_revision_id":"rev-v2","supersede_logical_id":"doc-v1"}"#,
+        r#"{"op":"activate_staged_source","staged_logical_id":"doc-v2","expected_staged_revision_id":"rev-v2","scope":"spoof"}"#,
+        r#"{"op":"activate_staged_source","staged_logical_id":"doc-v2","expected_staged_revision_id":"rev-v2","bulk":true}"#,
+    ] {
+        let payload = format!(r#"{{"operation_id":"op-bad","operations":[{bad_op}]}}"#);
+        assert!(
+            parse_tool_arguments_for_fuzz("actuate", &payload).is_err(),
+            "must reject activate_staged_source: {bad_op}"
+        );
+    }
+
+    // 3. search / fetch / expand include_properties: bool accepted, null/non-bool rejected.
+    assert!(parse_tool_arguments_for_fuzz("search", r#"{"query":"hi","include_properties":true}"#)
+        .is_ok());
+    assert!(parse_tool_arguments_for_fuzz(
+        "fetch",
+        r#"{"refs":["l:n1"],"include_properties":true}"#
+    )
+    .is_ok());
+    assert!(parse_tool_arguments_for_fuzz(
+        "expand",
+        r#"{"refs":["l:n1"],"include_properties":true}"#
+    )
+    .is_ok());
+    for (tool, base_args) in [
+        ("search", r#""query":"hi""#),
+        ("fetch", r#""refs":["l:n1"]"#),
+        ("expand", r#""refs":["l:n1"]"#),
+    ] {
+        for bad_val in ["null", "\"true\"", "1"] {
+            let payload = format!(r#"{{{base_args},"include_properties":{bad_val}}}"#);
+            assert!(
+                parse_tool_arguments_for_fuzz(tool, &payload).is_err(),
+                "{tool} must reject include_properties={bad_val}"
+            );
+        }
+    }
+}

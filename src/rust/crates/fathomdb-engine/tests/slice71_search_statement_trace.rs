@@ -186,3 +186,58 @@ fn hybrid_deferred_identity_matches_complete_ranked_control_at_limit_100() {
     assert!(routes.contains("hybrid_deferred_identity"), "optimized route was not selected");
     assert!(routes.contains("hybrid_full_sort_forced"), "control route was not selected");
 }
+
+#[test]
+fn slice71_search_statement_trace_stays_bounded_under_high_write_volume() {
+    let _lock = ENV_LOCK.lock().expect("trace lock");
+    let dir = TempDir::new().expect("tempdir");
+    let opened = Engine::open(dir.path().join(format!("bounded{SQLITE_SUFFIX}"))).expect("open");
+
+    // Clear prior entries and emit > 5,000 SQL write statements in a single batch
+    // (each node writes to canonical_nodes + search_index + search_index_v2 + terminals).
+    take_slice71_search_statement_trace_for_test();
+    let writes: Vec<PreparedWrite> = (0..2_500)
+        .map(|i| PreparedWrite::Node {
+            kind: "doc".into(),
+            body: format!("bounded trace write {i}"),
+            source_id: SourceId::new("slice71-bounded").expect("source id"),
+            logical_id: Some(format!("bnd-{i}")),
+            state: InitialState::Active,
+            reason: None,
+            valid_from: None,
+            valid_until: None,
+            properties: None,
+        })
+        .collect();
+    opened.engine.write(&writes).expect("write 2,500 nodes");
+
+    let trace = take_slice71_search_statement_trace_for_test();
+    assert_eq!(
+        trace.len(),
+        4_096,
+        "slice71_search_statement_trace must cap at 4,096 entries rather than growing unboundedly"
+    );
+
+    // After taking, recording resumes cleanly for subsequent statements.
+    opened
+        .engine
+        .write(&[PreparedWrite::Node {
+            kind: "doc".into(),
+            body: "post reset write".into(),
+            source_id: SourceId::new("slice71-bounded").expect("source id"),
+            logical_id: Some("bnd-after".into()),
+            state: InitialState::Active,
+            reason: None,
+            valid_from: None,
+            valid_until: None,
+            properties: None,
+        }])
+        .expect("post reset write");
+    let after = take_slice71_search_statement_trace_for_test();
+    assert!(
+        !after.is_empty() && after.len() < 4_096,
+        "recording must resume cleanly after take(): got {} entries",
+        after.len()
+    );
+    opened.engine.close().expect("close");
+}

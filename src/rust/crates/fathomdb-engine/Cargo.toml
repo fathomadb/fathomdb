@@ -471,3 +471,7 @@ required-features = ["operator", "test-hooks"]
 [[test]]
 name = "slice40_parent_chunk_cutover"
 required-features = ["operator", "test-hooks"]
+
+[[test]]
+name = "slice65_almost_escape_hunt"
+required-features = ["operator", "test-hooks"]

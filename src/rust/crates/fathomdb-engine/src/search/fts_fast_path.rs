@@ -362,9 +362,27 @@ pub(super) fn record_fts_route_for_test(route: &str) {
 }
 
 #[cfg(feature = "test-hooks")]
+const SLICE71_SEARCH_STATEMENT_TRACE_CAP: usize = 4_096;
+
+#[cfg(feature = "test-hooks")]
+static SLICE71_SEARCH_STATEMENT_TRACE_LEN: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(feature = "test-hooks")]
 pub(crate) fn slice71_search_statement_trace() -> &'static Mutex<Vec<String>> {
     static TRACE: std::sync::OnceLock<Mutex<Vec<String>>> = std::sync::OnceLock::new();
     TRACE.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+#[cfg(feature = "test-hooks")]
+pub(crate) fn take_slice71_search_statement_trace() -> Vec<String> {
+    slice71_search_statement_trace()
+        .lock()
+        .map(|mut trace| {
+            SLICE71_SEARCH_STATEMENT_TRACE_LEN.store(0, std::sync::atomic::Ordering::Relaxed);
+            std::mem::take(&mut *trace)
+        })
+        .unwrap_or_default()
 }
 
 #[cfg(feature = "test-hooks")]
@@ -389,6 +407,11 @@ pub(crate) fn record_slice71_profile_statement_for_test(sql: &str) {
             trace.push(sql.to_string());
         }
     }
+    if SLICE71_SEARCH_STATEMENT_TRACE_LEN.load(std::sync::atomic::Ordering::Relaxed)
+        >= SLICE71_SEARCH_STATEMENT_TRACE_CAP
+    {
+        return;
+    }
     let identity = if sql
         .contains("SELECT l.source_revision_id FROM _fathomdb_artifact_revisions r")
         && sql.contains("WHERE r.write_cursor=")
@@ -405,19 +428,30 @@ pub(crate) fn record_slice71_profile_statement_for_test(sql: &str) {
     };
     if let Some(identity) = identity {
         if let Ok(mut trace) = slice71_search_statement_trace().lock() {
-            trace.push(identity.to_string());
+            if trace.len() < SLICE71_SEARCH_STATEMENT_TRACE_CAP {
+                trace.push(identity.to_string());
+                SLICE71_SEARCH_STATEMENT_TRACE_LEN
+                    .store(trace.len(), std::sync::atomic::Ordering::Relaxed);
+            }
         }
     }
 }
 
 #[cfg(feature = "test-hooks")]
+fn starts_with_ascii_ci(haystack: &str, prefix: &str) -> bool {
+    haystack.len() >= prefix.len()
+        && haystack.is_char_boundary(prefix.len())
+        && haystack[..prefix.len()].eq_ignore_ascii_case(prefix)
+}
+
+#[cfg(feature = "test-hooks")]
 fn is_write_statement(sql: &str) -> bool {
-    let head = sql.trim_start().to_ascii_uppercase();
+    let head = sql.trim_start();
     ["INSERT", "UPDATE", "DELETE", "REPLACE", "CREATE", "DROP", "ALTER"]
         .iter()
-        .any(|verb| head.starts_with(verb))
-        || head.starts_with("BEGIN IMMEDIATE")
-        || head.starts_with("BEGIN EXCLUSIVE")
+        .any(|verb| starts_with_ascii_ci(head, verb))
+        || starts_with_ascii_ci(head, "BEGIN IMMEDIATE")
+        || starts_with_ascii_ci(head, "BEGIN EXCLUSIVE")
 }
 
 #[cfg(feature = "test-hooks")]

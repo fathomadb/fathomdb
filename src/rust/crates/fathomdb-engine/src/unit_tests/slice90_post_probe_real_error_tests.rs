@@ -38,6 +38,22 @@ impl Embedder for HeldProvider {
     }
 }
 
+struct ReleaseGuard(Option<mpsc::Sender<()>>);
+
+impl ReleaseGuard {
+    fn release(&mut self) {
+        if let Some(tx) = self.0.take() {
+            let _ = tx.send(());
+        }
+    }
+}
+
+impl Drop for ReleaseGuard {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
 #[test]
 fn verification_timeout_precedes_later_visibility_fault_and_retains_provider_only() {
     let _serial = VISIBILITY_FAULT_TEST_LOCK.lock().unwrap();
@@ -54,13 +70,11 @@ fn verification_timeout_precedes_later_visibility_fault_and_retains_provider_onl
 
     let (entered_tx, entered_rx) = mpsc::channel();
     let (release_tx, release_rx) = mpsc::channel();
+    let mut release_guard = ReleaseGuard(Some(release_tx));
     let provider = Arc::new(HeldProvider { entered: entered_tx, release: Mutex::new(release_rx) });
     let (observed_tx, observed_rx) = mpsc::channel();
+    // Installs the post-probe fault and configures `set_drain_budget_ms_for_test(40)`.
     install_post_probe_visibility_fault_for_test(path.clone(), observed_tx);
-    let release_thread = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(300));
-        release_tx.send(()).expect("release provider if still held");
-    });
     let result = Engine::open_with_test_choice_and_config_for_test(
         &path,
         TestEmbedderChoice::Caller(provider),
@@ -73,6 +87,16 @@ fn verification_timeout_precedes_later_visibility_fault_and_retains_provider_onl
         }
         Err(error) => error,
     };
+    assert!(
+        matches!(
+            error,
+            EngineOpenError::VectorVerification {
+                cause: VectorVerificationFailure::StartedTimeout,
+                ..
+            }
+        ),
+        "expected StartedTimeout, got {error:?}"
+    );
     entered_rx.recv_timeout(Duration::from_secs(2)).expect("probe called provider");
     let (accounting, registry) =
         observed_rx.recv_timeout(Duration::from_secs(2)).expect("fault observation");
@@ -81,23 +105,16 @@ fn verification_timeout_precedes_later_visibility_fault_and_retains_provider_onl
     let admission = acquire_lock_without_metadata_mutation(&path);
     let admission_released = admission.is_ok();
     drop(admission);
-    release_thread.join().expect("release thread");
+    assert_eq!(retained_at_return, 1, "timed-out provider remains counted");
+    assert_eq!(owners_at_return, 0, "all SQLite owners must leave on real error path");
+    assert!(admission_released, "real error path must release admission lock");
+
+    release_guard.release();
     let started = Instant::now();
     while accounting.snapshot().live_workers != 0 {
         assert!(started.elapsed() < Duration::from_secs(2), "provider worker did not exit");
         std::thread::yield_now();
     }
-
-    assert!(matches!(
-        error,
-        EngineOpenError::VectorVerification {
-            cause: VectorVerificationFailure::StartedTimeout,
-            ..
-        }
-    ));
-    assert_eq!(retained_at_return, 1, "timed-out provider remains counted");
-    assert_eq!(owners_at_return, 0, "all SQLite owners must leave on real error path");
-    assert!(admission_released, "real error path must release admission lock");
 }
 
 #[test]

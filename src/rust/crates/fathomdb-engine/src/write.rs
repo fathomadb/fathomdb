@@ -540,7 +540,7 @@ impl Engine {
         let _turn = self.physical_maintenance.writer_turn()?;
         drop(turn_wait);
         let writer_wait = physical_metrics::stage("foreground_writer_wait");
-        let mut connection = match self.connection.try_lock() {
+        let mut connection_guard = match self.connection.try_lock() {
             Ok(guard) => {
                 self.counters.record_writer_lock_wait_duration(Duration::ZERO);
                 guard
@@ -555,7 +555,7 @@ impl Engine {
         };
         drop(writer_wait);
         let _writer_hold = physical_metrics::stage("foreground_writer_hold");
-        let connection = connection.as_mut().ok_or(EngineError::Closing)?;
+        let connection = connection_guard.as_mut().ok_or(EngineError::Closing)?;
         crate::frozen_read::require_clean_visibility(connection)?;
         #[cfg(feature = "test-hooks")]
         let abort_next_commit_for_test =
@@ -632,6 +632,11 @@ impl Engine {
             || has_edge_body_work
             || unstranded;
         self.next_cursor.store(last_cursor, Ordering::SeqCst);
+        // Drop the primary connection lock before waking the projection runtime so
+        // workers validating `ProvenanceVerifiedWatermark` do not contend with the
+        // finishing writer on `primary_connection` (matching `projection_registry.rs`).
+        drop(connection_guard);
+        drop(_writer_hold);
         if pending_projection {
             self.projection_runtime.notify_new_work();
         }

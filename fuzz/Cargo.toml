@@ -14,6 +14,7 @@ cargo-fuzz = true
 arbitrary = "1.4.2"
 clap = { version = "4.5", features = ["derive"] }
 fathomdb-cli = { path = "../src/rust/crates/fathomdb-cli" }
+fathomdb-embedder-api = { path = "../src/rust/crates/fathomdb-embedder-api" }
 fathomdb-engine = { path = "../src/rust/crates/fathomdb-engine", features = ["operator", "test-hooks"] }
 fathomdb-mcp = { path = "../src/rust/crates/fathomdb-mcp", features = ["test-seams"] }
 fathomdb-query = { path = "../src/rust/crates/fathomdb-query" }

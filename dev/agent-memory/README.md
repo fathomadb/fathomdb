@@ -19,4 +19,5 @@ and context compaction.
   publish semantics, CUDA route helper, shallow-fetch prevention, Trusted
   Publisher preflight, cross-OS CI gating, and owned-venv wheel rules.
 - [hardware-and-host-notes.md](hardware-and-host-notes.md) — CUDA 12.6 / driver
-  immutability, temporary GPU runner lifecycle, and Jetson Orin runner hygiene.
+  immutability, temporary GPU runner lifecycle, Jetson Orin runner hygiene, and
+  pointer to local large-data locations on the owner's workstation.

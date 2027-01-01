@@ -70,6 +70,9 @@
     // Corrected so nobody "fixes" the ignore on the strength of a false premise.
     ".claude/**",
 
+    // One-line Claude Code loader (`@AGENTS.md`), not standalone prose.
+    "CLAUDE.md",
+
     // Public docs are gated by `mkdocs build --strict` already.
     "docs/**"
   ]

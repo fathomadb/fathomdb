@@ -25,3 +25,10 @@ Operational constraints for release hosts and self-hosted runners.
   at idle. Start it only for a `jetson-tegra-cuda-evidence.yml` dispatch and
   stop **only** that listener afterward, leaving its registration/credentials
   and any unrelated runner services on the host untouched.
+
+## Large local data on the owner's workstation
+
+- Some large local data folders on the owner's workstation are bind mounts or
+  symlinks to slower hard drives at their usual paths. Before moving, deleting,
+  cleaning up, benchmarking, or writing large local data there, read
+  `~/projects/local/tank-migration/locations/fathomdb.md` (if present).

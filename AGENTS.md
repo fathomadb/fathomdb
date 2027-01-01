@@ -1,6 +1,6 @@
 # AGENTS.md — FathomDB
 
-Operating manual for AI coding agents (Antigravity/Gemini, Claude Code, Codex, Cursor, Aider, Copilot) working in this repo. Cross-vendor convention. This is the canonical agent-instruction file; **no `CLAUDE.md` is maintained** — harnesses read `AGENTS.md` natively.
+Operating manual for AI coding agents (Antigravity/Gemini, Claude Code, Codex, Cursor, Aider, Copilot) working in this repo. Cross-vendor convention. This is the canonical agent-instruction file; `CLAUDE.md` is a one-line `@AGENTS.md` loader for Claude Code.
 
 Bullet form, prescriptive, ≤300 lines. Link out, do not inline.
 
@@ -190,3 +190,10 @@ If the agent needs an op outside this model, surface it to the user; do not look
 - Per-crate `AGENTS.md` files are **not maintained** until each crate has non-scaffold content. Stale > missing.
 - Update this file in the same PR as any change that invalidates one of its rules.
 - **Every path this file cites must resolve.** Enforced mechanically by `scripts/check-agents-md-paths.py` in `scripts/agent-lint-md.sh`. Prefer pointing at a **directory to enumerate** over transcribing a list that will rot (§ 7, agent types).
+
+## Large local data on the owner's workstation
+
+Some large data folders are bind mounts or symlinks to slower hard drives, at their usual paths.
+Before you move, delete, clean up, benchmark or write large local data there, read
+`~/projects/local/tank-migration/locations/fathomdb.md`.
+If that file doesn't exist, you are on another computer and this section doesn't apply.

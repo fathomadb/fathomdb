@@ -447,8 +447,35 @@ impl ProjectionGenerationStatusCache {
         let Some(conn_arc) = target_arc else {
             return false;
         };
-        let Ok(guard) = conn_arc.try_lock() else {
-            return false;
+        // Bounded non-blocking try_lock retry absorbs microsecond-scale read-only
+        // contention (e.g., `drain()` polling `primary_connection` or a projection
+        // worker checking `ENABLE_TRIGGER` on 2-core preemption) while remaining
+        // strictly deadlock-free and fail-closed on sustained contention or ABBA.
+        const TRY_LOCK_BUDGET: std::time::Duration = std::time::Duration::from_millis(25);
+        let guard = match conn_arc.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::Poisoned(_)) => return false,
+            Err(std::sync::TryLockError::WouldBlock) => {
+                let deadline = std::time::Instant::now() + TRY_LOCK_BUDGET;
+                let mut spins = 0_u8;
+                loop {
+                    if spins < 4 {
+                        spins += 1;
+                        std::thread::yield_now();
+                    } else {
+                        std::thread::sleep(std::time::Duration::from_micros(250));
+                    }
+                    match conn_arc.try_lock() {
+                        Ok(guard) => break guard,
+                        Err(std::sync::TryLockError::Poisoned(_)) => return false,
+                        Err(std::sync::TryLockError::WouldBlock) => {
+                            if std::time::Instant::now() >= deadline {
+                                return false;
+                            }
+                        }
+                    }
+                }
+            }
         };
         let Some(conn) = guard.as_ref() else {
             return false;
@@ -4279,5 +4306,93 @@ mod tests {
         assert_eq!(fast.failed_count, sql_failed);
         assert_eq!(fast.first_incomplete, sql_first);
         assert_eq!(fast.first_incomplete, Some(1));
+    }
+
+    #[test]
+    fn s65_watermark_verify_absorbs_transient_committer_lock_contention_and_stays_bounded() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s65-wm-contention.sqlite");
+        let opened = Engine::open_with_choice(&path, crate::EmbedderChoice::None).unwrap();
+        opened.engine.close().unwrap();
+
+        let primary_conn = Arc::new(Mutex::new(Some(Connection::open(&path).unwrap())));
+        let worker_conn = Arc::new(Mutex::new(Some(Connection::open(&path).unwrap())));
+        let cache = ProjectionGenerationStatusCache::new(
+            1,
+            true,
+            #[cfg(feature = "test-hooks")]
+            Arc::new(AtomicU64::new(0)),
+            #[cfg(feature = "test-hooks")]
+            Arc::new(AtomicU64::new(0)),
+            #[cfg(feature = "test-hooks")]
+            Arc::new(AtomicU64::new(0)),
+        );
+        cache.register_primary_connection(Arc::clone(&primary_conn));
+        cache.register_worker_connection(0, Arc::clone(&worker_conn));
+
+        let (dv, tc) = {
+            let g = primary_conn.lock().unwrap();
+            let c = g.as_ref().unwrap();
+            let dv: u64 = c.pragma_query_value(Some("main"), "data_version", |r| r.get(0)).unwrap();
+            (dv, c.total_changes())
+        };
+        let wm = ProvenanceVerifiedWatermark {
+            cache_epoch: 0,
+            schema_version: 1,
+            trusted_vis_gen: 1,
+            trusted_vis_nonce: String::new(),
+            expected_scope_watermarks: BTreeMap::new(),
+            verified_max_artifact_rowid: None,
+            verified_max_link_rowid: None,
+            verified_max_dep_rowid: None,
+            last_committer: TrustedCommitter::Primary,
+            last_committer_data_version: dv,
+            last_committer_total_changes: tc,
+        };
+
+        // 1. Transient contention (e.g., drain() polling primary_connection for ~2ms on 2 cores)
+        //    must NOT spuriously fail closed and invalidate the provenance watermark.
+        let held = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        let holder = {
+            let primary_conn = Arc::clone(&primary_conn);
+            let held = Arc::clone(&held);
+            std::thread::spawn(move || {
+                let _guard = primary_conn.lock().unwrap();
+                {
+                    let mut ready = held.0.lock().unwrap();
+                    *ready = true;
+                    held.1.notify_all();
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            })
+        };
+        {
+            let mut ready = held.0.lock().unwrap();
+            while !*ready {
+                ready = held.1.wait(ready).unwrap();
+            }
+        }
+        let verified_transient = cache.verify_no_external_commit_since(&wm, None);
+        holder.join().unwrap();
+        assert!(
+            verified_transient,
+            "transient ~2ms committer mutex contention must not spuriously invalidate provenance watermark"
+        );
+
+        // 2. Sustained lock hold (simulating long writer or ABBA cycle) must remain deadlock-free
+        //    and fail closed within a tight bounded window.
+        let _long_guard = primary_conn.lock().unwrap();
+        let started = std::time::Instant::now();
+        let verified_sustained = cache.verify_no_external_commit_since(&wm, None);
+        let elapsed = started.elapsed();
+        drop(_long_guard);
+        assert!(
+            !verified_sustained,
+            "sustained contention must fail closed without blocking indefinitely"
+        );
+        assert!(
+            elapsed < std::time::Duration::from_millis(250),
+            "bounded try_lock retry must return promptly on sustained contention (took {elapsed:?})"
+        );
     }
 }

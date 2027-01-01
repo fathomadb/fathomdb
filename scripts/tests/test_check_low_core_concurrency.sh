@@ -57,12 +57,20 @@ grep -q -- '-p fathomdb-engine --features operator test-hooks --test slice58_rem
   printf 'FAIL [dry-run target]: missing fathomdb-engine slice58_remediation in:\n%s\n' "$dry_out" >&2
   exit 1
 }
-for added_target in slice40_reader_page_cache test_hooks_core op_hooks_suite; do
+for added_target in slice40_reader_page_cache test_hooks_core op_hooks_suite slice30_high_scale_graph_and_ops slice40_parent_chunk_cutover slice65_almost_escape_hunt; do
   grep -q -- "-p fathomdb-engine --features operator test-hooks --test ${added_target}" <<<"$dry_out" || {
     printf 'FAIL [dry-run target]: missing fathomdb-engine %s in:\n%s\n' "$added_target" "$dry_out" >&2
     exit 1
   }
 done
+grep -q -- '-p fathomdb-sdk --test slice50_0840_parity' <<<"$dry_out" || {
+  printf 'FAIL [dry-run target]: missing fathomdb-sdk slice50_0840_parity in:\n%s\n' "$dry_out" >&2
+  exit 1
+}
+if grep -q -- '-p fathomdb-sdk --features' <<<"$dry_out"; then
+  printf 'FAIL [dry-run features]: fathomdb-sdk target must not pass engine --features in:\n%s\n' "$dry_out" >&2
+  exit 1
+fi
 grep -q -- '-p fathomdb-mcp --test probe_3b_readonly_coexistence' <<<"$dry_out" || {
   printf 'FAIL [dry-run target]: missing fathomdb-mcp probe_3b_readonly_coexistence in:\n%s\n' "$dry_out" >&2
   exit 1

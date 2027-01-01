@@ -769,6 +769,16 @@ fn vm_hwm_bytes() -> u64 {
 }
 
 #[cfg(target_os = "linux")]
+fn vm_rss_bytes() -> u64 {
+    read_proc_status_u64("VmRSS:").unwrap_or(0) * 1024
+}
+
+#[cfg(not(target_os = "linux"))]
+fn vm_rss_bytes() -> u64 {
+    0
+}
+
+#[cfg(target_os = "linux")]
 fn open_fd_count() -> usize {
     fs::read_dir("/proc/self/fd").map(|it| it.count()).unwrap_or(0)
 }
@@ -1282,41 +1292,58 @@ fn p65_2_superseded_vector_churn_differential_and_streaming_gdpr_canary() {
     let q_vec_only = "zzz_zero_fts_hit_vector_only_probe";
 
     let (p1_vec, p1_hyb, p1_f3, p1_col) = {
+        {
+            let eng =
+                open_with_emb_and_cfg(&all_path, Arc::clone(&emb_all), EngineConfig::default());
+            eng.configure_projections(
+                &[
+                    ProjectionSpec {
+                        name: "parent".into(),
+                        roles: BTreeSet::from([ProjectionRole::Filterable]),
+                        source: None,
+                        fts: None,
+                        vector: None,
+                        entity_class: PropertyEntityClass::Node,
+                    },
+                    ProjectionSpec {
+                        name: "tag".into(),
+                        roles: BTreeSet::from([ProjectionRole::Filterable]),
+                        source: None,
+                        fts: None,
+                        vector: None,
+                        entity_class: PropertyEntityClass::Node,
+                    },
+                    ProjectionSpec {
+                        name: "body".into(),
+                        roles: BTreeSet::from([ProjectionRole::Searchable]),
+                        source: None,
+                        fts: None,
+                        vector: Some(ProjectionVector {
+                            embedder: None,
+                            dense_readiness: None,
+                            kinds: Some(vec!["doc".into()]),
+                        }),
+                        entity_class: PropertyEntityClass::Node,
+                    },
+                ],
+                &[],
+            )
+            .unwrap();
+            eng.close().unwrap();
+        }
+        {
+            // Lower chunk_rows = 8 (matching p65_4(b.1)) so superseding docs 0..32 produces
+            // genuine dead chunks with `active_head_count = 0 AND live_count > 0` for P1 skip.
+            let conn = Connection::open(&all_path).unwrap();
+            let updated = conn
+                .execute(
+                    "UPDATE _fathomdb_embedder_profiles SET chunk_rows = 8 WHERE profile = 'default'",
+                    [],
+                )
+                .unwrap();
+            assert_eq!(updated, 1, "expected to lower chunk_rows on default embedder profile");
+        }
         let eng = open_with_emb_and_cfg(&all_path, Arc::clone(&emb_all), EngineConfig::default());
-        eng.configure_projections(
-            &[
-                ProjectionSpec {
-                    name: "parent".into(),
-                    roles: BTreeSet::from([ProjectionRole::Filterable]),
-                    source: None,
-                    fts: None,
-                    vector: None,
-                    entity_class: PropertyEntityClass::Node,
-                },
-                ProjectionSpec {
-                    name: "tag".into(),
-                    roles: BTreeSet::from([ProjectionRole::Filterable]),
-                    source: None,
-                    fts: None,
-                    vector: None,
-                    entity_class: PropertyEntityClass::Node,
-                },
-                ProjectionSpec {
-                    name: "body".into(),
-                    roles: BTreeSet::from([ProjectionRole::Searchable]),
-                    source: None,
-                    fts: None,
-                    vector: Some(ProjectionVector {
-                        embedder: None,
-                        dense_readiness: None,
-                        kinds: Some(vec!["doc".into()]),
-                    }),
-                    entity_class: PropertyEntityClass::Node,
-                },
-            ],
-            &[],
-        )
-        .unwrap();
 
         let seed: Vec<_> = (0..64usize)
             .map(|i| {
@@ -1357,6 +1384,19 @@ fn p65_2_superseded_vector_churn_differential_and_streaming_gdpr_canary() {
             eng.drain(20_000).unwrap();
         }
         assert_full_integrity_clean(&eng);
+        let dead_chunks: i64 = {
+            let conn = Connection::open(&all_path).unwrap();
+            conn.query_row(
+                "SELECT COUNT(*) FROM _fathomdb_vector_chunks WHERE active_head_count = 0 AND live_count > 0",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert!(
+            dead_chunks > 0,
+            "Part C must create genuine dead chunks (active_head_count = 0 AND live_count > 0) before P1 search, got {dead_chunks}"
+        );
         let r_vec = eng.search(q_vec_only).unwrap();
         assert!(!r_vec.results.is_empty());
         let r_hyb = eng.search(q_hybrid).unwrap();
@@ -2027,6 +2067,10 @@ fn p65_4_activate_staged_concurrent_ro_sigkill_and_4097_boundary() {
                 while !stop_r.load(Ordering::Relaxed) {
                     // 1. Live search across v1/v2/v3 + abandoned staging.
                     let live = ro.search("passage").expect("ro live search");
+                    assert!(
+                        !live.results.is_empty(),
+                        "concurrent RO live search must never return empty during cutover"
+                    );
                     if live.soft_fallback.is_some() {
                         fb_r.fetch_add(1, Ordering::Relaxed);
                     }
@@ -2082,8 +2126,19 @@ fn p65_4_activate_staged_concurrent_ro_sigkill_and_4097_boundary() {
                     if col.soft_fallback.is_some() {
                         fb_r.fetch_add(1, Ordering::Relaxed);
                     }
-                    if col.results.iter().any(|h| h.body.contains("p4a-abandoned")) {
-                        pend_r.fetch_add(1, Ordering::Relaxed);
+                    let mut col_revs = BTreeSet::new();
+                    for h in &col.results {
+                        if h.body.contains("p4a-abandoned") {
+                            pend_r.fetch_add(1, Ordering::Relaxed);
+                        }
+                        for tag in ["p4a-rev-v1", "p4a-rev-v2", "p4a-rev-v3"] {
+                            if h.body.contains(tag) {
+                                col_revs.insert(tag);
+                            }
+                        }
+                    }
+                    if col_revs.len() > 1 {
+                        torn_r.fetch_add(1, Ordering::Relaxed);
                     }
                     let _ = ro.read_catalog().expect("ro read_catalog");
                     reads_r.fetch_add(1, Ordering::Relaxed);
@@ -2360,6 +2415,72 @@ fn p65_4_activate_staged_concurrent_ro_sigkill_and_4097_boundary() {
         // Reopen, check zero torn cutover per doc, and cleanly retry every remaining Pending doc!
         let reopened = open_with_emb_and_cfg(&kill_act_path, emb, EngineConfig::default());
         assert_full_integrity_clean(&reopened);
+        {
+            let conn = Connection::open(&kill_act_path).unwrap();
+            let mut post_cutover_docs = 0usize;
+            for idx in 0..8usize {
+                let expected_chunks = if idx == 7 { 600usize } else { 40usize };
+                let (v1_state, v1_sup): (String, Option<i64>) = conn
+                    .query_row(
+                        "SELECT state, superseded_at FROM canonical_nodes WHERE logical_id = ?1",
+                        [format!("sk-p-{idx}-v1")],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .unwrap();
+                let (v2_state, v2_sup): (String, Option<i64>) = conn
+                    .query_row(
+                        "SELECT state, superseded_at FROM canonical_nodes WHERE logical_id = ?1",
+                        [format!("sk-p-{idx}-v2")],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .unwrap();
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT state, superseded_at FROM canonical_nodes WHERE logical_id LIKE ?1",
+                    )
+                    .unwrap();
+                let v1_chunks: Vec<(String, Option<i64>)> = stmt
+                    .query_map([format!("sk-rev-{idx}-v1-chunk-%")], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .unwrap()
+                    .map(|r| r.unwrap())
+                    .collect();
+                let v2_chunks: Vec<(String, Option<i64>)> = stmt
+                    .query_map([format!("sk-rev-{idx}-v2-chunk-%")], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .unwrap()
+                    .map(|r| r.unwrap())
+                    .collect();
+                assert_eq!(v1_chunks.len(), expected_chunks, "doc {idx} v1 chunk count mismatch");
+                assert_eq!(v2_chunks.len(), expected_chunks, "doc {idx} v2 chunk count mismatch");
+
+                let is_pre_cutover = v1_state == "active"
+                    && v1_sup.is_none()
+                    && v1_chunks.iter().all(|(s, sup)| s == "active" && sup.is_none())
+                    && v2_state == "pending"
+                    && v2_sup.is_none()
+                    && v2_chunks.iter().all(|(s, sup)| s == "pending" && sup.is_none());
+                let is_post_cutover = v1_state == "active"
+                    && v1_sup.is_some()
+                    && v1_chunks.iter().all(|(s, sup)| s == "deleted" && sup.is_none())
+                    && v2_state == "active"
+                    && v2_sup.is_none()
+                    && v2_chunks.iter().all(|(s, sup)| s == "active" && sup.is_none());
+                assert!(
+                    is_pre_cutover || is_post_cutover,
+                    "doc {idx} is in a torn/mixed post-SIGKILL cutover state: \
+                     v1_parent=({v1_state},{v1_sup:?}), v2_parent=({v2_state},{v2_sup:?}), \
+                     v1_chunk_states={:?}, v2_chunk_states={:?}",
+                    v1_chunks.iter().collect::<BTreeSet<_>>(),
+                    v2_chunks.iter().collect::<BTreeSet<_>>(),
+                );
+                if is_post_cutover {
+                    post_cutover_docs += 1;
+                }
+            }
+            assert!(
+                post_cutover_docs >= 1,
+                "expected at least doc 0 to be committed post-cutover before SIGKILL"
+            );
+        }
         for idx in 0..8usize {
             let cut =
                 ActivateStagedSourceV1::new(format!("sk-p-{idx}-v2"), format!("sk-rev-{idx}-v2"))
@@ -2919,29 +3040,52 @@ fn w65_2_100k_active_1m_superseded_384d_active_only_gdpr_soak() {
         }
         assert_eq!(total_excised, EPHEM_SHARDS * EPHEM_PER_SHARD);
     }
+    let sql_superseded_count: usize = {
+        let conn = Connection::open(&db).unwrap();
+        conn.query_row(
+            "SELECT COUNT(*) FROM canonical_nodes WHERE superseded_at IS NOT NULL",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap() as usize
+    };
+    assert_eq!(
+        sql_superseded_count, TARGET_SUPERSEDED,
+        "SQL superseded row count must equal exact 1,000,000 target"
+    );
 
     eprintln!(
-        "[w65-2-gdpr] seeded 100k active + {superseded_total} superseded (+ 280k retired 384-d burst) in {:.2}s",
+        "[w65-2-gdpr] seeded 100k active + {sql_superseded_count} superseded (+ 280k retired 384-d burst) in {:.2}s",
         t0.elapsed().as_secs_f64()
     );
 
-    // Measure lifted-cap compact() + VmHWM delta < 512 MiB + >= 30% page reclamation!
+    // Measure lifted-cap compact() + VmHWM/VmRSS delta < 512 MiB + >= 30% page reclamation!
     let hwm_before_cmp = vm_hwm_bytes();
+    let rss_before_cmp = vm_rss_bytes();
     let t_cmp = Instant::now();
     let cmp = engine.compact(u32::MAX).expect("lifted-cap compact()");
     let cmp_ms = t_cmp.elapsed().as_secs_f64() * 1000.0;
     let hwm_after_cmp = vm_hwm_bytes();
+    let rss_after_cmp = vm_rss_bytes();
     let cmp_hwm_delta = hwm_after_cmp.saturating_sub(hwm_before_cmp);
+    let cmp_rss_delta = rss_after_cmp.saturating_sub(rss_before_cmp);
     eprintln!(
-        "[w65-2-gdpr] compact(u32::MAX): {:.2}ms, chunks_compacted={}, pages {} -> {} (reclaimed={}), VmHWM delta={:.2} MiB",
+        "[w65-2-gdpr] compact(u32::MAX): {:.2}ms, chunks_compacted={}, pages {} -> {} (reclaimed={}), VmHWM delta={:.2} MiB, VmRSS delta={:.2} MiB ({:.2} -> {:.2} MiB)",
         cmp_ms,
         cmp.vector_chunks_compacted,
         cmp.page_count_before,
         cmp.page_count_after,
         cmp.pages_reclaimed,
-        cmp_hwm_delta as f64 / (1024.0 * 1024.0)
+        cmp_hwm_delta as f64 / (1024.0 * 1024.0),
+        cmp_rss_delta as f64 / (1024.0 * 1024.0),
+        rss_before_cmp as f64 / (1024.0 * 1024.0),
+        rss_after_cmp as f64 / (1024.0 * 1024.0),
     );
-    assert!(cmp.vector_chunks_compacted > 0, "expected vector_chunks_compacted > 0");
+    assert!(
+        cmp.vector_chunks_compacted >= 391,
+        "expected vector_chunks_compacted >= 391, got {}",
+        cmp.vector_chunks_compacted
+    );
     assert!(
         cmp.page_count_after <= cmp.page_count_before * 70 / 100,
         "expected >= 30% page reclamation: before={} after={} ({:.1}%)",
@@ -2954,28 +3098,44 @@ fn w65_2_100k_active_1m_superseded_384d_active_only_gdpr_soak() {
         "compact() VmHWM delta must be < 512 MiB, got {:.2} MiB",
         cmp_hwm_delta as f64 / (1024.0 * 1024.0)
     );
+    assert!(
+        cmp_rss_delta < 512 * 1024 * 1024,
+        "compact() VmRSS delta must be < 512 MiB, got {:.2} MiB",
+        cmp_rss_delta as f64 / (1024.0 * 1024.0)
+    );
 
     // Capture active search oracle before closing for export/restore parity check.
     let pre_export_hits = engine.search("a0 200").expect("pre-export active search");
     assert!(!pre_export_hits.results.is_empty());
 
-    // Measure rebuild_projections() with VmHWM delta < 256 MiB.
+    // Measure rebuild_projections() with VmHWM/VmRSS delta < 256 MiB.
     let hwm_before_rb = vm_hwm_bytes();
+    let rss_before_rb = vm_rss_bytes();
     let t_rb = Instant::now();
     let rb = engine.rebuild_projections().expect("rebuild_projections on 100k/1M");
     let rb_ms = t_rb.elapsed().as_secs_f64() * 1000.0;
     let hwm_after_rb = vm_hwm_bytes();
+    let rss_after_rb = vm_rss_bytes();
     let rb_hwm_delta = hwm_after_rb.saturating_sub(hwm_before_rb);
+    let rb_rss_delta = rss_after_rb.saturating_sub(rss_before_rb);
     eprintln!(
-        "[w65-2-gdpr] rebuild_projections(): {:.2}ms (rows_rebuilt={}), VmHWM delta={:.2} MiB",
+        "[w65-2-gdpr] rebuild_projections(): {:.2}ms (rows_rebuilt={}), VmHWM delta={:.2} MiB, VmRSS delta={:.2} MiB ({:.2} -> {:.2} MiB)",
         rb_ms,
         rb.rows_rebuilt,
-        rb_hwm_delta as f64 / (1024.0 * 1024.0)
+        rb_hwm_delta as f64 / (1024.0 * 1024.0),
+        rb_rss_delta as f64 / (1024.0 * 1024.0),
+        rss_before_rb as f64 / (1024.0 * 1024.0),
+        rss_after_rb as f64 / (1024.0 * 1024.0),
     );
     assert!(
         rb_hwm_delta < 256 * 1024 * 1024,
         "rebuild_projections() VmHWM delta must be < 256 MiB, got {:.2} MiB",
         rb_hwm_delta as f64 / (1024.0 * 1024.0)
+    );
+    assert!(
+        rb_rss_delta < 256 * 1024 * 1024,
+        "rebuild_projections() VmRSS delta must be < 256 MiB, got {:.2} MiB",
+        rb_rss_delta as f64 / (1024.0 * 1024.0)
     );
     engine.drain(600_000).expect("drain after rebuild_projections");
 
@@ -3109,6 +3269,10 @@ fn w65_2_1500_chunk_activate_staged_cutover_ro_soak() {
             let collapse = CollapseOptions::new("parent_id").unwrap();
             while !stop_r.load(Ordering::Relaxed) {
                 let live = ro.search("passage").expect("soak ro live search");
+                assert!(
+                    !live.results.is_empty(),
+                    "soak RO live search must never return empty during cutover"
+                );
                 if live.soft_fallback.is_some() {
                     fb_r.fetch_add(1, Ordering::Relaxed);
                 }
@@ -3166,6 +3330,24 @@ fn w65_2_1500_chunk_activate_staged_cutover_ro_soak() {
                 let col = search_collapsed(&ro, "passage", &collapse, 10);
                 if col.soft_fallback.is_some() {
                     fb_r.fetch_add(1, Ordering::Relaxed);
+                }
+                let mut col_revs = BTreeSet::new();
+                for h in &col.results {
+                    for tag in [
+                        "soak-rev-v0",
+                        "soak-rev-v1",
+                        "soak-rev-v2",
+                        "soak-rev-v3",
+                        "soak-rev-v4",
+                        "soak-rev-v5",
+                    ] {
+                        if h.body.contains(tag) {
+                            col_revs.insert(tag);
+                        }
+                    }
+                }
+                if col_revs.len() > 1 {
+                    torn_r.fetch_add(1, Ordering::Relaxed);
                 }
                 let _ = ro.read_catalog().expect("soak ro catalog");
                 reads_r.fetch_add(1, Ordering::Relaxed);

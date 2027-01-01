@@ -8,10 +8,11 @@ use std::sync::{Arc, Mutex, OnceLock};
 use arbitrary::Unstructured;
 use fathomdb_embedder_api::{Embedder, EmbedderError, EmbedderIdentity, Vector};
 use fathomdb_engine::{
-    decode_logical_export_v1, restore_logical_archive_v1, verify_ustar_archive_bytes,
-    EmbedderChoice, Engine, EngineConfig, InitialState, PreparedWrite, ProjectionFts,
-    ProjectionRole, ProjectionSpec, ProjectionVector, PropertyEntityClass, SourceId,
-    TestEmbedderChoice, VectorRetentionMode, LOGICAL_EXPORT_FORMAT_V1,
+    decode_logical_export_v1, inspect_data_plane_integrity, restore_logical_archive_v1,
+    verify_ustar_archive_bytes, DataPlaneIntegrityRequestV1, EmbedderChoice, Engine, EngineConfig,
+    InitialState, PreparedWrite, ProjectionFts, ProjectionRole, ProjectionSpec, ProjectionVector,
+    PropertyEntityClass, SourceId, TestEmbedderChoice, VectorRetentionMode,
+    LOGICAL_EXPORT_FORMAT_V1,
 };
 use libfuzzer_sys::fuzz_target;
 use rusqlite::Connection;
@@ -99,22 +100,31 @@ fn fixture() -> &'static Mutex<RecoveryFixture> {
             )
             .expect("configure vector projection for active_only template");
         let src = SourceId::new("fuzz-ao-src").expect("valid source");
-        let _ = ao_engine.write(&[PreparedWrite::Node {
-            kind: "note".to_string(),
-            body: "active only template seed body".to_string(),
-            source_id: src,
-            logical_id: Some("ao-n1".to_string()),
-            state: InitialState::Active,
-            reason: None,
-            valid_from: None,
-            valid_until: None,
-            properties: None,
-        }]);
-        let _ = ao_engine.drain(5_000);
+        ao_engine
+            .write(&[PreparedWrite::Node {
+                kind: "note".to_string(),
+                body: "active only template seed body".to_string(),
+                source_id: src,
+                logical_id: Some("ao-n1".to_string()),
+                state: InitialState::Active,
+                reason: None,
+                valid_from: None,
+                valid_until: None,
+                properties: None,
+            }])
+            .expect("seed active_only template write");
+        ao_engine.drain(5_000).expect("drain active_only template");
         ao_engine.close().expect("close active_only template engine");
         {
             let conn =
                 Connection::open(&ao_path).expect("open active_only template for checkpoint");
+            let chunk_rows: i64 = conn
+                .query_row("SELECT COUNT(*) FROM _fathomdb_vector_chunks", [], |r| r.get(0))
+                .expect("count _fathomdb_vector_chunks in active_only template");
+            assert!(
+                chunk_rows >= 1,
+                "active_only template must have >= 1 _fathomdb_vector_chunks row"
+            );
             let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
         }
         let active_only_template_bytes =
@@ -430,7 +440,7 @@ fuzz_target!(|data: &[u8]| {
                             let _ = conn.execute_batch(
                                 "PRAGMA writable_schema = ON;
                                  UPDATE sqlite_master
-                                 SET sql = 'CREATE TABLE _fathomdb_embedder_profiles(profile TEXT PRIMARY KEY, name TEXT NOT NULL, revision TEXT NOT NULL, dimension INTEGER NOT NULL, mean_vec BLOB, chunk_rows INTEGER NOT NULL DEFAULT 256, vector_retention TEXT)'
+                                 SET sql = 'CREATE TABLE _fathomdb_embedder_profiles(profile TEXT PRIMARY KEY, name TEXT NOT NULL, revision TEXT NOT NULL, dimension INTEGER NOT NULL, mean_vec BLOB, chunk_rows INTEGER NOT NULL DEFAULT 256, quant_mode TEXT NOT NULL DEFAULT ''bin1_f32'', model_blob BLOB, vector_retention TEXT)'
                                  WHERE type = 'table' AND name = '_fathomdb_embedder_profiles';
                                  PRAGMA writable_schema = RESET;",
                             );
@@ -481,6 +491,14 @@ fuzz_target!(|data: &[u8]| {
                     cfg,
                 ) {
                     let _ = opened.engine.close();
+                }
+                if variant == 10 {
+                    if let Ok(req) = DataPlaneIntegrityRequestV1::all(1_000, 100) {
+                        let _ = inspect_data_plane_integrity(
+                            &guard.open_db_path,
+                            req.with_unbounded(true),
+                        );
+                    }
                 }
             }
             cleanup_sidecars(&guard.open_db_path);

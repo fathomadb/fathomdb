@@ -12,10 +12,11 @@ use fathomdb_engine::{
     InitialState, LifecycleState, PreparedWrite, ProjectionFts, ProjectionRole, ProjectionSpec,
     ProjectionTarget, ProjectionVector, PropertyComparisonOp, PropertyEntityClass, PropertyMap,
     PropertyPredicate, PropertyValue, ProvenancedNodeV1, ReadContextV1, ReadView,
-    ResolvedGraphEvidenceV1, SearchFilter, SourceId, SourceLocator, SourceRevisionId,
-    SourceVersionId, TestEmbedderChoice, VectorRetentionMode, WriteProvenanceV1,
+    ResolvedGraphEvidenceV1, SearchFilter, SourceDependencyRegistrationV1, SourceId, SourceLocator,
+    SourceRevisionId, SourceVersionId, TestEmbedderChoice, VectorRetentionMode, WriteProvenanceV1,
 };
 use libfuzzer_sys::fuzz_target;
+use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
 struct FuzzMockEmbedder;
@@ -72,67 +73,69 @@ fn active_only_fixture() -> &'static Mutex<ActiveOnlyPropertyFixture> {
         )
         .expect("open active_only property fixture engine")
         .engine;
-        let _ = engine.configure_projections(
-            &[
-                ProjectionSpec {
-                    name: "p_int".to_string(),
-                    roles: BTreeSet::from([ProjectionRole::Filterable]),
-                    fts: None,
-                    vector: None,
-                    source: None,
-                    entity_class: PropertyEntityClass::Node,
-                },
-                ProjectionSpec {
-                    name: "p_flt".to_string(),
-                    roles: BTreeSet::from([ProjectionRole::Filterable]),
-                    fts: None,
-                    vector: None,
-                    source: None,
-                    entity_class: PropertyEntityClass::Node,
-                },
-                ProjectionSpec {
-                    name: "p_str".to_string(),
-                    roles: BTreeSet::from([ProjectionRole::Filterable]),
-                    fts: None,
-                    vector: None,
-                    source: None,
-                    entity_class: PropertyEntityClass::Node,
-                },
-                ProjectionSpec {
-                    name: "p_bool".to_string(),
-                    roles: BTreeSet::from([ProjectionRole::Filterable]),
-                    fts: None,
-                    vector: None,
-                    source: None,
-                    entity_class: PropertyEntityClass::Node,
-                },
-                ProjectionSpec {
-                    name: "parent_id".to_string(),
-                    roles: BTreeSet::from([ProjectionRole::Filterable]),
-                    fts: None,
-                    vector: None,
-                    source: None,
-                    entity_class: PropertyEntityClass::Node,
-                },
-                ProjectionSpec {
-                    name: "memory".to_string(),
-                    roles: BTreeSet::from([ProjectionRole::Searchable]),
-                    fts: Some(ProjectionFts { tokenizer: None }),
-                    vector: Some(ProjectionVector {
-                        embedder: None,
-                        dense_readiness: None,
-                        kinds: Some(vec![
-                            "note".to_string(),
-                            "parent_doc".to_string(),
-                            "chunk".to_string(),
-                        ]),
-                    }),
-                    source: None,
-                    entity_class: PropertyEntityClass::Node,
-                },
-            ],
-            &[],
-        );
+        engine
+            .configure_projections(
+                &[
+                    ProjectionSpec {
+                        name: "p_int".to_string(),
+                        roles: BTreeSet::from([ProjectionRole::Filterable]),
+                        fts: None,
+                        vector: None,
+                        source: None,
+                        entity_class: PropertyEntityClass::Node,
+                    },
+                    ProjectionSpec {
+                        name: "p_flt".to_string(),
+                        roles: BTreeSet::from([ProjectionRole::Filterable]),
+                        fts: None,
+                        vector: None,
+                        source: None,
+                        entity_class: PropertyEntityClass::Node,
+                    },
+                    ProjectionSpec {
+                        name: "p_str".to_string(),
+                        roles: BTreeSet::from([ProjectionRole::Filterable]),
+                        fts: None,
+                        vector: None,
+                        source: None,
+                        entity_class: PropertyEntityClass::Node,
+                    },
+                    ProjectionSpec {
+                        name: "p_bool".to_string(),
+                        roles: BTreeSet::from([ProjectionRole::Filterable]),
+                        fts: None,
+                        vector: None,
+                        source: None,
+                        entity_class: PropertyEntityClass::Node,
+                    },
+                    ProjectionSpec {
+                        name: "parent_id".to_string(),
+                        roles: BTreeSet::from([ProjectionRole::Filterable]),
+                        fts: None,
+                        vector: None,
+                        source: None,
+                        entity_class: PropertyEntityClass::Node,
+                    },
+                    ProjectionSpec {
+                        name: "memory".to_string(),
+                        roles: BTreeSet::from([ProjectionRole::Searchable]),
+                        fts: Some(ProjectionFts { tokenizer: None }),
+                        vector: Some(ProjectionVector {
+                            embedder: None,
+                            dense_readiness: None,
+                            kinds: Some(vec![
+                                "note".to_string(),
+                                "parent_doc".to_string(),
+                                "chunk".to_string(),
+                            ]),
+                        }),
+                        source: None,
+                        entity_class: PropertyEntityClass::Node,
+                    },
+                ],
+                &[],
+            )
+            .expect("configure active_only property fixture projections");
         Mutex::new(ActiveOnlyPropertyFixture {
             _dir: dir,
             engine,
@@ -151,43 +154,45 @@ fn fixture() -> &'static Mutex<PropertyFixture> {
         let engine = Engine::open_with_choice(&path, EmbedderChoice::None)
             .expect("open property fixture engine")
             .engine;
-        let _ = engine.configure_projections(
-            &[
-                ProjectionSpec {
-                    name: "p_int".to_string(),
-                    roles: BTreeSet::from([ProjectionRole::Filterable]),
-                    fts: None,
-                    vector: None,
-                    source: None,
-                    entity_class: PropertyEntityClass::Node,
-                },
-                ProjectionSpec {
-                    name: "p_flt".to_string(),
-                    roles: BTreeSet::from([ProjectionRole::Filterable]),
-                    fts: None,
-                    vector: None,
-                    source: None,
-                    entity_class: PropertyEntityClass::Node,
-                },
-                ProjectionSpec {
-                    name: "p_str".to_string(),
-                    roles: BTreeSet::from([ProjectionRole::Filterable]),
-                    fts: None,
-                    vector: None,
-                    source: None,
-                    entity_class: PropertyEntityClass::Node,
-                },
-                ProjectionSpec {
-                    name: "p_bool".to_string(),
-                    roles: BTreeSet::from([ProjectionRole::Filterable]),
-                    fts: None,
-                    vector: None,
-                    source: None,
-                    entity_class: PropertyEntityClass::Node,
-                },
-            ],
-            &[],
-        );
+        engine
+            .configure_projections(
+                &[
+                    ProjectionSpec {
+                        name: "p_int".to_string(),
+                        roles: BTreeSet::from([ProjectionRole::Filterable]),
+                        fts: None,
+                        vector: None,
+                        source: None,
+                        entity_class: PropertyEntityClass::Node,
+                    },
+                    ProjectionSpec {
+                        name: "p_flt".to_string(),
+                        roles: BTreeSet::from([ProjectionRole::Filterable]),
+                        fts: None,
+                        vector: None,
+                        source: None,
+                        entity_class: PropertyEntityClass::Node,
+                    },
+                    ProjectionSpec {
+                        name: "p_str".to_string(),
+                        roles: BTreeSet::from([ProjectionRole::Filterable]),
+                        fts: None,
+                        vector: None,
+                        source: None,
+                        entity_class: PropertyEntityClass::Node,
+                    },
+                    ProjectionSpec {
+                        name: "p_bool".to_string(),
+                        roles: BTreeSet::from([ProjectionRole::Filterable]),
+                        fts: None,
+                        vector: None,
+                        source: None,
+                        entity_class: PropertyEntityClass::Node,
+                    },
+                ],
+                &[],
+            )
+            .expect("configure property fixture projections");
         Mutex::new(PropertyFixture { _dir: dir, engine, writes: 0 })
     })
 }
@@ -584,6 +589,8 @@ fuzz_target!(|data: &[u8]| {
             let src_id_str = format!("staged-src-{seq}");
             let sv_str = format!("sv-{seq}");
             let parent_body = format!("cutover parent document {seq}");
+            let parent_hash_hex: String =
+                Sha256::digest(parent_body.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
             let chunk_body = format!("cutover chunk body {seq}");
             let mut chunk_props = if u.arbitrary().unwrap_or(true) {
                 PropertyMap::from([
@@ -596,14 +603,17 @@ fuzz_target!(|data: &[u8]| {
             };
             chunk_props.insert("parent_id".to_string(), PropertyValue::String(parent_lid.clone()));
 
-            if let (Ok(src), Ok(p_rev), Ok(c_rev), Ok(sv), Ok(s_rev), Ok(hash)) = (
+            if let (Ok(src), Ok(p_rev), Ok(c_rev), Ok(sv), Ok(s_rev), Ok(hash), Ok(dep)) = (
                 SourceId::new(&src_id_str),
                 ArtifactRevisionId::new(&parent_rev_str),
                 ArtifactRevisionId::new(&chunk_rev_str),
                 SourceVersionId::new(&sv_str),
                 SourceRevisionId::new(&parent_rev_str),
-                CanonicalHash::sha256(
-                    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                CanonicalHash::sha256(&parent_hash_hex),
+                SourceDependencyRegistrationV1::new(
+                    format!("fuzz-dep-{seq}"),
+                    &parent_rev_str,
+                    &chunk_rev_str,
                 ),
             ) {
                 let stage_ops = vec![
@@ -640,6 +650,7 @@ fuzz_target!(|data: &[u8]| {
                             hash,
                         ),
                     }),
+                    ActuationOperationV1::RegisterSourceDependency(dep),
                 ];
                 if let Ok(stage_batch) =
                     ActuationBatchV1::new(format!("fuzz-stage-{seq}"), stage_ops)

@@ -1135,12 +1135,21 @@ fn fuzz_regression_0840_active_only_corrupt_retention_and_head_count_recovery() 
         conn.execute_batch(
             "PRAGMA writable_schema = ON;
              UPDATE sqlite_master
-             SET sql = 'CREATE TABLE _fathomdb_embedder_profiles(profile TEXT PRIMARY KEY, name TEXT NOT NULL, revision TEXT NOT NULL, dimension INTEGER NOT NULL, mean_vec BLOB, chunk_rows INTEGER NOT NULL DEFAULT 256, vector_retention TEXT)'
+             SET sql = 'CREATE TABLE _fathomdb_embedder_profiles(profile TEXT PRIMARY KEY, name TEXT NOT NULL, revision TEXT NOT NULL, dimension INTEGER NOT NULL, mean_vec BLOB, chunk_rows INTEGER NOT NULL DEFAULT 256, quant_mode TEXT NOT NULL DEFAULT ''bin1_f32'', model_blob BLOB, vector_retention TEXT)'
              WHERE type = 'table' AND name = '_fathomdb_embedder_profiles';
              PRAGMA writable_schema = RESET;
              UPDATE _fathomdb_embedder_profiles SET vector_retention = NULL WHERE profile = 'default';",
         )
         .expect("corrupt retention null");
+        let (vr_type, qm): (String, String) = conn
+            .query_row(
+                "SELECT typeof(vector_retention), quant_mode FROM _fathomdb_embedder_profiles WHERE profile = 'default'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .expect("verify vector_retention NULL while quant_mode intact");
+        assert_eq!(vr_type, "null", "vector_retention must genuinely be NULL");
+        assert_eq!(qm, "bin1_f32", "quant_mode must remain intact as bin1_f32");
     }
     assert!(Engine::open_readonly(&bad_null_path).is_err());
     assert!(Engine::open_with_choice_and_config(

@@ -2866,7 +2866,7 @@ fn w65_2_100k_active_1m_superseded_384d_active_only_gdpr_soak() {
     while superseded_total < TARGET_SUPERSEDED {
         let remaining = TARGET_SUPERSEDED - superseded_total;
         let slice_len = remaining.min(active_churn.len());
-        let rev_body = if rev_seq % 2 == 0 { "v0" } else { "v1" };
+        let rev_body = if rev_seq.is_multiple_of(2) { "v0" } else { "v1" };
         let mut w_batch = Vec::with_capacity(WRITE_BATCH);
         for &doc_idx in &active_churn[..slice_len] {
             w_batch.push(node_write(

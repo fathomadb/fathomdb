@@ -266,7 +266,8 @@ stage installed bash src/inspector/tools/run-installed.sh \
   src/inspector/tests/browser/parity-0838.mjs src/inspector/tests/browser/parity-0839.mjs \
   src/inspector/tests/browser/parity-0840.mjs \
   src/inspector/tests/browser/retrieval-lifecycle-0840.mjs \
-  src/inspector/tests/browser/diagnostics-deep-0840.mjs
+  src/inspector/tests/browser/diagnostics-deep-0840.mjs \
+  src/inspector/tests/browser/workspaces-export-0840.mjs
 if [[ "$mode" == "installed-only" ]]; then
   echo 'local-ci PASS installed-only (source gate not run)'
 elif [[ "$mode" == "scoped" ]]; then

@@ -15,6 +15,9 @@ import {
   formatIntegritySectionStatus,
   formatBodyBytesSummary,
   formatStageOverlap,
+  formatBookmarkStatus,
+  formatFilteredExportSummary,
+  dedupeExportHandles,
 } from "/presentation.mjs";
 import { entries, comparisonPage, canonicalCorrespondence } from "/comparison.mjs";
 const BUILD = "__INSPECTOR_BUILD__";
@@ -32,7 +35,133 @@ let pair,
   navigation = 0,
   activeScope = null,
   discoveredScopes = [],
-  maintenanceState = freshMaintenanceState();
+  lastDatabaseIdentity = null,
+  maintenanceState = freshMaintenanceState(),
+  workspaceState = freshWorkspaceState();
+const MAX_SESSION_HISTORY = 50;
+const MAX_SAVED_QUERIES = 64;
+const MAX_BOOKMARKS = 100;
+const WORKSPACE_QUERY_OPS = new Set([
+  "page",
+  "lexical",
+  "serving",
+  "distributions",
+  "lexical_stored_history",
+  "actuation_receipts",
+]);
+function freshWorkspaceState() {
+  return {
+    history: [],
+    savedQueries: [],
+    bookmarks: [],
+    nextId: 1,
+    saveDestination: "",
+    loadPath: "",
+    saveBusy: false,
+    loadBusy: false,
+    revalidateBusy: false,
+    saveResult: null,
+    saveError: null,
+    loadResult: null,
+    loadError: null,
+  };
+}
+function nextWorkspaceId(prefix) {
+  const n = workspaceState.nextId++;
+  return `${prefix}-${n}`;
+}
+function sanitizeWorkspaceLabel(raw, fallback = "item") {
+  const cleaned = String(raw ?? "")
+    .replace(/[\u0000-\u001F\u007F-\u009F]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const base = cleaned || fallback;
+  const enc = new TextEncoder();
+  if (enc.encode(base).length <= 256) return base;
+  let out = "";
+  let used = 0;
+  for (const ch of base) {
+    const chBytes = enc.encode(ch).length;
+    if (used + chBytes > 256) break;
+    out += ch;
+    used += chBytes;
+  }
+  return out.trim() || fallback;
+}
+function boundedExpectedId(value, maxBytes, totalBytesHint = null, allowEmpty = false) {
+  if (typeof value !== "string") return null;
+  if (!allowEmpty && value.length === 0) return null;
+  if (value.includes("\0")) return null;
+  if (totalBytesHint !== null && totalBytesHint !== undefined) {
+    const hinted = Number(totalBytesHint);
+    if (Number.isFinite(hinted) && hinted > maxBytes) return null;
+  }
+  if (new TextEncoder().encode(value).length > maxBytes) return null;
+  return value;
+}
+function formatQueryLabel(req) {
+  if (!req || typeof req !== "object") return "query";
+  if (req.op === "page") {
+    const f = req.filter ?? {};
+    const parts = [req.class ?? "node"];
+    if (f.state) parts.push(`state=${f.state}`);
+    if (f.kind) parts.push(`kind=${f.kind}`);
+    if (f.identity) parts.push(`id=${f.identity}`);
+    if (f.scope !== undefined) parts.push(`scope=${f.scope === "" ? '""' : f.scope}`);
+    return sanitizeWorkspaceLabel(`Browse ${parts.join(" · ")}`, "Browse query");
+  }
+  if (req.op === "lexical") {
+    return sanitizeWorkspaceLabel(`Lexical (${req.route ?? "body"}): ${req.query ?? ""}`, "Lexical query");
+  }
+  if (req.op === "serving") {
+    return sanitizeWorkspaceLabel(`Hybrid serving: ${req.query ?? ""}`, "Hybrid serving query");
+  }
+  if (req.op === "distributions") {
+    return sanitizeWorkspaceLabel(
+      `Distributions (${req.class ?? "node"}${req.kind ? ` · ${req.kind}` : ""})`,
+      "Distributions query",
+    );
+  }
+  if (req.op === "lexical_stored_history") {
+    return sanitizeWorkspaceLabel(
+      `Stored FTS (${req.table ?? "search_index"}${req.query ? `: ${req.query}` : ""})`,
+      "Stored FTS query",
+    );
+  }
+  if (req.op === "actuation_receipts") {
+    return sanitizeWorkspaceLabel(
+      `Actuation receipts${req.outcome ? ` (${req.outcome})` : ""}`,
+      "Actuation receipts query",
+    );
+  }
+  return sanitizeWorkspaceLabel(String(req.op ?? "query"), "query");
+}
+function sanitizePortableQuery(req) {
+  const clean = structuredClone(req);
+  if (clean.op === "actuation_receipts") delete clean.after;
+  return clean;
+}
+function recordQueryHistory(request) {
+  if (!request || !WORKSPACE_QUERY_OPS.has(request.op)) return;
+  const clean = sanitizePortableQuery(request);
+  const serialized = JSON.stringify(clean);
+  if (new TextEncoder().encode(serialized).length > 16384) return;
+  const label = formatQueryLabel(clean);
+  const existingIdx = workspaceState.history.findIndex(
+    (entry) => JSON.stringify(entry.request) === serialized,
+  );
+  if (existingIdx >= 0) workspaceState.history.splice(existingIdx, 1);
+  workspaceState.history.unshift({
+    id: nextWorkspaceId("h"),
+    label,
+    op: clean.op,
+    request: clean,
+    recordedAt: new Date().toISOString(),
+  });
+  if (workspaceState.history.length > MAX_SESSION_HISTORY) {
+    workspaceState.history.length = MAX_SESSION_HISTORY;
+  }
+}
 function freshMaintenanceState() {
   return {
     backup: { destination: "", busy: false, result: null, error: null },
@@ -50,6 +179,12 @@ function freshMaintenanceState() {
 function updateDiscoveredScopes(catalog) {
   if (Array.isArray(catalog?.scopes)) {
     discoveredScopes = catalog.scopes.map((entry) => ({ ...entry }));
+  }
+  if (catalog?.database?.identity) {
+    lastDatabaseIdentity = {
+      id: catalog.database.identity,
+      schema: catalog.database.schema ?? 42,
+    };
   }
 }
 function isMultiScope() {
@@ -173,6 +308,15 @@ function invalidate(message) {
   cacheVersion++;
   for (const item of observations.values()) evict(item.data, item);
   observations.clear();
+  // Scrub cached bookmark previews and handles on visibility drift while preserving structural locators.
+  for (const bm of workspaceState.bookmarks) {
+    bm.record = null;
+    bm.handle = null;
+    bm.changes = [];
+    if (bm.status !== "withheld_or_missing") {
+      bm.status = "needs_revalidate";
+    }
+  }
   if (view) render();
   say(message);
 }
@@ -228,7 +372,9 @@ function forget() {
   view = null;
   activeScope = null;
   discoveredScopes = [];
+  lastDatabaseIdentity = null;
   maintenanceState = freshMaintenanceState();
+  workspaceState = freshWorkspaceState();
   attachmentStatus();
 }
 async function api(request, retain = true, accept = () => true, options = {}) {
@@ -276,6 +422,7 @@ async function api(request, retain = true, accept = () => true, options = {}) {
     throw Object.assign(Error(data.error ?? data.status), { details: data });
   }
   acceptContext(data.context);
+  if (retain) recordQueryHistory(request);
   return retain ? observe(data, request) : data;
 }
 async function validate(current, accept = () => true) {
@@ -331,6 +478,9 @@ async function validate(current, accept = () => true) {
       for (const item of current.data?.items ?? [])
         for (const origin of item.origin?.targets ?? []) handles.add(origin.handle);
       if (current.source?.scope?.origin?.handle) handles.add(current.source.scope.origin.handle);
+    } else if (current?.kind === "workspaces") {
+      for (const bm of workspaceState.bookmarks)
+        if (bm?.handle) handles.add(bm.handle);
     } else if (current?.kind === "page" && current.data?.items) {
       for (const item of current.data.items)
         (item.payload_status === "available" ? handles : metadataHandles).add(item.handle);
@@ -880,7 +1030,9 @@ function render() {
     view?.data?.evicted ||
     view?.dpiData?.evicted ||
     (!view?.data &&
-      !["actuation_receipts", "health", "distributions", "stored_fts"].includes(view?.kind)) ||
+      !["actuation_receipts", "health", "distributions", "stored_fts", "workspaces"].includes(
+        view?.kind,
+      )) ||
     (view?.source?.evicted && !["lexical", "vector"].includes(view.kind))
   ) {
     const panel = el("section", null, { class: "panel" });
@@ -912,6 +1064,7 @@ function render() {
   else if (view.kind === "health") renderHealth();
   else if (view.kind === "distributions") renderDistributions();
   else if (view.kind === "stored_fts") renderStoredFtsHistory();
+  else if (view.kind === "workspaces") renderWorkspaces();
   for(const control of root.querySelectorAll("[data-pin-side]"))control.textContent=`${pins[control.dataset.pinSide].id?"Replace":"Pin"} ${control.dataset.pinPrefix}${control.dataset.pinSide}`;
 }
 function shell() {
@@ -936,6 +1089,7 @@ function shell() {
   nav.append(button("Vector inspection",()=>openVectors()));
   nav.append(el("p","Stored graph and history: open a canonical record.",{class:"muted"}));
   nav.append(button("Compare observations",openComparison));
+  nav.append(button("Workspaces", () => openWorkspaces()));
   for(const side of ["A","B"])if(pins[side].id)nav.append(button(`Unpin ${side}`,()=>unpin(side)));
   layout.append(nav, panel);
   root.append(layout);
@@ -953,7 +1107,13 @@ function maintenanceErrorMessage(code) {
     refused: "Refused by active launch disclosure policy.",
     locked: "Database lock is held by another owner.",
     backup_failed: "Database backup failed.",
-    export_failed: "Logical archive export failed.",
+    export_failed: "Export failed.",
+    database_mismatch: "Workspace file belongs to a different database identity.",
+    invalid_workspace: "Workspace file is invalid, malformed, or violates schema/query rules.",
+    unsupported_schema: "Workspace schema version does not match this Inspector release.",
+    budget_exhausted: "Workspace or export size/work budget was exceeded.",
+    reference_expired: "One or more referenced handles expired; refresh and retry.",
+    unsupported_constraint: "Operation constraint is unsupported for the selected record class.",
     attachment_expired: "Database attachment expired. Select the database again.",
   };
   return (
@@ -1405,17 +1565,17 @@ function renderProjection() {
       ),
     );
 }
-async function page(className, filter, after = "0", sample = false) {
+async function page(className, filter, after = "0", sample = false, limit = 50) {
   const current = view, focus = document.activeElement, token = ++navigation;
   const data = await api({
     op: sample ? "sample" : "page",
     class: className,
     filter,
     after,
-    ...(sample ? {} : { limit: 50 }),
+    ...(sample ? {} : { limit }),
   }, true, () => token === navigation);
   remember(current, focus);
-  view = { kind: "page", data, className, filter, after, sample, selected: null };
+  view = { kind: "page", data, className, filter, after, sample, limit, selected: null };
   render();
 }
 function renderPage() {
@@ -1625,9 +1785,24 @@ function renderPage() {
   if (current.data.scope.continuation)
     panel.append(
       button("Next page", () =>
-        page(current.className, current.filter, current.data.scope.continuation, current.sample),
+        page(current.className, current.filter, current.data.scope.continuation, current.sample, current.limit ?? 50),
       ),
     );
+  renderExportBar(panel, current, {
+    mode: "browse",
+    title: "Export filtered subset",
+    buttonLabel: "Export subset",
+    browseHint:
+      current.after && current.after !== "0"
+        ? "Starting from cursor 0 (full filtered subset) — streams matching records under live D-01 re-evaluation to a new local file (0o600, O_EXCL, max 32 MiB)."
+        : "Streams matching records under live D-01 re-evaluation to a new local file (0o600, O_EXCL, max 32 MiB).",
+    buildSource: () => ({
+      mode: "browse",
+      class: current.className,
+      filter: current.filter ?? {},
+      after: "0",
+    }),
+  });
   scope(panel, current.data);
   const owner = current.data;
   bind(owner, () => {
@@ -1776,6 +1951,13 @@ function renderDetail() {
   if (current.data.record.class === "log")
     buttons.append(button("Copy exact entry ID", () => copyField(current.handle, "entry_id")));
   buttons.append(button("Copy content", () => copyField(current.handle, field)));
+  if (["node", "edge", "current", "log"].includes(current.data.record.class)) {
+    buttons.append(
+      button("Bookmark record", () => addBookmarkFromDetail(current), {
+        "data-testid": "bookmark-record-btn",
+      }),
+    );
+  }
   if (["node", "edge", "attribute"].includes(current.data.record.class))
     buttons.append(button("Indexed text", () => openLexical(current.handle)),button("Stored vectors",()=>openVectors(current.handle)));
   if (["node","edge"].includes(current.data.record.class)) buttons.append(button("Stored graph",()=>openGraph(current.handle)),button("Provenance and history",()=>openInvestigation(current.handle)));
@@ -2391,6 +2573,12 @@ function renderLexical() {
       results.append(card);
     }
     results.append(el("h3","Native query observation"),el("pre",JSON.stringify({request:current.data.request,...current.data.query_context},null,2),{class:"query-context"}),el("h3","Later policy, origin and index observation"),el("pre",JSON.stringify({context:current.data.context,metadata:current.data.metadata,admission:current.data.admission},null,2)));
+    renderExportBar(results, current, {
+      mode: "handles",
+      title: "Export lexical query results",
+      buttonLabel: "Export results",
+      getHandles: () => dedupeExportHandles(current.data?.items ?? [], 500),
+    });
     panel.insertBefore(results,indexed);
     scope(panel,current.data);
   }
@@ -2617,6 +2805,19 @@ function renderVector(){
   if(current.lastRequest&&(current.lastRequest.op==="neighborhood"||current.lastRequest.op==="serving"))pinControls(panel,current,current.data);
   if(current.lastRequest?.op==="vector_stage_compare"){
     renderVectorStageCompare(panel,current.data,execute);
+    renderExportBar(panel, current, {
+      mode: "handles",
+      title: "Export vector comparison results",
+      buttonLabel: "Export results",
+      getHandles: () =>
+        dedupeExportHandles(
+          [
+            ...(current.data?.exact_neighbors ?? []),
+            ...(current.data?.binary_shortlist ?? []),
+          ],
+          500,
+        ),
+    });
   }else if(current.lastRequest?.op==="neighborhood"){
     const data=current.data,results=el("section",null,{class:"vector-results","aria-label":"Stored L2 neighborhood"});results.append(el("h3","Stored L2 neighborhood"),el("p","Stored uncentered f32 L2 distance · lower is nearer · nearest within the compared population"));
     const maximum=Math.max(1,...data.items.map(item=>Number(item.distance)));
@@ -2624,6 +2825,12 @@ function renderVector(){
       card.append(el("h4",name),el("p",`Rank ${item.rank} · Distance: ${item.distance}`),el("meter",item.distance,{min:0,max:maximum,value:item.distance,"aria-label":`Stored L2 distance to ${name}: ${item.distance}`}));vectorOrigins(card,item);results.append(card);
     }
     if(!data.items.length)results.append(el("p","No policy-visible compatible vector was compared in this window."));
+    renderExportBar(results, current, {
+      mode: "handles",
+      title: "Export vector neighborhood results",
+      buttonLabel: "Export results",
+      getHandles: () => dedupeExportHandles(data.items ?? [], 500),
+    });
     results.append(el("pre",JSON.stringify({request:data.request,seed:data.seed,scope:data.scope,context:data.context},null,2),{class:"vector-context"}));panel.append(results);
   }else if(current.lastRequest?.op==="serving"){
     const data=current.data,results=el("section",null,{class:"serving-results","aria-label":"Native hybrid results"});results.append(el("h3","Native hybrid results"),el("p",`${data.scope.score_family} · native scores higher is better · dense stage distances ${data.scope.dense_stage_distances}`));
@@ -2677,6 +2884,12 @@ function renderVector(){
       card.append(button("Copy observed result payload",()=>copyLexical(current,item.payload.text)));vectorOrigins(card,item);results.append(card);
     }
     if(!data.items.length)results.append(el("p","No native result returned within this query's limits and disclosure policy."));
+    renderExportBar(results, current, {
+      mode: "handles",
+      title: "Export hybrid search results",
+      buttonLabel: "Export results",
+      getHandles: () => dedupeExportHandles(data.items ?? [], 500),
+    });
     results.append(el("pre",JSON.stringify({request:data.request,query_context:data.query_context,scope:data.scope,context:data.context},null,2),{class:"serving-context"}));panel.append(results);
   }
   scope(panel,current.data);
@@ -4580,6 +4793,12 @@ function renderStoredFtsHistory() {
         ),
       );
     }
+    renderExportBar(panel, current, {
+      mode: "handles",
+      title: "Export stored FTS results",
+      buttonLabel: "Export results",
+      getHandles: () => dedupeExportHandles(data.items ?? [], 500),
+    });
     scope(panel, data);
     bind(data, () => {
       if (current.data !== data) return;
@@ -4588,4 +4807,880 @@ function renderStoredFtsHistory() {
       if (view === current) queueMicrotask(() => { if (view === current) render(); });
     });
   }
+}
+
+function renderExportBar(parent, current, config) {
+  if (!current.exportState) {
+    current.exportState = {
+      destination: "",
+      format: "ndjson",
+      include_body_preview: false,
+      max_rows: "1000",
+      busy: false,
+      result: null,
+      error: null,
+    };
+  }
+  const st = current.exportState;
+  const handles = config.mode === "handles" ? config.getHandles() : null;
+  const bar = el("section", null, {
+    class: "export-bar",
+    "aria-label": config.title,
+    "data-testid": "filtered-export-bar",
+  });
+  bar.append(
+    el("h3", config.title),
+    el(
+      "p",
+      config.mode === "browse"
+        ? (config.browseHint ??
+          "Streams matching records under live D-01 re-evaluation to a new local file (0o600, O_EXCL, max 32 MiB).")
+        : `Exports up to ${handles.length} deduplicated origin handle${handles.length === 1 ? "" : "s"} (cap 500) under per-handle D-01 re-evaluation to a new local file (0o600, O_EXCL).`,
+      { class: "muted" },
+    ),
+  );
+  const form = el("form", null, { class: "export-bar-controls" });
+  const [destLbl, destInp] = labelInput("Export subset destination path", st.destination);
+  destInp.placeholder = "/abs/path/to/export.ndjson";
+  destInp.addEventListener("input", () => {
+    st.destination = destInp.value;
+  });
+  const fmtLbl = el("label", "Export subset format");
+  const fmtSel = el("select", null, { "aria-label": "Export subset format" });
+  for (const [val, txt] of [
+    ["ndjson", "NDJSON (.ndjson)"],
+    ["json", "JSON (.json)"],
+    ["csv", "CSV (RFC 4180, formula-safe)"],
+  ]) {
+    fmtSel.append(el("option", txt, { value: val }));
+  }
+  fmtSel.value = st.format;
+  fmtSel.addEventListener("change", () => {
+    st.format = fmtSel.value;
+  });
+  fmtLbl.append(fmtSel);
+
+  let maxInp = null;
+  if (config.mode === "browse") {
+    const [mLbl, mInp] = labelInput("Export max rows (1–10000)", st.max_rows);
+    mInp.type = "number";
+    mInp.min = "1";
+    mInp.max = "10000";
+    mInp.addEventListener("input", () => {
+      st.max_rows = mInp.value;
+    });
+    maxInp = mInp;
+    form.append(destLbl, fmtLbl, mLbl);
+  } else {
+    form.append(destLbl, fmtLbl);
+  }
+
+  const previewRow = el("label", null, { class: "checkbox-row" });
+  const previewBox = el("input", null, {
+    type: "checkbox",
+    "aria-label": "Include body preview (max 4096 B)",
+  });
+  previewBox.checked = !!st.include_body_preview;
+  previewBox.addEventListener("change", () => {
+    st.include_body_preview = previewBox.checked;
+  });
+  previewRow.append(previewBox, el("span", "Include body preview (max 4096 B)"));
+
+  const submitBtn = el("button", st.busy ? "Exporting…" : config.buttonLabel, {
+    type: "submit",
+    class: "primary",
+    "data-testid": "filtered-export-submit",
+  });
+  submitBtn.disabled = st.busy || (config.mode === "handles" && handles.length === 0);
+
+  const statusBox = el("div", null, {
+    class: "action-result",
+    role: "status",
+    "aria-label": "Filtered export result",
+    "data-testid": "filtered-export-status",
+  });
+  function drawExportStatus() {
+    statusBox.replaceChildren();
+    if (st.busy) {
+      statusBox.append(el("p", "Running bounded filtered export…", { class: "muted" }));
+      return;
+    }
+    if (st.error) {
+      statusBox.append(el("p", st.error, { class: "action-error" }));
+      return;
+    }
+    if (st.result) {
+      statusBox.append(
+        el("p", formatFilteredExportSummary(st.result), {
+          class: st.result.status === "complete" ? "action-ok" : "warning",
+        }),
+      );
+    }
+  }
+  drawExportStatus();
+
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    run(async () => {
+      if (st.busy) return;
+      const dest = destInp.value.trim();
+      if (!dest) {
+        st.error = "Enter an absolute destination path (existing files will not be overwritten).";
+        st.result = null;
+        drawExportStatus();
+        return;
+      }
+      let maxRows = 1000;
+      if (maxInp) {
+        const parsed = parseBoundedInt(maxInp.value, 1, 10000, 1000, "Export max rows");
+        if (!parsed.ok) {
+          st.error = parsed.message;
+          st.result = null;
+          drawExportStatus();
+          return;
+        }
+        maxRows = parsed.value;
+      }
+      const source =
+        config.mode === "browse"
+          ? config.buildSource()
+          : { mode: "handles", handles: config.getHandles() };
+      if (source.mode === "handles" && source.handles.length === 0) {
+        st.error = "No policy-visible handles available to export.";
+        st.result = null;
+        drawExportStatus();
+        return;
+      }
+      const req = {
+        op: "filtered_export",
+        destination: dest,
+        format: fmtSel.value,
+        source,
+        include_body_preview: !!previewBox.checked,
+        ...(config.mode === "browse" ? { max_rows: maxRows } : {}),
+      };
+      const at = epoch;
+      st.busy = true;
+      st.error = null;
+      st.result = null;
+      submitBtn.disabled = true;
+      submitBtn.textContent = "Exporting…";
+      drawExportStatus();
+      try {
+        const data = await api(req, false, () => at === epoch, {
+          preserveViewOnFailure: true,
+        });
+        if (at !== epoch) return;
+        st.result = data;
+        st.error = null;
+        say(formatFilteredExportSummary(data));
+      } catch (error) {
+        if (error.silent || at !== epoch) return;
+        st.result = null;
+        st.error = maintenanceErrorMessage(error.message);
+      } finally {
+        st.busy = false;
+        if (submitBtn.isConnected) {
+          submitBtn.disabled = config.mode === "handles" && config.getHandles().length === 0;
+          submitBtn.textContent = config.buttonLabel;
+        }
+        if (statusBox.isConnected) drawExportStatus();
+      }
+    });
+  });
+
+  const actionsDiv = el("div", null, { class: "actions" });
+  actionsDiv.append(submitBtn);
+  form.append(previewRow, actionsDiv);
+  bar.append(form, statusBox);
+  parent.append(bar);
+}
+
+function addBookmarkFromDetail(current) {
+  const rec = current?.data?.record;
+  if (!rec || !["node", "edge", "current", "log"].includes(rec.class)) return;
+  const keyScope = rec.scope ?? "";
+  const keyEntry = rec.class === "log" ? String(rec.entry_id ?? "") : null;
+  const fallbackLabel = `${rec.class} cursor ${rec.write_cursor}`;
+  const rawLabel =
+    rec.logical_id ??
+    (rec.collection_name
+      ? `${rec.collection_name}/${rec.record_key ?? rec.write_cursor}`
+      : fallbackLabel);
+  const label = sanitizeWorkspaceLabel(rawLabel, fallbackLabel);
+  const existing = workspaceState.bookmarks.find(
+    (b) =>
+      b.class === rec.class &&
+      b.scope === keyScope &&
+      b.write_cursor === String(rec.write_cursor) &&
+      (b.entry_id ?? null) === keyEntry,
+  );
+  const compactRecord = {
+    class: rec.class,
+    scope: keyScope,
+    write_cursor: String(rec.write_cursor),
+    entry_id: keyEntry,
+    kind: rec.kind ?? null,
+    logical_id: rec.logical_id ?? null,
+    revision_id: rec.revision_id ?? null,
+    state: rec.state ?? null,
+    collection_name: rec.collection_name ?? null,
+    record_key: rec.record_key ?? null,
+  };
+  if (existing) {
+    existing.label = label;
+    existing.handle = current.handle;
+    existing.record = compactRecord;
+    existing.status = "valid";
+    existing.changes = [];
+    say(`Updated bookmark "${label}" in this session (memory only).`);
+    return;
+  }
+  if (workspaceState.bookmarks.length >= MAX_BOOKMARKS) {
+    say(`Bookmark limit (${MAX_BOOKMARKS}) reached; remove a bookmark first.`);
+    return;
+  }
+  const canonical = rec.class === "node" || rec.class === "edge";
+  const expectedRevisionId = canonical
+    ? boundedExpectedId(rec.revision_id, 256, rec.revision_id_bytes, false)
+    : null;
+  const expectedLogicalId =
+    canonical && !rec.logical_id_truncated
+      ? boundedExpectedId(rec.logical_id, 4096, rec.logical_id_bytes, true)
+      : null;
+  workspaceState.bookmarks.push({
+    id: nextWorkspaceId("bm"),
+    label,
+    class: rec.class,
+    scope: keyScope,
+    write_cursor: String(rec.write_cursor),
+    entry_id: keyEntry,
+    expected_revision_id: expectedRevisionId,
+    expected_logical_id: expectedLogicalId,
+    expected_state: rec.class === "node" ? (rec.state ?? null) : null,
+    expected_superseded:
+      canonical ? rec.superseded_at !== null && rec.superseded_at !== undefined : null,
+    status: "valid",
+    changes: [],
+    handle: current.handle,
+    record: compactRecord,
+  });
+  say(`Bookmarked "${label}" in this session (memory only; save workspace file to persist).`);
+}
+
+function promoteHistoryToSaved(entry) {
+  const serialized = JSON.stringify(entry.request);
+  if (workspaceState.savedQueries.some((q) => JSON.stringify(q.request) === serialized)) {
+    say(`Query "${entry.label}" is already saved.`);
+    return;
+  }
+  if (workspaceState.savedQueries.length >= MAX_SAVED_QUERIES) {
+    say(`Saved query limit (${MAX_SAVED_QUERIES}) reached; remove a saved query first.`);
+    return;
+  }
+  workspaceState.savedQueries.push({
+    id: nextWorkspaceId("q"),
+    label: entry.label,
+    op: entry.op,
+    request: sanitizePortableQuery(entry.request),
+  });
+  say(`Saved query "${entry.label}" (memory only; save workspace file to persist).`);
+  if (view?.kind === "workspaces") render();
+}
+
+async function reRunSavedQuery(entry) {
+  const req = entry?.request;
+  if (!req || !WORKSPACE_QUERY_OPS.has(req.op)) return;
+  if (req.op === "page") {
+    await page(req.class ?? "node", req.filter ?? {}, req.after ?? "0", false, req.limit ?? 50);
+    return;
+  }
+  if (req.op === "actuation_receipts") {
+    await openActuationReceipts({
+      scope: req.scope ?? null,
+      outcome: req.outcome ?? null,
+      limit: req.limit ?? 50,
+    });
+    return;
+  }
+  if (req.op === "distributions") {
+    const current = view, focus = document.activeElement;
+    const next = {
+      kind: "distributions",
+      distClass: req.class ?? "node",
+      distScope: req.scope ?? null,
+      distKind: req.kind ?? "",
+      distPropKey: req.property_key ?? "",
+      distMaxRows: String(req.max_rows ?? 10000),
+      data: null,
+      feedback: null,
+    };
+    remember(current, focus);
+    view = next;
+    await runDistributions(next);
+    return;
+  }
+  if (req.op === "lexical_stored_history") {
+    const current = view, focus = document.activeElement;
+    const next = {
+      kind: "stored_fts",
+      table: req.table ?? "search_index",
+      query: req.query ?? "",
+      ftsScope: req.scope ?? null,
+      lifecycle: req.lifecycle ?? "all",
+      after: String(req.after ?? "0"),
+      limitDraft: String(req.limit ?? 25),
+      data: null,
+      feedback: null,
+    };
+    remember(current, focus);
+    view = next;
+    await runStoredFts(next, next.after);
+    return;
+  }
+  if (req.op === "lexical") {
+    const current = view, focus = document.activeElement, token = ++navigation;
+    const declarations = await api({ op: "catalog" }, true, () => token === navigation);
+    updateDiscoveredScopes(declarations);
+    const data = await api(req, true, () => token === navigation);
+    remember(current, focus);
+    const { op: _op, ...rawRest } = structuredClone(req);
+    const rest = {
+      route: rawRest.route ?? "body",
+      query: rawRest.query ?? "",
+      property: rawRest.property ?? null,
+      filter: rawRest.filter && typeof rawRest.filter === "object" ? rawRest.filter : {},
+      view: rawRest.view && typeof rawRest.view === "object" ? rawRest.view : {},
+      ...(rawRest.scope !== undefined ? { scope: rawRest.scope } : {}),
+      ...(rawRest.collapse ? { collapse: rawRest.collapse } : {}),
+      limit: rawRest.limit ?? 20,
+    };
+    view = {
+      kind: "lexical",
+      handle: null,
+      source: declarations,
+      declarations,
+      data,
+      request: rest,
+      queryFeedback: null,
+    };
+    render();
+    return;
+  }
+  if (req.op === "serving") {
+    const current = view, focus = document.activeElement, token = ++navigation;
+    const source = await api({ op: "catalog" }, true, () => token === navigation);
+    updateDiscoveredScopes(source);
+    const data = await api(req, true, () => token === navigation);
+    remember(current, focus);
+    const srvFilter =
+      req.filter && typeof req.filter === "object" ? structuredClone(req.filter) : {};
+    const preds =
+      Array.isArray(req.property_predicates) && req.property_predicates.length
+        ? req.property_predicates
+        : Array.isArray(srvFilter.property_predicates) && srvFilter.property_predicates.length
+          ? srvFilter.property_predicates
+          : [];
+    delete srvFilter.property_predicates;
+    const srvView = req.view && typeof req.view === "object" ? structuredClone(req.view) : {};
+    const graphOpts =
+      req.graph_options && typeof req.graph_options === "object" ? req.graph_options : null;
+    view = {
+      kind: "vector",
+      handle: null,
+      source,
+      data,
+      lastRequest: structuredClone(req),
+      nativeQuery: req.query ?? "",
+      servingScope: req.scope ?? null,
+      servingLimit: req.limit ?? 10,
+      servingPredicatesDraft: preds.length ? JSON.stringify(preds) : "",
+      servingUseGraphArm: !!req.use_graph_arm,
+      servingCollapseByDraft: req.collapse?.collapse_by ?? "",
+      servingMaxPerGroupDraft: String(req.collapse?.max_per_group ?? 1),
+      servingFilter: srvFilter,
+      servingView: srvView,
+      servingGraphSeed: graphOpts?.graph_seed ?? "graph_fts",
+      servingGraphSeedK: String(graphOpts?.graph_seed_k ?? 10),
+      servingGraphEdgeKinds: Array.isArray(graphOpts?.graph_edge_kinds)
+        ? graphOpts.graph_edge_kinds.join(", ")
+        : "",
+      servingGraphEdgePredicatesDraft:
+        Array.isArray(graphOpts?.graph_edge_predicates) && graphOpts.graph_edge_predicates.length
+          ? JSON.stringify(graphOpts.graph_edge_predicates)
+          : "",
+      servingIncludeSnippets: !!req.include_snippets,
+      servingIncludeHints: !!req.include_hints,
+      servingFeedback: null,
+    };
+    render();
+  }
+}
+
+async function saveWorkspaceFile() {
+  if (workspaceState.saveBusy) return;
+  const dest = workspaceState.saveDestination.trim();
+  if (!dest) {
+    workspaceState.saveError = "Enter an absolute destination path for the workspace JSON file.";
+    workspaceState.saveResult = null;
+    if (view?.kind === "workspaces") render();
+    return;
+  }
+  const liveBookmarks = workspaceState.bookmarks.filter((b) => typeof b.handle === "string" && b.handle);
+  const skippedCount = workspaceState.bookmarks.length - liveBookmarks.length;
+  const at = epoch;
+  workspaceState.saveBusy = true;
+  workspaceState.saveError = null;
+  workspaceState.saveResult = null;
+  if (view?.kind === "workspaces") render();
+  try {
+    const data = await api(
+      {
+        op: "workspace_save",
+        destination: dest,
+        saved_queries: workspaceState.savedQueries.map((q) => ({
+          id: q.id,
+          label: q.label,
+          op: q.op,
+          request: sanitizePortableQuery(q.request),
+        })),
+        bookmarks: liveBookmarks.map((b) => ({
+          id: b.id,
+          label: b.label,
+          handle: b.handle,
+        })),
+      },
+      false,
+      () => at === epoch,
+      { preserveViewOnFailure: true },
+    );
+    if (at !== epoch) return;
+    workspaceState.saveResult = { ...data, skippedCount };
+    workspaceState.saveError = null;
+    say(`Saved workspace to ${data.path}.`);
+  } catch (error) {
+    if (error.silent || at !== epoch) return;
+    workspaceState.saveResult = null;
+    workspaceState.saveError = maintenanceErrorMessage(error.message);
+  } finally {
+    workspaceState.saveBusy = false;
+    if (view?.kind === "workspaces") render();
+  }
+}
+
+function applyValidatedWorkspace(data, sourceLabel) {
+  workspaceState.savedQueries = (data.saved_queries ?? []).map((q) => ({
+    id: q.id,
+    label: q.label,
+    op: q.op,
+    request: sanitizePortableQuery(q.request),
+  }));
+  workspaceState.bookmarks = (data.bookmarks ?? []).map((b) => ({
+    id: b.id,
+    label: b.label,
+    class: b.class,
+    scope: b.scope,
+    write_cursor: b.write_cursor,
+    entry_id: b.entry_id ?? null,
+    expected_revision_id: b.expected_revision_id ?? null,
+    expected_logical_id: b.expected_logical_id ?? null,
+    expected_state: b.expected_state ?? null,
+    expected_superseded: b.expected_superseded ?? null,
+    status: b.status,
+    changes: Array.isArray(b.changes) ? [...b.changes] : [],
+    handle: b.handle ?? null,
+    record: b.record ?? null,
+  }));
+  workspaceState.loadResult = { ...data, sourceLabel };
+  workspaceState.loadError = null;
+}
+
+async function loadWorkspaceFile() {
+  if (workspaceState.loadBusy) return;
+  const path = workspaceState.loadPath.trim();
+  if (!path) {
+    workspaceState.loadError = "Enter an absolute path to a saved workspace JSON file.";
+    workspaceState.loadResult = null;
+    if (view?.kind === "workspaces") render();
+    return;
+  }
+  const at = epoch;
+  workspaceState.loadBusy = true;
+  workspaceState.loadError = null;
+  workspaceState.loadResult = null;
+  if (view?.kind === "workspaces") render();
+  try {
+    const data = await api(
+      { op: "workspace_load", path },
+      false,
+      () => at === epoch,
+      { preserveViewOnFailure: true },
+    );
+    if (at !== epoch) return;
+    applyValidatedWorkspace(data, path);
+    say(
+      `Loaded workspace (${data.summary?.valid ?? 0} valid, ${data.summary?.changed ?? 0} changed, ${data.summary?.withheld_or_missing ?? 0} withheld/missing).`,
+    );
+  } catch (error) {
+    if (error.silent || at !== epoch) return;
+    workspaceState.loadResult = null;
+    workspaceState.loadError = maintenanceErrorMessage(error.message);
+  } finally {
+    workspaceState.loadBusy = false;
+    if (view?.kind === "workspaces") render();
+  }
+}
+
+async function revalidateWorkspaceBookmarks() {
+  if (workspaceState.revalidateBusy) return;
+  const at = epoch;
+  workspaceState.revalidateBusy = true;
+  workspaceState.loadError = null;
+  if (view?.kind === "workspaces") render();
+  try {
+    if (!lastDatabaseIdentity) {
+      const cat = await api({ op: "catalog" }, false, () => at === epoch, {
+        preserveViewOnFailure: true,
+      });
+      if (at !== epoch) return;
+      updateDiscoveredScopes(cat);
+    }
+    const payload = {
+      format: "fathomdb-inspector-workspace-v1",
+      version: 1,
+      database_id: lastDatabaseIdentity?.id ?? "",
+      schema_version: lastDatabaseIdentity?.schema ?? 42,
+      saved_at_epoch_ms: String(Date.now()),
+      saved_policy: pair?.policy ?? {
+        no_show_inactive: false,
+        show_erased: false,
+        show_payloads: false,
+      },
+      saved_queries: workspaceState.savedQueries.map((q) => ({
+        id: q.id,
+        label: sanitizeWorkspaceLabel(q.label, "query"),
+        op: q.op,
+        request: sanitizePortableQuery(q.request),
+      })),
+      bookmarks: workspaceState.bookmarks.map((b) => {
+        const canonical = b.class === "node" || b.class === "edge";
+        return {
+          id: b.id,
+          label: sanitizeWorkspaceLabel(b.label, `${b.class} cursor ${b.write_cursor}`),
+          class: b.class,
+          write_cursor: b.write_cursor,
+          entry_id: b.class === "log" ? (b.entry_id ?? null) : null,
+          scope: b.scope ?? "",
+          expected_revision_id: canonical
+            ? boundedExpectedId(b.expected_revision_id, 256, null, false)
+            : null,
+          expected_logical_id: canonical
+            ? boundedExpectedId(b.expected_logical_id, 4096, null, true)
+            : null,
+          expected_state: b.class === "node" ? (b.expected_state ?? null) : null,
+          expected_superseded: canonical ? (b.expected_superseded ?? null) : null,
+        };
+      }),
+    };
+    const data = await api(
+      { op: "workspace_validate", workspace: payload },
+      false,
+      () => at === epoch,
+      { preserveViewOnFailure: true },
+    );
+    if (at !== epoch) return;
+    applyValidatedWorkspace(data, "Live re-validation");
+    say(
+      `Re-validated bookmarks (${data.summary?.valid ?? 0} valid, ${data.summary?.changed ?? 0} changed, ${data.summary?.withheld_or_missing ?? 0} withheld/missing).`,
+    );
+  } catch (error) {
+    if (error.silent || at !== epoch) return;
+    workspaceState.loadError = maintenanceErrorMessage(error.message);
+  } finally {
+    workspaceState.revalidateBusy = false;
+    if (view?.kind === "workspaces") render();
+  }
+}
+
+async function openWorkspaces(pushHistory = true) {
+  const current = view, focus = document.activeElement;
+  if (pushHistory && current && current.kind !== "workspaces") remember(current, focus);
+  view = { kind: "workspaces", data: null };
+  render();
+}
+
+function renderWorkspaces() {
+  const current = view, { panel } = shell();
+  current.workspace = panel;
+  panel.append(
+    el("h2", "Investigation workspaces"),
+    el(
+      "p",
+      "In-session history, saved queries, and bookmarks live strictly in page memory (zero persistent browser storage). Save an explicit workspace JSON file to persist across sessions; active launch policy always governs restore.",
+      { class: "muted", "data-testid": "workspaces-banner" },
+    ),
+  );
+
+  // Save & Load cards
+  const grid = el("div", null, { class: "workspace-grid" });
+
+  // Save card
+  const saveCard = el("section", null, { class: "workspace-card", "aria-label": "Save workspace file" });
+  saveCard.append(el("h3", "Save workspace file"));
+  const saveForm = el("form");
+  const [saveLbl, saveInp] = labelInput("Workspace save path", workspaceState.saveDestination);
+  saveInp.placeholder = "/abs/path/to/workspace.json";
+  saveInp.addEventListener("input", () => {
+    workspaceState.saveDestination = saveInp.value;
+  });
+  const saveBtn = el("button", workspaceState.saveBusy ? "Saving…" : "Save workspace file", {
+    type: "submit",
+    class: "primary",
+    "data-testid": "workspace-save-btn",
+  });
+  saveBtn.disabled = workspaceState.saveBusy;
+  saveForm.append(saveLbl, el("div", null, { class: "actions" }));
+  saveForm.querySelector(".actions").append(saveBtn);
+  saveForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    run(() => saveWorkspaceFile());
+  });
+  const saveStatus = el("div", null, {
+    class: "action-result",
+    role: "status",
+    "aria-label": "Workspace save result",
+    "data-testid": "workspace-save-status",
+  });
+  if (workspaceState.saveError) {
+    saveStatus.append(el("p", workspaceState.saveError, { class: "action-error" }));
+  } else if (workspaceState.saveResult) {
+    const r = workspaceState.saveResult;
+    const skippedNote =
+      r.skippedCount > 0
+        ? ` (${r.skippedCount} bookmark${r.skippedCount === 1 ? "" : "s"} without a live handle omitted)`
+        : "";
+    saveStatus.append(
+      el(
+        "p",
+        `Saved workspace (${r.bookmarks_count} bookmark${r.bookmarks_count === 1 ? "" : "s"}, ${r.saved_queries_count} saved quer${r.saved_queries_count === 1 ? "y" : "ies"}, ${formatBytes(Number(r.bytes_written ?? 0))})${skippedNote} -> ${r.path}`,
+        { class: "action-ok" },
+      ),
+    );
+  }
+  saveCard.append(saveForm, saveStatus);
+
+  // Load & Re-validate card
+  const loadCard = el("section", null, { class: "workspace-card", "aria-label": "Load workspace file" });
+  loadCard.append(el("h3", "Load workspace file"));
+  const loadForm = el("form");
+  const [loadLbl, loadInp] = labelInput("Workspace file path", workspaceState.loadPath);
+  loadInp.placeholder = "/abs/path/to/workspace.json";
+  loadInp.addEventListener("input", () => {
+    workspaceState.loadPath = loadInp.value;
+  });
+  const loadBtn = el("button", workspaceState.loadBusy ? "Loading…" : "Load workspace file", {
+    type: "submit",
+    class: "primary",
+    "data-testid": "workspace-load-btn",
+  });
+  loadBtn.disabled = workspaceState.loadBusy;
+  const loadActions = el("div", null, { class: "actions" });
+  loadActions.append(loadBtn);
+  if (workspaceState.bookmarks.length > 0) {
+    const revalBtn = button(
+      workspaceState.revalidateBusy ? "Re-validating…" : "Re-validate bookmarks",
+      () => revalidateWorkspaceBookmarks(),
+      { "data-testid": "workspace-revalidate-btn" },
+    );
+    revalBtn.disabled = workspaceState.revalidateBusy;
+    loadActions.append(revalBtn);
+  }
+  loadForm.append(loadLbl, loadActions);
+  loadForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    run(() => loadWorkspaceFile());
+  });
+  const loadStatus = el("div", null, {
+    class: "action-result",
+    role: "status",
+    "aria-label": "Workspace load result",
+    "data-testid": "workspace-load-status",
+  });
+  if (workspaceState.loadError) {
+    loadStatus.append(el("p", workspaceState.loadError, { class: "action-error" }));
+  } else if (workspaceState.loadResult) {
+    const r = workspaceState.loadResult;
+    const s = r.summary ?? {};
+    loadStatus.append(
+      el(
+        "p",
+        `Restored (${r.sourceLabel}): ${s.valid ?? 0} valid, ${s.changed ?? 0} changed, ${s.withheld_or_missing ?? 0} withheld/missing · ${s.saved_queries ?? 0} saved queries`,
+        { class: "action-ok" },
+      ),
+    );
+    if (r.policy_differs) {
+      loadStatus.append(
+        el(
+          "p",
+          "Active disclosure policy differs from the saved workspace policy; active launch policy governs restore.",
+          { class: "warning" },
+        ),
+      );
+    }
+  }
+  loadCard.append(loadForm, loadStatus);
+
+  grid.append(saveCard, loadCard);
+  panel.append(grid);
+
+  // Bookmarks section
+  const bmSection = el("section", null, {
+    "aria-label": "Workspace bookmarks",
+    "data-testid": "workspace-bookmarks",
+  });
+  bmSection.append(el("h3", `Bookmarks (${workspaceState.bookmarks.length} / ${MAX_BOOKMARKS})`));
+  if (!workspaceState.bookmarks.length) {
+    bmSection.append(
+      el("p", "No bookmarks yet. Open any canonical or operational record and click Bookmark record.", {
+        class: "muted",
+      }),
+    );
+  } else {
+    for (const bm of workspaceState.bookmarks) {
+      const card = el("article", null, {
+        class: "workspace-item",
+        "data-testid": "workspace-bookmark-item",
+      });
+      const hdr = el("div", null, { class: "workspace-item-header" });
+      hdr.append(el("h4", bm.label));
+      const badgeClass =
+        bm.status === "valid"
+          ? "badge badge-valid"
+          : bm.status === "changed"
+            ? "badge badge-changed"
+            : bm.status === "withheld_or_missing"
+              ? "badge badge-withheld"
+              : "badge badge-revalidate";
+      hdr.append(
+        el("span", formatBookmarkStatus(bm.status), {
+          class: badgeClass,
+          "data-testid": "bookmark-status",
+        }),
+        el(
+          "span",
+          `${bm.class} · cursor ${bm.write_cursor}${bm.entry_id ? ` · entry ${bm.entry_id}` : ""} · scope ${bm.scope === "" ? '""' : bm.scope}`,
+          { class: "badge" },
+        ),
+      );
+      card.append(hdr);
+      if (bm.status === "changed" && bm.changes?.length) {
+        card.append(
+          el("p", `Detected drift: ${bm.changes.join(", ")}`, {
+            class: "warning",
+            "data-testid": "bookmark-changes",
+          }),
+        );
+      } else if (bm.status === "needs_revalidate") {
+        card.append(
+          el("p", "Observation changed; cached preview cleared. Click Re-validate bookmarks or reload workspace.", {
+            class: "muted",
+          }),
+        );
+      } else if (bm.status === "withheld_or_missing") {
+        card.append(
+          el("p", "Record is withheld under active disclosure policy or no longer present at this locator.", {
+            class: "muted",
+          }),
+        );
+      }
+      const rowActions = el("div", null, { class: "actions" });
+      if (bm.handle) {
+        rowActions.append(button(`Open ${bm.label}`, () => openDetail(bm.handle)));
+      }
+      rowActions.append(
+        button(`Remove bookmark ${bm.label}`, () => {
+          workspaceState.bookmarks = workspaceState.bookmarks.filter((x) => x.id !== bm.id);
+          render();
+        }),
+      );
+      card.append(rowActions);
+      bmSection.append(card);
+    }
+  }
+  panel.append(bmSection);
+
+  // Saved Queries section
+  const sqSection = el("section", null, {
+    "aria-label": "Saved queries",
+    "data-testid": "workspace-saved-queries",
+  });
+  sqSection.append(
+    el("h3", `Saved queries (${workspaceState.savedQueries.length} / ${MAX_SAVED_QUERIES})`),
+  );
+  if (!workspaceState.savedQueries.length) {
+    sqSection.append(
+      el("p", "No saved queries yet. Save any entry from Session Query History below.", {
+        class: "muted",
+      }),
+    );
+  } else {
+    for (const q of workspaceState.savedQueries) {
+      const card = el("article", null, {
+        class: "workspace-item",
+        "data-testid": "workspace-saved-query-item",
+      });
+      const hdr = el("div", null, { class: "workspace-item-header" });
+      hdr.append(el("h4", q.label), el("span", q.op, { class: "badge" }));
+      card.append(hdr);
+      const rowActions = el("div", null, { class: "actions" });
+      rowActions.append(
+        button(`Re-run ${q.label}`, () => reRunSavedQuery(q), {
+          "data-testid": "saved-query-rerun-btn",
+        }),
+        button(`Remove query ${q.label}`, () => {
+          workspaceState.savedQueries = workspaceState.savedQueries.filter((x) => x.id !== q.id);
+          render();
+        }),
+      );
+      card.append(rowActions);
+      sqSection.append(card);
+    }
+  }
+  panel.append(sqSection);
+
+  // Session Query History section
+  const histSection = el("section", null, {
+    "aria-label": "Session query history",
+    "data-testid": "workspace-history",
+  });
+  histSection.append(
+    el("h3", `Session query history (${workspaceState.history.length} / ${MAX_SESSION_HISTORY})`),
+  );
+  if (!workspaceState.history.length) {
+    histSection.append(
+      el("p", "Run a browse, lexical, hybrid serving, distributions, stored FTS, or receipts query to record history.", {
+        class: "muted",
+      }),
+    );
+  } else {
+    for (const h of workspaceState.history) {
+      const card = el("article", null, {
+        class: "workspace-item",
+        "data-testid": "workspace-history-item",
+      });
+      const hdr = el("div", null, { class: "workspace-item-header" });
+      hdr.append(el("h4", h.label), el("span", h.op, { class: "badge" }));
+      card.append(hdr);
+      const rowActions = el("div", null, { class: "actions" });
+      rowActions.append(
+        button(`Save query ${h.label}`, () => promoteHistoryToSaved(h), {
+          "data-testid": "history-save-query-btn",
+        }),
+        button(`Run again ${h.label}`, () => reRunSavedQuery(h)),
+      );
+      card.append(rowActions);
+      histSection.append(card);
+    }
+  }
+  panel.append(histSection);
 }

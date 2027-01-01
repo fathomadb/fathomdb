@@ -275,7 +275,7 @@ pub(crate) fn validate_filter_and_view(
 }
 
 impl Query {
-    fn inputs(&self) -> Result<(Option<SearchFilter>, ReadView), &'static str> {
+    pub(crate) fn inputs(&self) -> Result<(Option<SearchFilter>, ReadView), &'static str> {
         let bounded = |v: &str| !v.is_empty() && v.len() <= 4096;
         if !bounded(&self.query)
             || self.query.trim().is_empty()

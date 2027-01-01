@@ -170,7 +170,9 @@ pub(crate) struct GraphArmWire {
 }
 
 impl GraphArmWire {
-    fn parse(&self) -> Result<(fathomdb_engine::GraphArmOptions, Value), crate::failure::Failure> {
+    pub(crate) fn parse(
+        &self,
+    ) -> Result<(fathomdb_engine::GraphArmOptions, Value), crate::failure::Failure> {
         let seed = fathomdb_engine::GraphSeedMode::from_str_opt(&self.graph_seed)
             .ok_or_else(|| crate::failure::Failure::read("invalid_range"))?;
         if !(1..=fathomdb_engine::MAX_GRAPH_SEED_K).contains(&self.graph_seed_k) {

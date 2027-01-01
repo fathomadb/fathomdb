@@ -341,6 +341,7 @@ fn handle(mut stream: TcpStream, state: &State) -> std::io::Result<()> {
     }
     let timeout = match envelope.request.get("op").and_then(Value::as_str) {
         Some("database_backup" | "database_export") => crate::process::MAINTENANCE_TIMEOUT,
+        Some("filtered_export") => crate::process::EXPORT_IPC_TIMEOUT,
         _ => crate::process::DEFAULT_IPC_TIMEOUT,
     };
     let (reply, receive) = mpsc::sync_channel(1);
@@ -491,6 +492,10 @@ fn execute(queue: mpsc::Receiver<Job>, state: &State, executable: &Path, scratch
             | "neighborhood"
             | "metrics"
             | "export"
+            | "workspace_save"
+            | "workspace_load"
+            | "workspace_validate"
+            | "filtered_export"
             | "database_backup"
             | "database_export" => match worker.as_mut() {
                 Some(w) => w.call_with_cancel(request, || {

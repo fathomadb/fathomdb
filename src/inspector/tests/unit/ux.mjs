@@ -116,3 +116,31 @@ test('vector retention and chunk hygiene formatters surface Schema 42 metrics ac
   deadSlots:'3',
  });
 });
+
+test('workspace and filtered export formatters dedupe handles and summarize receipts cleanly',()=>{
+ assert.equal(presentation.formatBookmarkStatus('valid'),'valid');
+ assert.equal(presentation.formatBookmarkStatus('changed'),'changed');
+ assert.equal(presentation.formatBookmarkStatus('withheld_or_missing'),'withheld_or_missing');
+ assert.equal(presentation.formatBookmarkStatus('needs_revalidate'),'needs_revalidate');
+
+ const summary=presentation.formatFilteredExportSummary({
+  status:'complete',
+  format:'csv',
+  rows_exported:3,
+  withheld_rows:1,
+  bytes_written:'2048',
+  truncated:false,
+  csv_formula_neutralized:true,
+  path:'/tmp/out.csv',
+ });
+ assert.match(summary,/Export complete \(csv\): 3 rows exported, 1 withheld, 2\.0 KiB/);
+ assert.match(summary,/CSV formulas neutralized/);
+
+ const handles=presentation.dedupeExportHandles([
+  {origin:{targets:[{handle:'h1'},{handle:'h2'}]}},
+  {origin:{targets:[{handle:'h2'},{handle:'h3'}]}},
+  {handle:'h1'},
+  {handle:'h4'},
+ ],3);
+ assert.deepEqual(handles,['h1','h2','h3']);
+});

@@ -205,3 +205,47 @@ export function formatStageOverlap(overlap) {
   const pct = Number.isFinite(recall) ? `${(recall * 100).toFixed(1)}%` : 'n/a';
   return `${hit} / ${total} exact top neighbors captured in binary shortlist (recall ${pct})`;
 }
+
+/** Format a workspace bookmark validation status label. */
+export function formatBookmarkStatus(status) {
+  const labels = {
+    valid: 'valid',
+    changed: 'changed',
+    withheld_or_missing: 'withheld_or_missing',
+    needs_revalidate: 'needs_revalidate',
+  };
+  return labels[status] ?? String(status ?? 'unknown');
+}
+
+/** Format a filtered export receipt into a concise status summary. */
+export function formatFilteredExportSummary(result) {
+  if (!result || typeof result !== 'object') return 'unavailable';
+  const status = result.status ?? 'unknown';
+  const fmt = result.format ?? 'unknown';
+  const rows = Number(result.rows_exported ?? 0);
+  const withheld = Number(result.withheld_rows ?? 0);
+  const bytes = formatBytes(Number(result.bytes_written ?? 0));
+  const trunc = result.truncated ? ` · truncated (${result.truncation_reason ?? 'cap'})` : '';
+  const formula = result.csv_formula_neutralized ? ' · CSV formulas neutralized' : '';
+  return `Export ${status} (${fmt}): ${rows} row${rows === 1 ? '' : 's'} exported, ${withheld} withheld, ${bytes}${trunc}${formula} -> ${result.path ?? ''}`;
+}
+
+/** Extract, deduplicate, and cap handles from query/result items for filtered handle export. */
+export function dedupeExportHandles(items, max = 500) {
+  const seen = new Set();
+  const out = [];
+  const cap = Math.max(0, Math.min(500, Number(max) || 500));
+  const add = (handle) => {
+    if (typeof handle !== 'string' || !handle || seen.has(handle) || out.length >= cap) return;
+    seen.add(handle);
+    out.push(handle);
+  };
+  for (const item of items ?? []) {
+    if (!item || typeof item !== 'object') continue;
+    if (typeof item.handle === 'string') add(item.handle);
+    for (const target of item.origin?.targets ?? []) {
+      if (target && typeof target.handle === 'string') add(target.handle);
+    }
+  }
+  return out;
+}

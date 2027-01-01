@@ -59,7 +59,7 @@ impl AssociationBudget {
         Ok(true)
     }
 }
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Class {
     Node,
@@ -126,7 +126,7 @@ impl Class {
         }
     }
 }
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Filter {
     pub(crate) kind: Option<String>,
@@ -246,6 +246,13 @@ pub(crate) struct IntegrityCursorEntry {
     pub(crate) max_work_units: u32,
     pub(crate) max_findings: u32,
     pub(crate) policy: crate::policy::Policy,
+}
+
+pub(crate) struct SafeReadPath {
+    pub(crate) path: std::path::PathBuf,
+    pub(crate) parent_device: u64,
+    pub(crate) parent_inode: u64,
+    pub(crate) db_identities: Vec<(u64, u64)>,
 }
 
 pub(crate) struct Reader {
@@ -821,19 +828,11 @@ impl Reader {
     ) -> Result<Value, &'static str> {
         self.browse(class, after, 10, filter, true)
     }
-    fn browse(
-        &mut self,
+    pub(crate) fn validate_browse_filter_shape(
         class: Class,
-        after: i64,
-        limit: usize,
-        filter: Filter,
-        sample: bool,
-    ) -> Result<Value, &'static str> {
-        let deadline = std::time::Instant::now() + WORK_TIME;
-        if after < 0
-            || limit == 0
-            || limit > 200
-            || filter.scope.as_ref().is_some_and(|s| s.len() > 65536)
+        filter: &Filter,
+    ) -> Result<Vec<fathomdb_engine::PropertyPredicate>, &'static str> {
+        if filter.scope.as_ref().is_some_and(|s| s.len() > 65536)
             || (class.canonical() && filter.collection.is_some())
             || (!class.canonical()
                 && (filter.kind.is_some()
@@ -850,7 +849,14 @@ impl Reader {
                 return Err("invalid_range");
             }
         }
-        let parsed_property_predicates = predicates::parse_predicates(&filter.property_predicates)?;
+        predicates::parse_predicates(&filter.property_predicates)
+    }
+    pub(crate) fn validate_browse_filter(
+        &self,
+        class: Class,
+        filter: &Filter,
+    ) -> Result<Vec<fathomdb_engine::PropertyPredicate>, &'static str> {
+        let parsed = Self::validate_browse_filter_shape(class, filter)?;
         if !class.canonical()
             && !self.session.policy.show_payloads
             && filter.identity.is_some()
@@ -858,6 +864,21 @@ impl Reader {
         {
             return Err("refused");
         }
+        Ok(parsed)
+    }
+    fn browse(
+        &mut self,
+        class: Class,
+        after: i64,
+        limit: usize,
+        filter: Filter,
+        sample: bool,
+    ) -> Result<Value, &'static str> {
+        let deadline = std::time::Instant::now() + WORK_TIME;
+        if after < 0 || limit == 0 || limit > 200 {
+            return Err("unsupported_constraint");
+        }
+        let parsed_property_predicates = self.validate_browse_filter(class, &filter)?;
         let c = self.session.connection()?;
         let context = self.context(&c)?;
         let (browse_sql, browse_params) = browse_query_for_plan(class, after, &filter);
@@ -3286,27 +3307,43 @@ impl Reader {
         }
         Ok(result)
     }
-    fn export_destination(
+    pub(crate) fn validate_path_exclusions(
         &self,
-        destination: &std::path::Path,
-    ) -> Result<std::path::PathBuf, &'static str> {
-        if !destination.is_absolute()
-            || destination.components().any(|c| matches!(c, std::path::Component::ParentDir))
+        raw: &str,
+    ) -> Result<(std::path::PathBuf, u64, u64), &'static str> {
+        use std::os::unix::fs::MetadataExt;
+        if raw.is_empty()
+            || raw.contains('\0')
+            || raw.ends_with('/')
+            || raw.ends_with('\\')
+            || raw.split(['/', '\\']).any(|seg| seg == "." || seg == "..")
         {
             return Err("invalid_destination");
         }
-        let parent = destination
+        let raw_path = std::path::Path::new(raw);
+        if !raw_path.is_absolute() {
+            return Err("invalid_destination");
+        }
+        let file_name = raw_path.file_name().ok_or("invalid_destination")?;
+        let parent = raw_path
             .parent()
             .ok_or("invalid_destination")?
             .canonicalize()
             .map_err(|_| "invalid_destination")?;
-        let destination = parent.join(destination.file_name().ok_or("invalid_destination")?);
-        let product = self.session.path.as_os_str().to_string_lossy();
-        if ["", ".lock", ".rlock", "-wal", "-shm", "-journal"]
-            .iter()
-            .any(|suffix| destination == std::path::Path::new(&format!("{product}{suffix}")))
-        {
+        if !parent.is_dir() {
             return Err("invalid_destination");
+        }
+        let destination = parent.join(file_name);
+        let live_db =
+            self.session.path.canonicalize().unwrap_or_else(|_| self.session.path.clone());
+        for base in [&self.session.path, &live_db] {
+            let product = base.as_os_str().to_string_lossy();
+            if ["", ".lock", ".rlock", "-wal", "-shm", "-journal"]
+                .iter()
+                .any(|suffix| destination == std::path::Path::new(&format!("{product}{suffix}")))
+            {
+                return Err("invalid_destination");
+            }
         }
         let components = destination
             .components()
@@ -3317,15 +3354,61 @@ impl Reader {
         {
             return Err("invalid_destination");
         }
+        let canon_private = self.session.private_root.as_ref().and_then(|p| p.canonicalize().ok());
+        let canon_source_cache =
+            self.session.source_cache.as_ref().and_then(|p| p.canonicalize().ok());
         let current_cache =
             self.session.source_cache_hint.as_ref().and_then(|p| p.canonicalize().ok());
         if self.session.private_root.as_ref().is_some_and(|p| destination.starts_with(p))
+            || canon_private.as_ref().is_some_and(|p| destination.starts_with(p))
             || self.session.source_cache.as_ref().is_some_and(|p| destination.starts_with(p))
+            || canon_source_cache.as_ref().is_some_and(|p| destination.starts_with(p))
             || current_cache.as_ref().is_some_and(|p| destination.starts_with(p))
         {
             return Err("invalid_destination");
         }
-        Ok(destination)
+        let parent_meta = parent.metadata().map_err(|_| "invalid_destination")?;
+        Ok((destination, parent_meta.dev(), parent_meta.ino()))
+    }
+    pub(crate) fn export_destination(
+        &self,
+        destination: &std::path::Path,
+    ) -> Result<std::path::PathBuf, &'static str> {
+        let raw = destination.to_str().ok_or("invalid_destination")?;
+        let (canonical, _, _) = self.validate_path_exclusions(raw)?;
+        Ok(canonical)
+    }
+    pub(crate) fn check_destination_safe_for_read(
+        &self,
+        raw: &str,
+    ) -> Result<SafeReadPath, &'static str> {
+        use std::os::unix::fs::MetadataExt;
+        let (canonical, parent_dev, parent_ino) = self.validate_path_exclusions(raw)?;
+        let mut db_identities = Vec::new();
+        let live_db =
+            self.session.path.canonicalize().unwrap_or_else(|_| self.session.path.clone());
+        for base in [&self.session.path, &live_db] {
+            let product = base.as_os_str().to_string_lossy();
+            for suffix in ["", ".lock", ".rlock", "-wal", "-shm", "-journal"] {
+                let candidate = format!("{product}{suffix}");
+                for meta in
+                    [std::fs::symlink_metadata(&candidate).ok(), std::fs::metadata(&candidate).ok()]
+                        .into_iter()
+                        .flatten()
+                {
+                    let id = (meta.dev(), meta.ino());
+                    if !db_identities.contains(&id) {
+                        db_identities.push(id);
+                    }
+                }
+            }
+        }
+        Ok(SafeReadPath {
+            path: canonical,
+            parent_device: parent_dev,
+            parent_inode: parent_ino,
+            db_identities,
+        })
     }
     pub(crate) fn authorize_export(
         &mut self,
@@ -3543,7 +3626,7 @@ impl Reader {
             .map_err(map_err)?;
         Ok(pending_redactions)
     }
-    fn check_nonexistent_path(path: &std::path::Path) -> Result<(), &'static str> {
+    pub(crate) fn check_nonexistent_path(path: &std::path::Path) -> Result<(), &'static str> {
         match std::fs::symlink_metadata(path) {
             Ok(meta) if meta.file_type().is_symlink() => Err("invalid_destination"),
             Ok(_) => Err("destination_unavailable"),
@@ -3600,10 +3683,15 @@ impl Reader {
         {
             return Err("invalid_destination");
         }
+        let canon_private = self.session.private_root.as_ref().and_then(|p| p.canonicalize().ok());
+        let canon_source_cache =
+            self.session.source_cache.as_ref().and_then(|p| p.canonicalize().ok());
         let current_cache =
             self.session.source_cache_hint.as_ref().and_then(|p| p.canonicalize().ok());
         if self.session.private_root.as_ref().is_some_and(|p| destination.starts_with(p))
+            || canon_private.as_ref().is_some_and(|p| destination.starts_with(p))
             || self.session.source_cache.as_ref().is_some_and(|p| destination.starts_with(p))
+            || canon_source_cache.as_ref().is_some_and(|p| destination.starts_with(p))
             || current_cache.as_ref().is_some_and(|p| destination.starts_with(p))
         {
             return Err("invalid_destination");
@@ -3941,3 +4029,9 @@ pub(crate) mod diagnostics;
 
 #[path = "distributions.rs"]
 pub(crate) mod distributions;
+
+#[path = "workspace.rs"]
+pub(crate) mod workspace;
+
+#[path = "filtered_export.rs"]
+pub(crate) mod filtered_export;

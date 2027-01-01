@@ -139,9 +139,12 @@
       "depends_on": [
         50
       ],
-      "status": "NOT_STARTED",
+      "status": "LANDED",
+      "sha": "0580a61c8",
       "design_refs": [
         "dev/plans/0.8.40/plan.md",
+        "dev/plans/0.8.40/slice-65/plan.md",
+        "dev/plans/0.8.40/slice-65/review.md",
         "dev/plans/0.8.40/prework/gate-1-rulings.md"
       ]
     },
@@ -164,13 +167,13 @@
     20,
     30,
     40,
-    50
+    50,
+    65
   ],
   "remaining_ladder": [
-    65,
     70
   ],
-  "next_slice": 65,
+  "next_slice": 70,
   "decisions": {
     "ruled": [
       {

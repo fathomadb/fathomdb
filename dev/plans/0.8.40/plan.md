@@ -133,9 +133,9 @@ date: 2026-12-30
 ## 6. Immediate Next Slice
 
 <!-- BEGIN GENERATED release-state:0.8.40:plan-immediate-next -->
-**IMMEDIATE NEXT: Slice 65** (`ALMOST-ESCAPE-HUNT-AND-SCALE-QUAL`) — Execute $almost-escape-hunt adversarial pass, AGENT_LONG=1 100k/1M/100k scale & watermarked status E2E reliability/perf qual, 1M-superseded compaction/GDPR soak, 1,500-chunk cutover crash soak, bounded libFuzzer runs, 2-core low-core stress, RTX 3090 CUDA 12.6, and scoped dm-flakey WAL checks
+**IMMEDIATE NEXT: Slice 70** (`DOCS-QUALIFICATION-AND-PREPUBLISH`) — Axis W 0.8.40 bump, CHANGELOG/release notes, clear discoverable public Configuration & Behavior Reference (settings->behavior), version-pin & doc-truth audits, parallel clean-tree local + hosted 5-platform ci.yml + Windows VM + Trusted Publisher preflight, and pre-publish hold
 
-**Remaining ladder:** 65 → 70.<!-- END GENERATED release-state:0.8.40:plan-immediate-next -->
+**Remaining ladder:** 70.<!-- END GENERATED release-state:0.8.40:plan-immediate-next -->
 
 <!-- BEGIN GENERATED release-state:0.8.40:plan-landed-roll-up -->
-**LANDED on `origin/main`, in full:** Slices 10 (`d211548df`) · 20 (`351807569`) · 30 (`6dcc7bd26`) · 40 (`51ef0046d`) · 50 (`c7373b86c`). local candidate SCHEMA is 42; `origin/main` remains at 41 until the candidate's unlanded schema migration lands; remaining ladder = 65 → 70.<!-- END GENERATED release-state:0.8.40:plan-landed-roll-up -->
+**LANDED on `origin/main`, in full:** Slices 10 (`d211548df`) · 20 (`351807569`) · 30 (`6dcc7bd26`) · 40 (`51ef0046d`) · 50 (`c7373b86c`) · 65 (`0580a61c8`). local candidate SCHEMA is 42; `origin/main` remains at 41 until the candidate's unlanded schema migration lands; remaining ladder = 70.<!-- END GENERATED release-state:0.8.40:plan-landed-roll-up -->

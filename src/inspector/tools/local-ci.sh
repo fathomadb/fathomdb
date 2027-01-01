@@ -225,6 +225,11 @@ if [[ "$mode" != "installed-only" ]]; then
   fi
   stage tooling "$python" -m unittest discover -s src/inspector/tests/tools -p 'test_*.py'
   stage unit node --test src/inspector/tests/unit/comparison.mjs src/inspector/tests/unit/ux.mjs
+  symbol_check() {
+    cargo build --locked --offline --target-dir "$build_target" -p fathomdb-inspector --bin fathomdb-inspector || return $?
+    bash src/inspector/tools/check-no-operator-symbols.sh "$build_target/debug/fathomdb-inspector" || return $?
+  }
+  stage symbol-boundary symbol_check
   checked_sha="$(git rev-parse HEAD)"
   source_status="$(git status --porcelain)"
   [[ "$source_sha" == "$checked_sha" && -z "$source_status" ]] || fail_prerequisite 'source changed during checks'
@@ -260,7 +265,8 @@ stage installed bash src/inspector/tools/run-installed.sh \
   src/inspector/tests/browser/scope.mjs src/inspector/tests/browser/backup-export.mjs \
   src/inspector/tests/browser/parity-0838.mjs src/inspector/tests/browser/parity-0839.mjs \
   src/inspector/tests/browser/parity-0840.mjs \
-  src/inspector/tests/browser/retrieval-lifecycle-0840.mjs
+  src/inspector/tests/browser/retrieval-lifecycle-0840.mjs \
+  src/inspector/tests/browser/diagnostics-deep-0840.mjs
 if [[ "$mode" == "installed-only" ]]; then
   echo 'local-ci PASS installed-only (source gate not run)'
 elif [[ "$mode" == "scoped" ]]; then

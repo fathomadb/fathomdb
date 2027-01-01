@@ -12,6 +12,9 @@ import {
   formatGroupingSummary,
   formatSoftFallback,
   formatReceiptOutcome,
+  formatIntegritySectionStatus,
+  formatBodyBytesSummary,
+  formatStageOverlap,
 } from "/presentation.mjs";
 import { entries, comparisonPage, canonicalCorrespondence } from "/comparison.mjs";
 const BUILD = "__INSPECTOR_BUILD__";
@@ -305,12 +308,23 @@ async function validate(current, accept = () => true) {
       for (const receipt of current.data?.items ?? [])
         for (const target of receipt.affected_targets ?? [])
           if (target?.handle) handles.add(target.handle);
+    } else if (current?.kind === "health") {
+      for (const finding of current.dpiData?.findings ?? [])
+        for (const target of finding.targets ?? [])
+          if (target?.handle) handles.add(target.handle);
+    } else if (current?.kind === "stored_fts") {
+      for (const item of current.data?.items ?? [])
+        for (const origin of item.origin?.targets ?? [])
+          if (origin?.handle) handles.add(origin.handle);
     } else if (current?.kind === "vector") {
       if(current.handle)handles.add(current.handle);
       for(const data of [current.source,current.data]){
         if(data?.scope?.origin?.handle)handles.add(data.scope.origin.handle);
         if(data?.seed?.origin?.handle)handles.add(data.seed.origin.handle);
         for(const item of data?.items??[])for(const origin of item.origin?.targets??[])handles.add(origin.handle);
+        for(const item of data?.binary_shortlist??[])for(const origin of item.origin?.targets??[])if(origin?.handle)handles.add(origin.handle);
+        for(const item of data?.exact_neighbors??[])for(const origin of item.origin?.targets??[])if(origin?.handle)handles.add(origin.handle);
+        for(const pt of data?.projection?.points??[])if(pt?.handle)handles.add(pt.handle);
       }
     } else if (current?.kind === "lexical") {
       if (current.handle) handles.add(current.handle);
@@ -412,6 +426,13 @@ async function refreshView() {
     const scope = current.metricsScope ?? null;
     current.data = await api(scope !== null ? { op: "metrics", scope } : { op: "metrics" }, false, accept);
     render();
+  } else if (current.kind === "health") {
+    current.dpiData = null;
+    await runIntegrityCheck(current, accept);
+  } else if (current.kind === "distributions") {
+    await runDistributions(current, accept);
+  } else if (current.kind === "stored_fts") {
+    await runStoredFts(current, "0", accept);
   } else await inventory(current.activeScope ?? activeScope);
 }
 function formatValidationSuffix(error) {
@@ -750,6 +771,12 @@ function observationSummary(parent,data,submitted={}) {
   const add=(name,value)=>section.append(el("p",`${name}: ${short(value)}`));
   const timed=context=>{const raw=context?.read_started_epoch_ms;return raw?`${epochUTC(raw,"milliseconds")??"UTC unavailable"} · exact epoch milliseconds ${raw}`:"unknown (no time supplied)";};
   add("Method",data.query_context?.route??data.scope?.route??request.route??request.op??"unknown");
+  if(request.table)add("FTS shadow table",request.table);
+  if(request.lifecycle)add("Lifecycle filter",request.lifecycle);
+  if(request.checks)add("Integrity checks",Array.isArray(request.checks)?request.checks.join(", "):String(request.checks));
+  if(request.full!==undefined)add("Full integrity scan",String(request.full));
+  if(request.property_key)add("Property key",request.property_key);
+  if(request.shortlist_k!==undefined)add("Binary shortlist K",request.shortlist_k);
   if(request.query!==undefined)add("Observed query",request.query);
   if(request.property)add("Property",request.property);
   if(data.seed)add("Seed",data.seed.origin?.record?.logical_id??data.seed.logical_id??data.seed.vector_rowid??data.seed.key??"exact seed in evidence");
@@ -850,7 +877,10 @@ function render() {
   clear();
   if(view?.kind==="comparison"){renderComparison();return;}
   if (
-    ((!view?.data || view.data.evicted) && view?.kind !== "actuation_receipts") ||
+    view?.data?.evicted ||
+    view?.dpiData?.evicted ||
+    (!view?.data &&
+      !["actuation_receipts", "health", "distributions", "stored_fts"].includes(view?.kind)) ||
     (view?.source?.evicted && !["lexical", "vector"].includes(view.kind))
   ) {
     const panel = el("section", null, { class: "panel" });
@@ -879,6 +909,9 @@ function render() {
   else if (view.kind === "investigation") renderInvestigation();
   else if (view.kind === "metrics") renderMetrics();
   else if (view.kind === "actuation_receipts") renderActuationReceipts();
+  else if (view.kind === "health") renderHealth();
+  else if (view.kind === "distributions") renderDistributions();
+  else if (view.kind === "stored_fts") renderStoredFtsHistory();
   for(const control of root.querySelectorAll("[data-pin-side]"))control.textContent=`${pins[control.dataset.pinSide].id?"Replace":"Pin"} ${control.dataset.pinPrefix}${control.dataset.pinSide}`;
 }
 function shell() {
@@ -889,6 +922,8 @@ function shell() {
   nav.append(
     button("Database inventory", () => inventory()),
     button("Telemetry", () => openMetrics()),
+    button("Health & anomalies", () => openHealth()),
+    button("Distributions", () => openDistributions()),
     button("Actuation receipts", () => openActuationReceipts()),
     button("Canonical nodes", () => page("node", scoped())),
     button("Canonical edges", () => page("edge", scoped())),
@@ -897,6 +932,7 @@ function shell() {
   );
   nav.append(el("h3", "Retrieval views"));
   nav.append(button("Text retrieval", () => openLexical()));
+  nav.append(button("Stored FTS history", () => openStoredFtsHistory()));
   nav.append(button("Vector inspection",()=>openVectors()));
   nav.append(el("p","Stored graph and history: open a canonical record.",{class:"muted"}));
   nav.append(button("Compare observations",openComparison));
@@ -1444,6 +1480,34 @@ function renderPage() {
     filters.append(label);
     inputs[key] = input;
   }
+  let propPredInput = null;
+  let propPredFeedback = null;
+  if (current.className === "node" || current.className === "edge") {
+    const predLabel = el("label", "Property predicates (JSON)");
+    propPredInput = el("textarea", null, {
+      class: "predicate-input",
+      "aria-label": "Property predicates (JSON)",
+      placeholder: '[{"key":"priority","op":"gte","value":5}]',
+    });
+    propPredInput.value =
+      current.propertyPredicatesDraft !== undefined
+        ? current.propertyPredicatesDraft
+        : Array.isArray(current.filter.property_predicates) &&
+            current.filter.property_predicates.length
+          ? JSON.stringify(current.filter.property_predicates)
+          : "";
+    propPredInput.addEventListener("input", () => {
+      current.propertyPredicatesDraft = propPredInput.value;
+    });
+    predLabel.append(propPredInput);
+    filters.append(predLabel);
+    propPredFeedback = el("div", null, {
+      role: "status",
+      "aria-label": "Browse predicate feedback",
+    });
+    if (current.browseFeedback) propPredFeedback.append(el("p", current.browseFeedback));
+    filters.append(propPredFeedback);
+  }
   const apply = el("button", "Apply filters", { type: "submit" });
   filters.append(apply);
   filters.addEventListener("submit", (event) => {
@@ -1461,6 +1525,16 @@ function renderPage() {
         filter.state = stateSelect.value;
       }
       for (const [k, input] of Object.entries(inputs)) if (input.value) filter[k] = input.value;
+      if (propPredInput) {
+        const parsed = parsePredicateDraft(propPredInput.value);
+        if (!parsed.ok) {
+          current.browseFeedback = parsed.message;
+          propPredFeedback.replaceChildren(el("p", parsed.message));
+          return;
+        }
+        current.browseFeedback = null;
+        if (parsed.value.length) filter.property_predicates = parsed.value;
+      }
       return page(current.className, filter, "0", current.sample);
     });
   });
@@ -1480,11 +1554,19 @@ function renderPage() {
         { class: "muted" },
       ),
     );
+  if (current.className === "node" || current.className === "edge")
+    panel.append(
+      el(
+        "p",
+        "Property predicates match declared Filterable properties in canonical_property_values only.",
+        { class: "muted", "data-testid": "browse-property-predicate-note" },
+      ),
+    );
   panel.append(
     filters,
     el(
       "p",
-      "Identity lookup is exact within the selected object class. Arbitrary predicates are unavailable.",
+      "Identity lookup is exact within the selected object class. Arbitrary ad-hoc SQL predicates are unavailable.",
       { class: "muted" },
     ),
   );
@@ -2373,7 +2455,9 @@ function renderVector(){
     card.append(button("Copy observed vector values",()=>copyLexical(current,JSON.stringify(item.values))));
     if(item.window.text!==null&&item.window.text!==undefined)card.append(el("h4","Recorded source window"),el("pre",item.window.text,{class:"vector-window"}));
     if(item.window.coverage==="unknown")card.append(el("p","Window byte end and coverage are unknown."));
-    const find=button(`Find similar vector row ${item.vector_rowid}`,()=>execute({op:"neighborhood",handle:current.handle,vector_rowid:item.vector_rowid,after:"0",limit:10}));find.disabled=item.materialization!=="present";card.append(find);vectorOrigins(card,item);stored.append(card);
+    const find=button(`Find similar vector row ${item.vector_rowid}`,()=>execute({op:"neighborhood",handle:current.handle,vector_rowid:item.vector_rowid,after:"0",limit:10}));find.disabled=item.materialization!=="present";
+    const compareStages=button(`Compare binary vs exact vector row ${item.vector_rowid}`,()=>execute({op:"vector_stage_compare",handle:current.handle,vector_rowid:item.vector_rowid,limit:10,shortlist_k:50,include_projection:true}));compareStages.disabled=item.materialization!=="present";
+    card.append(find,compareStages);vectorOrigins(card,item);stored.append(card);
   }
   panel.append(stored);
   const runtime=current.source.scope?.runtime??{dense_query:current.source.database?.model_runtime==="available_cached_cpu"?"available":"unavailable",reason:current.source.database?.runtime_reason??"no_qualified_cached_runtime"};
@@ -2530,8 +2614,10 @@ function renderVector(){
   serving.append(label,servingPredLabel,servingCollapseBox,graphArmRow,advanced,servingFeedback,runQuery);
   serving.addEventListener("submit",event=>{event.preventDefault();if(!runQuery.disabled)run(executeServing);});
   panel.append(serving);
-  if(current.lastRequest)pinControls(panel,current,current.data);
-  if(current.lastRequest?.op==="neighborhood"){
+  if(current.lastRequest&&(current.lastRequest.op==="neighborhood"||current.lastRequest.op==="serving"))pinControls(panel,current,current.data);
+  if(current.lastRequest?.op==="vector_stage_compare"){
+    renderVectorStageCompare(panel,current.data,execute);
+  }else if(current.lastRequest?.op==="neighborhood"){
     const data=current.data,results=el("section",null,{class:"vector-results","aria-label":"Stored L2 neighborhood"});results.append(el("h3","Stored L2 neighborhood"),el("p","Stored uncentered f32 L2 distance · lower is nearer · nearest within the compared population"));
     const maximum=Math.max(1,...data.items.map(item=>Number(item.distance)));
     for(const item of data.items){const card=el("article",null,{class:"vector-hit"});const name=item.origin?.targets?.[0]?.record.logical_id??`vector row ${item.vector_rowid}`;
@@ -3555,4 +3641,951 @@ function renderFrozenGraph() {
   }
   pinControls(panel,current,data,"native graph ");
   bind(data,()=>{scrubDOM(current.workspace);current.workspace=null;});
+}
+
+function renderPcaScatterSvg(parent, projection) {
+  const wrap = el("section", null, {
+    class: "pca-wrap",
+    "aria-label": "2D PCA projection",
+    "data-testid": "vector-pca-section",
+  });
+  wrap.append(el("h4", "2D PCA vector projection (zero-CDN inline SVG)"));
+  wrap.append(
+    el(
+      "p",
+      projection?.warning ?? "2D linear projection — not exact distance, not stored edges",
+      { class: "pca-warning", role: "note", "data-testid": "vector-pca-warning" },
+    ),
+  );
+  if (!projection || !projection.available || !Array.isArray(projection.points) || !projection.points.length) {
+    wrap.append(
+      el(
+        "p",
+        `2D projection unavailable (${projection?.reason ?? "not requested"}).`,
+        { class: "muted", "data-testid": "vector-pca-unavailable" },
+      ),
+    );
+    parent.append(wrap);
+    return;
+  }
+  const ev = Array.isArray(projection.explained_variance_ratio)
+    ? projection.explained_variance_ratio.map((v) =>
+        Number.isFinite(Number(v)) ? `${(Number(v) * 100).toFixed(1)}%` : "n/a",
+      )
+    : ["n/a", "n/a"];
+  wrap.append(
+    el(
+      "p",
+      `${projection.point_count} points (cap ${projection.point_cap}) · method ${projection.method} · explained variance: PC1 ${ev[0]}, PC2 ${ev[1]}`,
+      { class: "muted", "data-testid": "vector-pca-meta" },
+    ),
+  );
+
+  const finitePoints = projection.points.filter(
+    (pt) =>
+      typeof pt.x === "number" &&
+      Number.isFinite(pt.x) &&
+      typeof pt.y === "number" &&
+      Number.isFinite(pt.y),
+  );
+  if (!finitePoints.length) {
+    wrap.append(el("p", "No finite coordinates to render.", { class: "muted" }));
+    parent.append(wrap);
+    return;
+  }
+
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (const pt of finitePoints) {
+    const x = Number(pt.x), y = Number(pt.y);
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+  }
+  const spanX = maxX - minX;
+  const spanY = maxY - minY;
+  const mapX = (x) => {
+    const raw = spanX > 1e-12 ? 40 + ((x - minX) / spanX) * 400 : 240;
+    return Math.max(40, Math.min(440, raw));
+  };
+  const mapY = (y) => {
+    const raw = spanY > 1e-12 ? 250 - ((y - minY) / spanY) * 220 : 140;
+    return Math.max(30, Math.min(250, raw));
+  };
+
+  const SVG_NS = "http://www.w3.org/2000/svg";
+  const svgEl = (tag, attrs = {}) => {
+    const node = document.createElementNS(SVG_NS, tag);
+    for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v));
+    return node;
+  };
+
+  const svg = svgEl("svg", {
+    viewBox: "0 0 480 280",
+    class: "pca-svg",
+    role: "img",
+    "aria-label": "2D PCA scatter projection of seed and compared vectors",
+    "data-testid": "vector-pca-svg",
+  });
+  // Axes
+  svg.append(
+    svgEl("line", { x1: 30, y1: 140, x2: 450, y2: 140, class: "pca-axis" }),
+    svgEl("line", { x1: 240, y1: 20, x2: 240, y2: 260, class: "pca-axis" }),
+  );
+  const roleClass = (role) => {
+    if (role === "seed") return "pca-point pca-point-seed";
+    if (role === "both") return "pca-point pca-point-both";
+    if (role === "exact_only") return "pca-point pca-point-exact";
+    return "pca-point pca-point-shortlist";
+  };
+
+  for (const pt of finitePoints) {
+    const cx = mapX(Number(pt.x)).toFixed(2);
+    const cy = mapY(Number(pt.y)).toFixed(2);
+    const label = pt.record?.logical_id ?? `vector row ${pt.vector_rowid}`;
+    const circle = svgEl("circle", {
+      cx,
+      cy,
+      r: pt.role === "seed" ? "7" : "5",
+      class: roleClass(pt.role),
+      tabindex: "0",
+      role: "button",
+      "aria-label": `Inspect ${label} (${pt.role}, exact L2 ${Number(pt.exact_l2_distance ?? 0).toFixed(4)}, hamming ${pt.hamming_distance ?? 0})`,
+      "data-vector-rowid": pt.vector_rowid,
+    });
+    const title = svgEl("title");
+    title.textContent = `${label} (${pt.role}) · PC1 ${Number(pt.x).toFixed(3)}, PC2 ${Number(pt.y).toFixed(3)}`;
+    circle.append(title);
+    if (pt.handle) {
+      const open = () => run(() => openDetail(pt.handle));
+      circle.addEventListener("click", open);
+      circle.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          open();
+        }
+      });
+    }
+    svg.append(circle);
+  }
+  wrap.append(svg);
+  const legend = el("div", null, { class: "pca-legend" });
+  legend.append(
+    el("span", "Red: seed"),
+    el("span", "Blue: both shortlist & exact top"),
+    el("span", "Green: exact top only"),
+    el("span", "Amber: binary shortlist only"),
+  );
+  wrap.append(legend);
+  parent.append(wrap);
+}
+
+function renderVectorStageCompare(panel, data, execute) {
+  const results = el("section", null, {
+    class: "stage-compare-results",
+    "aria-label": "Vector stage comparison",
+    "data-testid": "vector-stage-compare-results",
+  });
+  results.append(el("h3", "Binary shortlist vs. exact float L2 comparison"));
+  const sc = data.scope ?? {};
+  results.append(
+    el(
+      "p",
+      `Profile ${sc.profile ?? "unknown"} · quant_mode ${sc.quant_mode ?? "unknown"} · binary ${sc.binary_encoding ?? "unknown"} · SQ8 ${sc.sq8_present ? sc.sq8_encoding : "not present"} · compatible kinds: ${(sc.compatible_kinds ?? []).join(", ") || "none"}`,
+      { class: "muted", "data-testid": "vector-stage-meta" },
+    ),
+    el("p", formatStageOverlap(data.overlap), { "data-testid": "vector-stage-overlap" }),
+  );
+  const toggleBtn = button(
+    data.request?.include_projection ? "Hide 2D PCA projection" : "Compute 2D PCA projection",
+    () =>
+      execute({
+        op: "vector_stage_compare",
+        handle: data.request.handle,
+        vector_rowid: data.request.vector_rowid,
+        limit: data.request.limit ?? 10,
+        shortlist_k: data.request.shortlist_k ?? 50,
+        include_projection: !data.request?.include_projection,
+      }),
+  );
+  results.append(toggleBtn);
+  if (data.projection) {
+    renderPcaScatterSvg(results, data.projection);
+  }
+
+  const grid = el("div", null, { class: "stage-compare-grid" });
+  const binCol = el("section", null, {
+    class: "stage-card",
+    "aria-label": "Binary Hamming shortlist",
+    "data-testid": "stage-binary-shortlist",
+  });
+  binCol.append(el("h4", `Stage 1: Binary Hamming shortlist (${(data.binary_shortlist ?? []).length})`));
+  for (const item of data.binary_shortlist ?? []) {
+    const card = el("article", null, { class: "vector-hit" });
+    const name = item.origin?.targets?.[0]?.record?.logical_id ?? `vector row ${item.vector_rowid}`;
+    const sq8Text =
+      item.sq8_l2_distance !== null && item.sq8_l2_distance !== undefined
+        ? ` · SQ8 L2 ${Number(item.sq8_l2_distance).toFixed(4)}`
+        : "";
+    card.append(
+      el("h5", `#${item.binary_rank} ${name}`),
+      el(
+        "p",
+        `Hamming ${item.hamming_distance}${sq8Text} · Exact L2 ${Number(item.exact_l2_distance).toFixed(4)} · Exact rank ${item.exact_rank ?? "outside top-K"}`,
+      ),
+    );
+    vectorOrigins(card, item);
+    binCol.append(card);
+  }
+  const exCol = el("section", null, {
+    class: "stage-card",
+    "aria-label": "Exact float32 L2 neighbors",
+    "data-testid": "stage-exact-neighbors",
+  });
+  exCol.append(el("h4", `Stage 3: Exact float32 L2 (${(data.exact_neighbors ?? []).length})`));
+  for (const item of data.exact_neighbors ?? []) {
+    const card = el("article", null, { class: "vector-hit" });
+    const name = item.origin?.targets?.[0]?.record?.logical_id ?? `vector row ${item.vector_rowid}`;
+    const sq8Text =
+      item.sq8_l2_distance !== null && item.sq8_l2_distance !== undefined
+        ? ` · SQ8 L2 ${Number(item.sq8_l2_distance).toFixed(4)}`
+        : "";
+    card.append(
+      el("h5", `#${item.exact_rank} ${name}`),
+      el(
+        "p",
+        `Exact L2 ${Number(item.exact_l2_distance).toFixed(4)}${sq8Text} · Hamming ${item.hamming_distance} · Binary rank ${item.binary_rank ?? "outside shortlist"}`,
+      ),
+    );
+    vectorOrigins(card, item);
+    exCol.append(card);
+  }
+  grid.append(binCol, exCol);
+  results.append(grid);
+  exactEvidence(
+    results,
+    "Raw stage comparison JSON",
+    el("pre", JSON.stringify({ request: data.request, seed: data.seed, overlap: data.overlap, scope: data.scope, context: data.context }, null, 2), {
+      class: "vector-context raw-evidence",
+    }),
+  );
+  panel.append(results);
+}
+
+const DPI_CHECK_NAMES = [
+  "dependency_chain",
+  "active_searchable_orphans",
+  "projection_generation",
+  "mutation_readiness",
+  "edge_endpoint_integrity",
+];
+
+async function openHealth(pushHistory = true) {
+  const current = view, focus = document.activeElement;
+  const next = {
+    kind: "health",
+    healthScope: activeScope,
+    fullCheck: false,
+    data: null,
+    dpiData: null,
+    dpiChecks: [...DPI_CHECK_NAMES],
+    dpiWorkDraft: "2000",
+    dpiFindingsDraft: "50",
+    feedback: null,
+    dpiFeedback: null,
+  };
+  if (pushHistory) remember(current, focus);
+  view = next;
+  await runIntegrityCheck(next);
+}
+
+async function runIntegrityCheck(target, accept = null) {
+  const token = ++navigation;
+  const ok = accept ?? (() => token === navigation && view === target);
+  const req = {
+    op: "integrity_check",
+    full: Boolean(target.fullCheck),
+    ...(target.healthScope !== null && target.healthScope !== undefined && target.healthScope !== ""
+      ? { scope: target.healthScope }
+      : {}),
+  };
+  try {
+    const data = await api(req, true, ok, { preserveViewOnFailure: true });
+    if (!ok()) return;
+    target.data = data;
+    target.feedback = null;
+    render();
+  } catch (error) {
+    if (error.silent || !ok()) return;
+    target.feedback =
+      error.message === "budget_exhausted"
+        ? "Integrity scan reached the read-only progress or time budget and stopped safely."
+        : `Integrity check did not complete (${error.message}).`;
+    render();
+  }
+}
+
+async function runDataPlaneIntegrity(target, cursor = null) {
+  const token = ++navigation;
+  const ok = () => token === navigation && view === target;
+  const workParsed = parseBoundedInt(target.dpiWorkDraft, 1, 10000, 2000, "Max work units");
+  if (!workParsed.ok) {
+    target.dpiFeedback = workParsed.message;
+    render();
+    return;
+  }
+  const findingsParsed = parseBoundedInt(target.dpiFindingsDraft, 1, 100, 50, "Max findings");
+  if (!findingsParsed.ok) {
+    target.dpiFeedback = findingsParsed.message;
+    render();
+    return;
+  }
+  const checks = Array.isArray(target.dpiChecks) && target.dpiChecks.length ? target.dpiChecks : [...DPI_CHECK_NAMES];
+  const req = {
+    op: "data_plane_integrity",
+    checks,
+    max_work_units: workParsed.value,
+    max_findings: findingsParsed.value,
+    ...(cursor ? { cursor } : {}),
+    ...(target.healthScope !== null && target.healthScope !== undefined && target.healthScope !== ""
+      ? { scope: target.healthScope }
+      : {}),
+  };
+  try {
+    const data = await api(req, true, ok, { preserveViewOnFailure: true });
+    if (!ok()) return;
+    target.dpiData = data;
+    target.dpiFeedback = null;
+    render();
+  } catch (error) {
+    if (error.silent || !ok()) return;
+    if (error.message === "budget_exhausted") {
+      target.dpiFeedback =
+        "Findings limit exceeded in one bounded step — raise max_findings up to 100, narrow checks, or run `fathomdb doctor data-plane-integrity --unbounded`.";
+    } else if (error.message === "reference_expired") {
+      if (target.dpiData) target.dpiData.next_cursor = null;
+      target.dpiFeedback =
+        "Snapshot drifted or cursor expired — start a fresh data-plane integrity check.";
+    } else {
+      target.dpiFeedback = `Data-plane integrity check did not complete (${error.message}).`;
+    }
+    render();
+  }
+}
+
+function renderHealth() {
+  const current = view, { panel } = shell();
+  current.workspace = panel;
+  panel.append(
+    el("h2", "Health & anomalies"),
+    el(
+      "p",
+      "Strictly read-only structural and bounded data-plane integrity inspection under active disclosure policy. Inspector performs zero writes or repairs.",
+      { class: "muted" },
+    ),
+  );
+
+  if (isMultiScope() || current.healthScope !== null) {
+    const scopeForm = el("div", null, { class: "scope-switcher" });
+    const scopeLabelEl = el("label", "Health scope");
+    const scopeSelect = buildScopeSelect("Health scope", current.healthScope, false);
+    scopeSelect.addEventListener("change", () => {
+      current.healthScope = decodeScopeOption(scopeSelect.value);
+      activeScope = current.healthScope;
+      current.dpiData = null;
+      current.dpiFeedback = null;
+      run(() => runIntegrityCheck(current));
+    });
+    scopeLabelEl.append(scopeSelect);
+    scopeForm.append(scopeLabelEl);
+    panel.append(scopeForm);
+  }
+
+  // Section 1: integrity_check
+  const icSection = el("section", null, {
+    "aria-label": "Structural integrity check",
+    "data-testid": "health-integrity-section",
+  });
+  icSection.append(el("h3", "Structural & semantic integrity (check_integrity)"));
+  const icForm = el("form", null, { class: "filters" });
+  const fullRow = el("label", null, { class: "checkbox-row" });
+  const fullCb = el("input", null, { type: "checkbox", "aria-label": "Full integrity check" });
+  fullCb.checked = Boolean(current.fullCheck);
+  fullCb.addEventListener("change", () => {
+    current.fullCheck = fullCb.checked;
+  });
+  fullRow.append(fullCb, el("span", "Full check (PRAGMA integrity_check + provenance + vector chunks)"));
+  icForm.append(fullRow, el("button", "Run integrity check", { type: "submit" }));
+  icForm.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    run(() => runIntegrityCheck(current));
+  });
+  icSection.append(icForm);
+  if (current.feedback) {
+    icSection.append(el("p", current.feedback, { role: "status", class: "warning" }));
+  }
+  const icData = current.data;
+  if (icData) {
+    if (icData.available === false) {
+      icSection.append(
+        el(
+          "p",
+          `Whole-database integrity check redacted when scoped (${icData.reason ?? "whole_database_check_redacted_when_scoped"}). Switch Health scope to All visible scopes to run.`,
+          { class: "warning", role: "status", "data-testid": "health-scoped-redacted" },
+        ),
+      );
+    } else {
+      if (icData.scope?.advisory_note) {
+        icSection.append(el("p", icData.scope.advisory_note, { class: "muted", role: "note" }));
+      }
+      const grid = el("div", null, { class: "health-grid" });
+      for (const secKey of ["physical", "logical", "semantic"]) {
+        const sec = icData[secKey];
+        const card = el("article", null, {
+          class: "health-card",
+          "data-testid": `integrity-section-${secKey}`,
+        });
+        card.append(
+          el("h4", `${secKey[0].toUpperCase() + secKey.slice(1)} section`),
+          el("p", formatIntegritySectionStatus(sec), { class: "badge" }),
+        );
+        for (const f of sec?.findings ?? []) {
+          const item = el("div", null, { class: "finding-row" });
+          item.append(
+            el(
+              "p",
+              `${f.code} (${f.stage})${f.redacted_by_policy ? " · redacted by policy" : ""}`,
+              { class: "badge" },
+            ),
+            el("p", f.detail ?? ""),
+          );
+          card.append(item);
+        }
+        grid.append(card);
+      }
+      icSection.append(grid);
+    }
+  }
+  panel.append(icSection);
+
+  // Section 2: data_plane_integrity
+  const dpiSection = el("section", null, {
+    "aria-label": "Bounded data-plane integrity",
+    "data-testid": "health-dpi-section",
+  });
+  dpiSection.append(el("h3", "Bounded data-plane integrity (resumable)"));
+  const dpiForm = el("form", null, { class: "filters" });
+  for (const name of DPI_CHECK_NAMES) {
+    const row = el("label", null, { class: "checkbox-row" });
+    const cb = el("input", null, { type: "checkbox", "aria-label": `Check ${name}` });
+    cb.checked = current.dpiChecks.includes(name);
+    cb.addEventListener("change", () => {
+      if (cb.checked && !current.dpiChecks.includes(name)) current.dpiChecks.push(name);
+      else if (!cb.checked) current.dpiChecks = current.dpiChecks.filter((c) => c !== name);
+    });
+    row.append(cb, el("span", name));
+    dpiForm.append(row);
+  }
+  const [workLbl, workInput] = labelInput("Max work units (1–10000)", current.dpiWorkDraft);
+  workInput.type = "number";
+  workInput.min = "1";
+  workInput.max = "10000";
+  workInput.addEventListener("input", () => {
+    current.dpiWorkDraft = workInput.value;
+  });
+  const [findLbl, findInput] = labelInput("Max findings (1–100)", current.dpiFindingsDraft);
+  findInput.type = "number";
+  findInput.min = "1";
+  findInput.max = "100";
+  findInput.addEventListener("input", () => {
+    current.dpiFindingsDraft = findInput.value;
+  });
+  dpiForm.append(workLbl, findLbl, el("button", "Run data-plane check", { type: "submit" }));
+  dpiForm.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    run(() => runDataPlaneIntegrity(current, null));
+  });
+  dpiSection.append(dpiForm);
+  if (current.dpiFeedback) {
+    dpiSection.append(
+      el("p", current.dpiFeedback, { role: "status", class: "warning", "data-testid": "dpi-feedback" }),
+    );
+  }
+  const dpiData = current.dpiData;
+  if (dpiData) {
+    if (dpiData.available === false) {
+      dpiSection.append(
+        el(
+          "p",
+          `Whole-database data-plane integrity redacted when scoped (${dpiData.reason ?? "whole_database_check_redacted_when_scoped"}).`,
+          { class: "warning", role: "status", "data-testid": "dpi-scoped-redacted" },
+        ),
+      );
+    } else {
+      dpiSection.append(
+        el(
+          "p",
+          `Status: ${dpiData.complete ? "complete" : "partial"} · checked ${dpiData.checked_count} units · ${(dpiData.findings ?? []).length} findings (${dpiData.redacted_count ?? 0} redacted)`,
+          { "data-testid": "dpi-summary" },
+        ),
+      );
+      if (!dpiData.complete && dpiData.next_cursor) {
+        dpiSection.append(
+          button("Resume next bounded step", () =>
+            runDataPlaneIntegrity(current, dpiData.next_cursor),
+          ),
+        );
+      } else if (!dpiData.complete && !dpiData.next_cursor) {
+        dpiSection.append(
+          el(
+            "p",
+            "Bounded scan stopped before completion without a resume cursor — narrow checks or restart.",
+            { class: "warning", role: "status", "data-testid": "dpi-no-cursor-note" },
+          ),
+        );
+      }
+      if (Array.isArray(dpiData.check_counts) && dpiData.check_counts.length) {
+        const list = el("ul");
+        for (const cc of dpiData.check_counts) {
+          list.append(
+            el("li", `${cc.check}: checked ${cc.checked_count}, findings ${cc.finding_count}`),
+          );
+        }
+        dpiSection.append(list);
+      }
+      for (const f of dpiData.findings ?? []) {
+        const card = el("article", null, { class: "health-card", "data-testid": "dpi-finding" });
+        card.append(
+          el(
+            "h4",
+            `${f.code} · ${f.severity}${f.redacted_by_policy ? " · redacted by policy" : ""}`,
+          ),
+        );
+        if (f.write_cursor) card.append(el("p", `write_cursor: ${f.write_cursor}`));
+        if (f.dependency_id) card.append(el("p", `dependency_id: ${f.dependency_id}`));
+        if (f.operation_id) card.append(el("p", `operation_id: ${f.operation_id}`));
+        for (const target of f.targets ?? []) {
+          const name = target.record?.logical_id ?? target.record?.revision_id ?? target.record?.write_cursor;
+          card.append(button(`Inspect target ${name}`, () => openDetail(target.handle)));
+        }
+        dpiSection.append(card);
+      }
+      exactEvidence(
+        dpiSection,
+        "Raw data-plane integrity JSON",
+        el("pre", JSON.stringify(dpiData, null, 2), { class: "raw-evidence" }),
+      );
+    }
+  }
+  panel.append(dpiSection);
+  if (icData) {
+    scope(panel, icData);
+    bind(icData, () => {
+      if (current.data !== icData) return;
+      scrubDOM(current.workspace);
+      current.workspace = null;
+      if (view === current) queueMicrotask(() => { if (view === current) render(); });
+    });
+  }
+  if (dpiData) {
+    bind(dpiData, () => {
+      if (current.dpiData !== dpiData) return;
+      scrubDOM(current.workspace);
+      current.workspace = null;
+      if (view === current) queueMicrotask(() => { if (view === current) render(); });
+    });
+  }
+}
+
+async function openDistributions(pushHistory = true) {
+  const current = view, focus = document.activeElement;
+  const next = {
+    kind: "distributions",
+    distClass: "node",
+    distScope: activeScope,
+    distKind: "",
+    distPropKey: "",
+    distMaxRows: "10000",
+    data: null,
+    feedback: null,
+  };
+  if (pushHistory) remember(current, focus);
+  view = next;
+  await runDistributions(next);
+}
+
+async function runDistributions(target, accept = null) {
+  const token = ++navigation;
+  const ok = accept ?? (() => token === navigation && view === target);
+  const maxParsed = parseBoundedInt(target.distMaxRows, 1, 100000, 10000, "Max rows");
+  if (!maxParsed.ok) {
+    target.feedback = maxParsed.message;
+    render();
+    return;
+  }
+  const req = {
+    op: "distributions",
+    class: target.distClass ?? "node",
+    max_rows: maxParsed.value,
+    ...(target.distScope !== null && target.distScope !== undefined ? { scope: target.distScope } : {}),
+    ...(target.distKind?.trim() ? { kind: target.distKind.trim() } : {}),
+    ...(target.distPropKey?.trim() ? { property_key: target.distPropKey.trim() } : {}),
+  };
+  try {
+    const data = await api(req, true, ok, { preserveViewOnFailure: true });
+    if (!ok()) return;
+    target.data = data;
+    target.feedback = null;
+    render();
+  } catch (error) {
+    if (error.silent || !ok()) return;
+    target.feedback = `Distributions query did not complete (${error.message}).`;
+    render();
+  }
+}
+
+function renderDistributions() {
+  const current = view, { panel } = shell();
+  current.workspace = panel;
+  panel.append(
+    el("h2", "Data summaries & property distributions"),
+    el(
+      "p",
+      "Bounded policy-filtered facets and projected Filterable property distributions (canonical_property_values only).",
+      { class: "muted" },
+    ),
+  );
+  const form = el("form", null, { class: "filters" });
+  const clsLbl = el("label", "Distribution class");
+  const clsSel = el("select", null, { "aria-label": "Distribution class" });
+  for (const [v, t] of [["node", "Canonical nodes"], ["edge", "Canonical edges"]]) {
+    clsSel.append(el("option", t, { value: v }));
+  }
+  clsSel.value = current.distClass;
+  clsSel.addEventListener("change", () => {
+    current.distClass = clsSel.value;
+  });
+  clsLbl.append(clsSel);
+  form.append(clsLbl);
+
+  if (isMultiScope() || current.distScope !== null) {
+    const scLbl = el("label", "Distribution scope");
+    const scSel = buildScopeSelect("Distribution scope", current.distScope, false);
+    scSel.addEventListener("change", () => {
+      current.distScope = decodeScopeOption(scSel.value);
+      activeScope = current.distScope;
+    });
+    scLbl.append(scSel);
+    form.append(scLbl);
+  }
+  const [kLbl, kInp] = labelInput("Kind filter", current.distKind);
+  kInp.addEventListener("input", () => {
+    current.distKind = kInp.value;
+  });
+  const [pLbl, pInp] = labelInput("Property key filter", current.distPropKey);
+  pInp.addEventListener("input", () => {
+    current.distPropKey = pInp.value;
+  });
+  const [mLbl, mInp] = labelInput("Max rows (1–100000)", current.distMaxRows);
+  mInp.type = "number";
+  mInp.min = "1";
+  mInp.max = "100000";
+  mInp.addEventListener("input", () => {
+    current.distMaxRows = mInp.value;
+  });
+  form.append(kLbl, pLbl, mLbl, el("button", "Compute distributions", { type: "submit" }));
+  form.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    run(() => runDistributions(current));
+  });
+  panel.append(form);
+  if (current.feedback) {
+    panel.append(el("p", current.feedback, { role: "status", class: "warning" }));
+  }
+
+  const data = current.data;
+  if (data) {
+    const sc = data.scope ?? {};
+    panel.append(
+      el(
+        "p",
+        `Coverage: ${sc.coverage ?? "unknown"} (${data.status}) · examined ${sc.examined_rows ?? 0} · visible ${sc.visible_rows ?? 0} · withheld ${sc.withheld_rows ?? 0} · property source: ${sc.property_source ?? "unknown"}`,
+        { "data-testid": "distributions-summary" },
+      ),
+    );
+    const bodyCard = el("section", null, { class: "dist-card", "data-testid": "dist-body-bytes" });
+    bodyCard.append(el("h3", "Body bytes summary"), el("p", formatBodyBytesSummary(data.body_bytes_summary)));
+    panel.append(bodyCard);
+
+    const facetGrid = el("div", null, { class: "dist-grid", "data-testid": "dist-facets" });
+    const renderFacetCard = (title, facet) => {
+      if (!facet) return;
+      const card = el("article", null, { class: "dist-card" });
+      card.append(el("h4", title));
+      const list = el("ul");
+      for (const b of facet.buckets ?? []) list.append(el("li", `${b.key === "" ? '""' : b.key}: ${b.count}`));
+      if (facet.other_count) list.append(el("li", `other: ${facet.other_count}`));
+      card.append(list);
+      facetGrid.append(card);
+    };
+    renderFacetCard("By kind", data.facets?.by_kind);
+    renderFacetCard("By scope", data.facets?.by_scope);
+    renderFacetCard("By state", data.facets?.by_state);
+    renderFacetCard("By structural role", data.facets?.by_role);
+    if (data.facets?.by_lifecycle) {
+      const lc = data.facets.by_lifecycle;
+      const card = el("article", null, { class: "dist-card" });
+      card.append(
+        el("h4", "By lifecycle"),
+        el("p", `current_active: ${lc.current_active} · superseded: ${lc.superseded} · inactive_other: ${lc.inactive_other}`),
+      );
+      facetGrid.append(card);
+    }
+    panel.append(facetGrid);
+
+    panel.append(el("h3", "Projected Filterable property distributions"));
+    if (!data.properties?.length) {
+      panel.append(el("p", "No projected Filterable property values observed in this bounded scan.", { class: "muted" }));
+    } else {
+      const propGrid = el("div", null, { class: "dist-grid", "data-testid": "dist-properties" });
+      for (const prop of data.properties) {
+        const card = el("article", null, { class: "dist-card", "data-testid": `dist-prop-${prop.key}` });
+        const cov =
+          prop.coverage_ratio !== null && prop.coverage_ratio !== undefined
+            ? `${(Number(prop.coverage_ratio) * 100).toFixed(1)}%`
+            : "unavailable (partial)";
+        const miss =
+          prop.missing_count !== null && prop.missing_count !== undefined
+            ? String(prop.missing_count)
+            : "unavailable (partial)";
+        card.append(
+          el("h4", prop.key),
+          el("p", `Present ${prop.present_count} · Missing ${miss} · Coverage ${cov}`),
+          el(
+            "p",
+            `Types: string ${prop.type_counts?.string ?? 0}, int ${prop.type_counts?.integer ?? 0}, float ${prop.type_counts?.float ?? 0}, bool ${prop.type_counts?.boolean ?? 0}`,
+            { class: "muted" },
+          ),
+        );
+        if (prop.numeric) {
+          const n = prop.numeric;
+          card.append(
+            el(
+              "p",
+              `Numeric (${n.count}): min ${n.min_i64 ?? n.min} · p50 ${n.p50} · max ${n.max_i64 ?? n.max}${n.precision_lossy ? " (i64 > 2^53 precision lossy in f64)" : ""}`,
+            ),
+          );
+        }
+        if (prop.boolean) {
+          card.append(el("p", `Boolean: true ${prop.boolean.true_count} · false ${prop.boolean.false_count}`));
+        }
+        if (prop.top_strings?.length) {
+          const ul = el("ul");
+          for (const s of prop.top_strings) {
+            ul.append(el("li", `${s.value}${s.truncated ? "…" : ""}: ${s.count}`));
+          }
+          card.append(el("p", `Top strings (${prop.top_strings_mode}):`, { class: "muted" }), ul);
+        }
+        propGrid.append(card);
+      }
+      panel.append(propGrid);
+    }
+    scope(panel, data);
+    bind(data, () => {
+      if (current.data !== data) return;
+      scrubDOM(current.workspace);
+      current.workspace = null;
+      if (view === current) queueMicrotask(() => { if (view === current) render(); });
+    });
+  }
+}
+
+async function openStoredFtsHistory(pushHistory = true) {
+  const current = view, focus = document.activeElement;
+  const next = {
+    kind: "stored_fts",
+    table: "search_index",
+    lifecycle: "all",
+    query: "",
+    ftsScope: activeScope,
+    limitDraft: "25",
+    after: "0",
+    data: null,
+    feedback: null,
+  };
+  if (pushHistory) remember(current, focus);
+  view = next;
+  await runStoredFts(next, "0");
+}
+
+async function runStoredFts(target, after = "0", accept = null, executedRequest = null) {
+  const token = ++navigation;
+  const ok = accept ?? (() => token === navigation && view === target);
+  let req;
+  if (executedRequest) {
+    req = {
+      op: "lexical_stored_history",
+      table: executedRequest.table ?? "search_index",
+      lifecycle: executedRequest.lifecycle ?? "all",
+      after: String(after ?? "0"),
+      limit: executedRequest.limit ?? 25,
+      ...(executedRequest.query ? { query: executedRequest.query } : {}),
+      ...(executedRequest.scope !== null && executedRequest.scope !== undefined
+        ? { scope: executedRequest.scope }
+        : {}),
+    };
+  } else {
+    const limParsed = parseBoundedInt(target.limitDraft, 1, 100, 25, "Limit");
+    if (!limParsed.ok) {
+      target.feedback = limParsed.message;
+      render();
+      return;
+    }
+    req = {
+      op: "lexical_stored_history",
+      table: target.table ?? "search_index",
+      lifecycle: target.lifecycle ?? "all",
+      after: String(after ?? "0"),
+      limit: limParsed.value,
+      ...(target.query?.trim() ? { query: target.query.trim() } : {}),
+      ...(target.ftsScope !== null && target.ftsScope !== undefined ? { scope: target.ftsScope } : {}),
+    };
+  }
+  try {
+    const data = await api(req, true, ok, { preserveViewOnFailure: true });
+    if (!ok()) return;
+    target.after = String(after ?? "0");
+    target.data = data;
+    target.feedback = null;
+    render();
+  } catch (error) {
+    if (error.silent || !ok()) return;
+    target.feedback = `Stored FTS history query did not complete (${error.message}).`;
+    render();
+  }
+}
+
+function renderStoredFtsHistory() {
+  const current = view, { panel } = shell();
+  current.workspace = panel;
+  panel.append(
+    el("h2", "Stored FTS shadow history"),
+    el(
+      "p",
+      "Stored FTS shadow scan (first 4096 bytes match window) — inspects retained/inactive shadow entries under D-01; not an active serving query.",
+      { class: "muted", "data-testid": "stored-fts-banner" },
+    ),
+  );
+  const form = el("form", null, { class: "filters" });
+  const tblLbl = el("label", "FTS shadow table");
+  const tblSel = el("select", null, { "aria-label": "FTS shadow table" });
+  for (const t of ["search_index", "search_index_edges", "search_index_v2", "property_search_index"]) {
+    tblSel.append(el("option", t, { value: t }));
+  }
+  tblSel.value = current.table;
+  tblSel.addEventListener("change", () => {
+    current.table = tblSel.value;
+  });
+  tblLbl.append(tblSel);
+  form.append(tblLbl);
+
+  const lcLbl = el("label", "Shadow lifecycle filter");
+  const lcSel = el("select", null, { "aria-label": "Shadow lifecycle filter" });
+  for (const [v, t] of [
+    ["all", "all"],
+    ["active_only", "active_only"],
+    ["superseded_only", "superseded_only"],
+    ["inactive_only", "inactive_only"],
+  ]) {
+    lcSel.append(el("option", t, { value: v }));
+  }
+  lcSel.value = current.lifecycle;
+  lcSel.addEventListener("change", () => {
+    current.lifecycle = lcSel.value;
+  });
+  lcLbl.append(lcSel);
+  form.append(lcLbl);
+
+  if (isMultiScope() || current.ftsScope !== null) {
+    const scLbl = el("label", "Shadow scope filter");
+    const scSel = buildScopeSelect("Shadow scope filter", current.ftsScope, false);
+    scSel.addEventListener("change", () => {
+      current.ftsScope = decodeScopeOption(scSel.value);
+      activeScope = current.ftsScope;
+    });
+    scLbl.append(scSel);
+    form.append(scLbl);
+  }
+  const [qLbl, qInp] = labelInput("Shadow text filter (first 4096 bytes)", current.query);
+  qInp.addEventListener("input", () => {
+    current.query = qInp.value;
+  });
+  const [lLbl, lInp] = labelInput("Shadow page limit (1–100)", current.limitDraft);
+  lInp.type = "number";
+  lInp.min = "1";
+  lInp.max = "100";
+  lInp.addEventListener("input", () => {
+    current.limitDraft = lInp.value;
+  });
+  form.append(qLbl, lLbl, el("button", "Inspect stored FTS", { type: "submit" }));
+  form.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    run(() => runStoredFts(current, "0"));
+  });
+  panel.append(form);
+  if (current.feedback) {
+    panel.append(el("p", current.feedback, { role: "status", class: "warning" }));
+  }
+
+  const data = current.data;
+  if (data) {
+    const sc = data.scope ?? {};
+    panel.append(
+      el(
+        "p",
+        `Table ${data.request?.table} · returned ${sc.returned ?? 0} · examined ${sc.examined ?? 0} · withheld ${sc.withheld ?? 0} · ownerless ${sc.ownerless ?? 0}`,
+        { "data-testid": "stored-fts-summary" },
+      ),
+    );
+    const list = el("div", null, { class: "record-list", role: "list" });
+    if (!data.items?.length) {
+      list.append(el("p", "No policy-visible stored FTS shadow entries matched.", { class: "muted" }));
+    }
+    for (const item of data.items ?? []) {
+      const card = el("article", null, { class: "fts-shadow-item", "data-testid": "stored-fts-item" });
+      const metaParts = [
+        `shadow id ${item.shadow_id}`,
+        `cursor ${item.write_cursor ?? "invalid"}`,
+        `lifecycle ${item.lifecycle_state}`,
+        item.kind ? `kind ${item.kind}` : null,
+        item.status ? `status ${item.status}` : null,
+        item.attr_name ? `attr ${item.attr_name}` : null,
+        item.redacted_by_policy ? "redacted by policy" : null,
+      ].filter(Boolean);
+      card.append(el("p", metaParts.join(" · "), { class: "badge" }));
+      if (item.preview !== null && item.preview !== undefined) {
+        card.append(el("pre", `${item.preview}${item.preview_truncated ? "…" : ""}`));
+      } else {
+        card.append(el("p", "Preview withheld or null.", { class: "muted" }));
+      }
+      vectorOrigins(card, item);
+      list.append(card);
+    }
+    panel.append(list);
+    if (sc.continuation) {
+      const executedReq = data.request ?? {};
+      panel.append(
+        button("Next shadow page", () =>
+          runStoredFts(current, sc.continuation, null, executedReq),
+        ),
+      );
+    }
+    scope(panel, data);
+    bind(data, () => {
+      if (current.data !== data) return;
+      scrubDOM(current.workspace);
+      current.workspace = null;
+      if (view === current) queueMicrotask(() => { if (view === current) render(); });
+    });
+  }
 }

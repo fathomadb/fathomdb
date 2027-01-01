@@ -528,7 +528,7 @@ pub enum EngineError {
     /// A governed constrained graph-expansion request was refused.
     GraphExpansion(GraphExpansionErrorV1),
     /// An operator-only bounded data-plane integrity request failed.
-    #[cfg(feature = "operator")]
+    #[cfg(any(feature = "operator", feature = "integrity-check"))]
     DataPlaneIntegrity(DataPlaneIntegrityErrorV1),
     Overloaded,
     Closing,
@@ -709,7 +709,7 @@ impl From<GraphExpansionErrorV1> for EngineError {
     }
 }
 
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 impl From<DataPlaneIntegrityErrorV1> for EngineError {
     fn from(error: DataPlaneIntegrityErrorV1) -> Self {
         Self::DataPlaneIntegrity(error)
@@ -773,7 +773,7 @@ impl Display for EngineError {
             Self::Evidence(error) => write!(f, "evidence: {error}"),
             Self::DependencyTrace(error) => write!(f, "dependency trace: {error}"),
             Self::GraphExpansion(error) => write!(f, "graph expansion: {error}"),
-            #[cfg(feature = "operator")]
+            #[cfg(any(feature = "operator", feature = "integrity-check"))]
             Self::DataPlaneIntegrity(error) => write!(f, "data-plane integrity: {error}"),
             Self::Overloaded => write!(f, "engine overloaded"),
             Self::Closing => write!(f, "engine is closing"),
@@ -881,7 +881,7 @@ impl EngineError {
             | Self::Extractor
             | Self::Consolidator
             | Self::VectorEquivalenceMismatch { .. } => "fatal",
-            #[cfg(feature = "operator")]
+            #[cfg(any(feature = "operator", feature = "integrity-check"))]
             Self::DataPlaneIntegrity(_) => "fatal",
         }
     }
@@ -932,7 +932,7 @@ impl EngineError {
             Self::Evidence(_) => ErrorCodeSlot::Evidence,
             Self::DependencyTrace(_) => ErrorCodeSlot::DependencyTrace,
             Self::GraphExpansion(_) => ErrorCodeSlot::GraphExpansion,
-            #[cfg(feature = "operator")]
+            #[cfg(any(feature = "operator", feature = "integrity-check"))]
             Self::DataPlaneIntegrity(_) => ErrorCodeSlot::DataPlaneIntegrity,
             Self::Overloaded => ErrorCodeSlot::Overloaded,
             Self::Closing => ErrorCodeSlot::Closing,
@@ -1402,7 +1402,7 @@ mod tests {
             assert_eq!(err.is_retryable(), expected_retryable, "EngineError retryable: {err:?}");
         }
 
-        #[cfg(feature = "operator")]
+        #[cfg(any(feature = "operator", feature = "integrity-check"))]
         {
             let dpi = EngineError::DataPlaneIntegrity(DataPlaneIntegrityErrorV1::new(
                 DataPlaneIntegrityErrorReasonV1::InspectionNotQuiescent,

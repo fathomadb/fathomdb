@@ -852,6 +852,348 @@ impl Reader {
 }
 
 impl Reader {
+    pub(crate) fn lexical_stored_history(
+        &mut self,
+        table: &str,
+        query: Option<&str>,
+        scope: Option<&str>,
+        lifecycle: Option<&str>,
+        after: i64,
+        limit: Option<usize>,
+    ) -> Result<Value, &'static str> {
+        use rusqlite::types::ValueRef;
+        const MAX_EXAMINED: usize = 100_000;
+        const MATCH_WINDOW_BYTES: usize = 4096;
+        const PREVIEW_BYTES: usize = 512;
+
+        let limit = limit.unwrap_or(25);
+        if after < 0 || !(1..=100).contains(&limit) {
+            return Err("invalid_range");
+        }
+        if let Some(q) = query {
+            if q.len() > 4096 {
+                return Err("invalid_range");
+            }
+        }
+        if let Some(s) = scope {
+            if !crate::session::valid_engine_scope(s) {
+                return Err("invalid_range");
+            }
+        }
+        let lifecycle = lifecycle.unwrap_or("all");
+        if !matches!(lifecycle, "all" | "active_only" | "superseded_only" | "inactive_only") {
+            return Err("invalid_range");
+        }
+
+        let (class, shadow_table, text_col, kind_col, status_col, attr_col, cursor_col) =
+            match table {
+                "search_index" => {
+                    (Class::Node, "search_index_content", "c0", Some("c1"), None, None, "c2")
+                }
+                "search_index_edges" => {
+                    (Class::Edge, "search_index_edges_content", "c0", Some("c1"), None, None, "c2")
+                }
+                "search_index_v2" => (
+                    Class::Node,
+                    "search_index_v2_content",
+                    "c1",
+                    Some("c0"),
+                    Some("c2"),
+                    None,
+                    "c3",
+                ),
+                "property_search_index" => (
+                    Class::Node,
+                    "property_search_index_content",
+                    "c0",
+                    None,
+                    None,
+                    Some("c1"),
+                    "c2",
+                ),
+                _ => return Err("invalid_range"),
+            };
+
+        let query_lower = query.filter(|q| !q.is_empty()).map(str::to_lowercase);
+        let deadline = std::time::Instant::now() + WORK_TIME;
+        let c = self.session.connection()?;
+        let context = self.context(&c)?;
+        let policy = self.session.policy;
+
+        let kind_expr = kind_col
+            .map(|col| format!("CASE WHEN octet_length({col})<=4096 THEN CAST({col} AS TEXT) END"))
+            .unwrap_or_else(|| "NULL".to_string());
+        let status_expr = status_col
+            .map(|col| format!("CASE WHEN octet_length({col})<=4096 THEN CAST({col} AS TEXT) END"))
+            .unwrap_or_else(|| "NULL".to_string());
+        let attr_expr = attr_col
+            .map(|col| format!("CASE WHEN octet_length({col})<=4096 THEN CAST({col} AS TEXT) END"))
+            .unwrap_or_else(|| "NULL".to_string());
+
+        let sql = format!(
+            "SELECT id, {cursor_col}, {kind_expr}, {status_expr}, {attr_expr} \
+             FROM {shadow_table} WHERE id > ?1 ORDER BY id LIMIT 100001"
+        );
+        let map_sql_err = |err: rusqlite::Error| {
+            if err.sqlite_error_code() == Some(rusqlite::ErrorCode::OperationInterrupted) {
+                "budget_exhausted"
+            } else {
+                "storage"
+            }
+        };
+        let mut stmt = c.prepare(&sql).map_err(map_sql_err)?;
+        let mut rows = stmt.query([after]).map_err(map_sql_err)?;
+
+        let mut items = Vec::new();
+        let mut examined = 0usize;
+        let mut withheld = 0usize;
+        let mut ownerless = 0usize;
+        let mut bytes = 16384usize;
+        let mut partial = false;
+        let mut time_capped = false;
+        let mut last_id = after;
+
+        while let Some(row) = rows.next().map_err(map_sql_err)? {
+            if std::time::Instant::now() >= deadline {
+                partial = true;
+                time_capped = true;
+                break;
+            }
+            if examined >= MAX_EXAMINED {
+                partial = true;
+                break;
+            }
+            examined += 1;
+
+            let id: i64 = row.get(0).map_err(map_sql_err)?;
+            let write_cursor_opt: Option<i64> = match row.get_ref(1).map_err(map_sql_err)? {
+                ValueRef::Integer(n) if n > 0 => Some(n),
+                _ => None,
+            };
+            let meta_kind: Option<String> = row.get(2).map_err(map_sql_err)?;
+            let meta_status: Option<String> = row.get(3).map_err(map_sql_err)?;
+            let meta_attr: Option<String> = row.get(4).map_err(map_sql_err)?;
+
+            // Resolve canonical owners (if cursor valid). `LIMIT 6` detects > 5 owner overflow fail-closed.
+            let mut owners: Vec<(Locator, String, bool, Classification)> = Vec::new();
+            let mut all_owners_permitted = true;
+            if let Some(wc) = write_cursor_opt {
+                let mut ostmt = c
+                    .prepare_cached(&format!(
+                        "SELECT rowid, scope, superseded_at IS NOT NULL \
+                         FROM {} WHERE write_cursor=?1 LIMIT 6",
+                        class.table()
+                    ))
+                    .map_err(map_sql_err)?;
+                let mut orows = ostmt.query([wc]).map_err(map_sql_err)?;
+                while let Some(orow) = orows.next().map_err(map_sql_err)? {
+                    if owners.len() >= 5 {
+                        all_owners_permitted = false;
+                        break;
+                    }
+                    let rowid: i64 = orow.get(0).map_err(map_sql_err)?;
+                    let owner_scope: String = orow.get(1).map_err(map_sql_err)?;
+                    let is_superseded: bool = orow.get(2).map_err(map_sql_err)?;
+                    let revision_rowid: Option<i64> = c
+                        .prepare_cached(
+                            "SELECT rowid FROM _fathomdb_artifact_revisions \
+                             WHERE scope=?1 AND artifact_class=?2 AND write_cursor=?3",
+                        )
+                        .map_err(map_sql_err)?
+                        .query_row(params![&owner_scope, class.label(), wc], |r| r.get(0))
+                        .optional()
+                        .map_err(map_sql_err)?;
+                    let loc = Locator { class, rowid, cursor: wc, revision_rowid };
+                    let (_, cls) = Self::summary_fields(&c, &loc, &["kind", "scope"])?;
+                    if !policy.permits(cls) {
+                        all_owners_permitted = false;
+                    }
+                    owners.push((loc, owner_scope, is_superseded, cls));
+                }
+            }
+
+            // Ownerless or invalid write_cursor -> fail closed as `owner_missing_redacted`.
+            if write_cursor_opt.is_none() || owners.is_empty() {
+                ownerless += 1;
+                if !policy.show_erased {
+                    withheld += 1;
+                    last_id = id;
+                    continue;
+                }
+                // Never run query matching or expose metadata on ownerless rows.
+                if query_lower.is_some() || scope.is_some() || lifecycle != "all" {
+                    last_id = id;
+                    continue;
+                }
+                if items.len() == limit {
+                    partial = true;
+                    break;
+                }
+                let item = json!({
+                    "shadow_id": id.to_string(),
+                    "table": table,
+                    "write_cursor": write_cursor_opt.map(|v| v.to_string()),
+                    "lifecycle_state": "owner_missing_redacted",
+                    "kind": Value::Null,
+                    "status": Value::Null,
+                    "attr_name": Value::Null,
+                    "preview": Value::Null,
+                    "preview_bytes": 0,
+                    "total_text_bytes": Value::Null,
+                    "preview_truncated": false,
+                    "redacted_by_policy": true,
+                    "origin": {"state": "missing", "targets": []},
+                });
+                let size = serde_json::to_vec(&item).map_err(|_| "storage")?.len() + 100;
+                if bytes + size > RESPONSE - 16384 {
+                    if items.is_empty() {
+                        return Err("budget_exhausted");
+                    }
+                    partial = true;
+                    break;
+                }
+                bytes += size;
+                last_id = id;
+                items.push(item);
+                continue;
+            }
+
+            // Multi-owner D-01: withhold if ANY owner is unpermitted (skipping query match!).
+            if !all_owners_permitted {
+                withheld += 1;
+                last_id = id;
+                continue;
+            }
+
+            if let Some(wanted_scope) = scope {
+                if !owners.iter().any(|(_, s, _, _)| s == wanted_scope) {
+                    last_id = id;
+                    continue;
+                }
+            }
+
+            let lifecycle_state = if owners.iter().all(|(_, _, sup, _)| *sup) {
+                "superseded"
+            } else if owners.iter().any(|(_, _, sup, cls)| !*sup && !cls.inactive) {
+                "active"
+            } else {
+                "inactive_other"
+            };
+
+            let lifecycle_ok = match lifecycle {
+                "all" => true,
+                "active_only" => lifecycle_state == "active",
+                "superseded_only" => lifecycle_state == "superseded",
+                "inactive_only" => lifecycle_state != "active",
+                _ => false,
+            };
+            if !lifecycle_ok {
+                last_id = id;
+                continue;
+            }
+
+            // Bounded `crate::window::Column` read (`<= 4096 B` match window, `<= 512 B` preview).
+            let col = crate::window::Column::open(&c, shadow_table, text_col, id)?;
+            let total_text_bytes = col.len();
+            let window_raw = col.read(0, MATCH_WINDOW_BYTES)?;
+            let (window_text, _window_n) =
+                utf8_prefix(window_raw.as_deref().unwrap_or_default(), MATCH_WINDOW_BYTES)?;
+
+            if let Some(ref q_low) = query_lower {
+                if !window_text.to_lowercase().contains(q_low) {
+                    last_id = id;
+                    continue;
+                }
+            }
+
+            if items.len() == limit {
+                partial = true;
+                break;
+            }
+
+            let (preview_text, preview_n) = utf8_prefix(window_text.as_bytes(), PREVIEW_BYTES)?;
+            let preview_truncated = total_text_bytes.is_some_and(|t| t > preview_n);
+
+            // Estimate size before minting handles.
+            let mut target_records = Vec::with_capacity(owners.len());
+            for (loc, _, _, _) in &owners {
+                let (rec, cls) = Self::summary(&c, loc, policy)?;
+                if !policy.permits(cls) {
+                    return Err("refused");
+                }
+                target_records.push((loc.clone(), rec));
+            }
+            let placeholder_targets: Vec<Value> = target_records
+                .iter()
+                .map(|(_, rec)| json!({"handle": "0".repeat(64), "record": rec}))
+                .collect();
+            let mut item = json!({
+                "shadow_id": id.to_string(),
+                "table": table,
+                "write_cursor": write_cursor_opt.map(|v| v.to_string()),
+                "lifecycle_state": lifecycle_state,
+                "kind": meta_kind,
+                "status": meta_status,
+                "attr_name": meta_attr,
+                "preview": preview_text,
+                "preview_bytes": preview_n,
+                "total_text_bytes": total_text_bytes.map(|n| n.to_string()),
+                "preview_truncated": preview_truncated,
+                "redacted_by_policy": false,
+                "origin": {
+                    "state": if target_records.len() == 1 { "exact" } else { "choices" },
+                    "targets": placeholder_targets
+                },
+            });
+            let size = serde_json::to_vec(&item).map_err(|_| "storage")?.len() + 100;
+            if bytes + size > RESPONSE - 16384 {
+                if items.is_empty() {
+                    return Err("budget_exhausted");
+                }
+                partial = true;
+                break;
+            }
+            let mut real_targets = Vec::with_capacity(target_records.len());
+            for (loc, rec) in target_records {
+                real_targets.push(json!({"handle": self.mint(loc), "record": rec}));
+            }
+            item["origin"]["targets"] = json!(real_targets);
+            bytes += size;
+            last_id = id;
+            items.push(item);
+        }
+
+        let continuation = if partial { Some(last_id.to_string()) } else { None };
+        Self::lexical_bounded(json!({
+            "status": if partial { "partial" } else { "complete" },
+            "items": items,
+            "request": {
+                "table": table,
+                "query": query,
+                "scope": scope,
+                "lifecycle": lifecycle,
+                "after": after.to_string(),
+                "limit": limit,
+            },
+            "context": Self::finished(context),
+            "scope": {
+                "evidence": "stored_fts_shadow_scan; not active serving query",
+                "match_scope": "first_4096_bytes",
+                "preview_byte_cap": PREVIEW_BYTES,
+                "examined": examined,
+                "examined_cap": MAX_EXAMINED,
+                "withheld": withheld,
+                "ownerless": ownerless,
+                "returned": items.len(),
+                "continuation": continuation,
+                "partial": partial,
+                "reason": if time_capped { Some("operation_work_deadline") } else if partial { Some("page_or_work_or_byte_cap") } else { None },
+                "policy": self.session.policy,
+                "response_byte_cap": RESPONSE,
+            }
+        }))
+    }
+
     pub(super) fn lexical_bounded(mut response: Value) -> Result<Value, &'static str> {
         loop {
             if serde_json::to_vec(&response).map_err(|_| "storage")?.len() <= RESPONSE {

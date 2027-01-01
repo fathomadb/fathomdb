@@ -114,6 +114,58 @@ enum Request {
         #[serde(default)]
         outcome: Option<String>,
     },
+    IntegrityCheck {
+        #[serde(default)]
+        full: bool,
+        #[serde(default)]
+        scope: Option<String>,
+    },
+    DataPlaneIntegrity {
+        #[serde(default)]
+        checks: Option<Vec<String>>,
+        #[serde(default)]
+        max_work_units: Option<u32>,
+        #[serde(default)]
+        max_findings: Option<u32>,
+        #[serde(default)]
+        cursor: Option<String>,
+        #[serde(default)]
+        scope: Option<String>,
+    },
+    Distributions {
+        class: Class,
+        #[serde(default)]
+        scope: Option<String>,
+        #[serde(default)]
+        kind: Option<String>,
+        #[serde(default)]
+        property_key: Option<String>,
+        #[serde(default)]
+        max_rows: Option<usize>,
+    },
+    VectorStageCompare {
+        handle: String,
+        vector_rowid: String,
+        #[serde(default)]
+        limit: Option<usize>,
+        #[serde(default)]
+        shortlist_k: Option<usize>,
+        #[serde(default)]
+        include_projection: bool,
+    },
+    LexicalStoredHistory {
+        table: String,
+        #[serde(default)]
+        query: Option<String>,
+        #[serde(default)]
+        scope: Option<String>,
+        #[serde(default)]
+        lifecycle: Option<String>,
+        #[serde(default)]
+        after: Option<String>,
+        #[serde(default)]
+        limit: Option<usize>,
+    },
     Lexical {
         route: crate::storage::lexical::Route,
         query: String,
@@ -372,6 +424,62 @@ pub(crate) fn dispatch_result(
         Request::ActuationReceipts { after, limit, scope, outcome } => reader
             .actuation_receipts(after.as_deref(), limit, scope.as_deref(), outcome.as_deref())
             .map_err(crate::failure::Failure::read),
+        Request::IntegrityCheck { full, scope } => {
+            reader.integrity_check(full, scope.as_deref()).map_err(crate::failure::Failure::read)
+        }
+        Request::DataPlaneIntegrity { checks, max_work_units, max_findings, cursor, scope } => {
+            reader
+                .data_plane_integrity(
+                    checks,
+                    max_work_units,
+                    max_findings,
+                    cursor.as_deref(),
+                    scope.as_deref(),
+                )
+                .map_err(crate::failure::Failure::read)
+        }
+        Request::Distributions { class, scope, kind, property_key, max_rows } => reader
+            .distributions(
+                class,
+                scope.as_deref(),
+                kind.as_deref(),
+                property_key.as_deref(),
+                max_rows,
+            )
+            .map_err(crate::failure::Failure::read),
+        Request::VectorStageCompare {
+            handle,
+            vector_rowid,
+            limit,
+            shortlist_k,
+            include_projection,
+        } => reader
+            .vector_stage_compare(
+                &handle,
+                vector_rowid.parse().map_err(|_| crate::failure::Failure::read("invalid_range"))?,
+                limit,
+                shortlist_k,
+                include_projection,
+            )
+            .map_err(crate::failure::Failure::read),
+        Request::LexicalStoredHistory { table, query, scope, lifecycle, after, limit } => {
+            let after_val = match after {
+                Some(ref s) => {
+                    s.parse::<i64>().map_err(|_| crate::failure::Failure::read("invalid_range"))?
+                }
+                None => 0,
+            };
+            reader
+                .lexical_stored_history(
+                    &table,
+                    query.as_deref(),
+                    scope.as_deref(),
+                    lifecycle.as_deref(),
+                    after_val,
+                    limit,
+                )
+                .map_err(crate::failure::Failure::read)
+        }
         Request::Lexical { route, query, property, filter, view, scope, limit, collapse } => reader
             .lexical_result_with_collapse(
                 crate::storage::lexical::Query {

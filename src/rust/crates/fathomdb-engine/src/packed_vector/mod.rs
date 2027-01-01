@@ -233,7 +233,7 @@ pub(crate) struct IntegrityReport {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 pub(crate) struct VerifiedChunkSlots {
     pub(crate) source_type: String,
     pub(crate) active_slots: Vec<(usize, i64)>,
@@ -3936,7 +3936,7 @@ impl PackedVectorStore {
     /// Returns the verified `(slot, rowid)` entries, `source_type`, and decoded
     /// `_fathomdb_vector_chunk_attrs` so callers (e.g. resumable
     /// `data_plane_integrity`) can verify canonical/sidecar ownership and attribute parity.
-    #[cfg(feature = "operator")]
+    #[cfg(any(feature = "operator", feature = "integrity-check"))]
     pub(crate) fn verify_single_chunk_on_conn(
         conn: &Connection,
         chunk_id: i64,

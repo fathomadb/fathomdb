@@ -1,24 +1,24 @@
 use std::fmt::{Display, Formatter};
 
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 use std::collections::{BTreeMap, BTreeSet};
 
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 use rusqlite::types::ValueRef;
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 use rusqlite::{Connection, OptionalExtension};
 
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 use sha2::{Digest, Sha256};
 
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 use crate::write_commit::load_next_cursor;
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 use crate::write_commit::{next_active_node_scope, other_active_node_scope_exists};
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 use crate::{current_epoch_seconds, Engine, EngineError};
 
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 mod streaming;
 
 const SCHEMA_VERSION: u32 = 1;
@@ -31,24 +31,24 @@ const MAX_UNBOUNDED_FINDINGS: u32 = 10_000;
 /// Row-value comparison compiles to an `O(log N)` B-tree seek on
 /// `sqlite_autoindex__fathomdb_source_dependencies_1` instead of a self-JOIN
 /// full table scan + `USE TEMP B-TREE FOR ORDER BY`.
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 const DEP_KEYSET_NEXT_SQL: &str = "\
 SELECT rowid,schema_version,dependency_id,derived_revision_id,\
        registered_dependency_generation,scope \
 FROM _fathomdb_source_dependencies \
 WHERE (scope, dependency_id, rowid) > (?1, ?2, ?3) \
 ORDER BY scope, dependency_id, rowid LIMIT 1";
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 const FIRST_SQLITE_ROWID: i64 = i64::MIN;
 
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 const NODE_BODY_OWNER_QUERY: &str =
     "SELECT n.write_cursor,r.revision_id,n.body,n.kind FROM canonical_nodes n \
      INDEXED BY canonical_nodes_write_cursor_idx \
      LEFT JOIN _fathomdb_artifact_revisions r \
        ON r.scope=n.scope AND r.artifact_class='node' AND r.write_cursor=n.write_cursor \
      WHERE n.write_cursor>?1 ORDER BY n.write_cursor LIMIT ?2";
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 const EDGE_BODY_OWNER_QUERY: &str =
     "SELECT e.write_cursor,r.revision_id,e.body,e.kind,e.superseded_at,e.t_invalid,e.properties \
      FROM canonical_edges e \
@@ -56,7 +56,7 @@ const EDGE_BODY_OWNER_QUERY: &str =
      LEFT JOIN _fathomdb_artifact_revisions r \
        ON r.scope=e.scope AND r.artifact_class='edge' AND r.write_cursor=e.write_cursor \
      WHERE e.write_cursor>?1 ORDER BY e.write_cursor LIMIT ?2";
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 const EDGE_ENDPOINT_OWNER_QUERY: &str =
     "SELECT e.write_cursor,e.scope,e.from_id,e.to_id,e.superseded_at \
      FROM canonical_edges e \
@@ -85,7 +85,7 @@ const PROPERTY_VALUE_MEMBER_QUERY: &str =
     "SELECT entity_class,write_cursor,attr_name,value_type,text_val,num_val,bool_val \
      FROM canonical_property_values WHERE entity_class>=?1 \
      ORDER BY entity_class,write_cursor,attr_name LIMIT ?2";
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 const ATTRIBUTE_OWNER_QUERY: &str = "SELECT n.write_cursor,r.revision_id,\
             CASE WHEN n.state='active' AND n.superseded_at IS NULL THEN n.body ELSE '' END,\
             CASE WHEN n.state='active' AND n.superseded_at IS NULL THEN n.properties ELSE NULL END,\
@@ -107,14 +107,14 @@ const DENSE_SPAN_MEMBER_QUERY: &str = "SELECT vector_rowid,write_cursor FROM _fa
 #[cfg(all(feature = "operator", feature = "test-hooks"))]
 const DENSE_VECTOR_MEMBER_QUERY: &str =
     "SELECT rowid,rowid FROM _fathomdb_vector_row_loc WHERE rowid>=?1 ORDER BY rowid LIMIT ?2";
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 const CURRENT_GENERATION_QUERY: &str =
     "SELECT c.generation_id,g.schema_version,g.role,g.retired_boundary,g.transition_boundary,\
             g.declaration_sha256 \
      FROM _fathomdb_projection_generation_current c \
      CROSS JOIN _fathomdb_projection_generations g ON g.generation_id=c.generation_id \
      WHERE c.singleton>?1 LIMIT ?2";
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 const RECEIPT_GUARD_QUERY: &str = "SELECT rowid, \
             typeof(operation_id)='text' \
               AND length(CAST(operation_id AS BLOB)) BETWEEN 1 AND 128 \
@@ -141,7 +141,7 @@ const RECEIPT_GUARD_QUERY: &str = "SELECT rowid, \
      FROM _fathomdb_actuation_receipts WHERE rowid>=?1 \
      ORDER BY rowid LIMIT ?2";
 
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum NullableValue<T> {
     Null,
@@ -149,7 +149,7 @@ enum NullableValue<T> {
     Invalid,
 }
 
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 fn integer_value(row: &rusqlite::Row<'_>, index: usize) -> Option<i64> {
     match row.get_ref(index).ok()? {
         ValueRef::Integer(value) => Some(value),
@@ -157,7 +157,7 @@ fn integer_value(row: &rusqlite::Row<'_>, index: usize) -> Option<i64> {
     }
 }
 
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 fn text_value(row: &rusqlite::Row<'_>, index: usize) -> Option<String> {
     match row.get_ref(index).ok()? {
         ValueRef::Text(value) => std::str::from_utf8(value).ok().map(ToOwned::to_owned),
@@ -165,7 +165,7 @@ fn text_value(row: &rusqlite::Row<'_>, index: usize) -> Option<String> {
     }
 }
 
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 fn nullable_integer_value(row: &rusqlite::Row<'_>, index: usize) -> NullableValue<i64> {
     match row.get_ref(index) {
         Ok(ValueRef::Null) => NullableValue::Null,
@@ -174,7 +174,7 @@ fn nullable_integer_value(row: &rusqlite::Row<'_>, index: usize) -> NullableValu
     }
 }
 
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 fn nullable_text_value(row: &rusqlite::Row<'_>, index: usize) -> NullableValue<String> {
     match row.get_ref(index) {
         Ok(ValueRef::Null) => NullableValue::Null,
@@ -207,7 +207,7 @@ pub(crate) fn candidate_queries_for_test() -> [&'static str; 15] {
     ]
 }
 
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 fn property_value_row_matches(
     expected: &crate::PropertyValue,
     value_type: Option<&str>,
@@ -248,7 +248,7 @@ fn property_value_row_matches(
     }
 }
 
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 struct StoredSourceLink {
     schema: Option<i64>,
     source_id: Option<String>,
@@ -261,7 +261,7 @@ struct StoredSourceLink {
     digest: Option<String>,
 }
 
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 struct StoredArtifactOwner {
     schema: Option<i64>,
     class: Option<String>,
@@ -270,13 +270,13 @@ struct StoredArtifactOwner {
     cursor: Option<i64>,
 }
 
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 struct StoredCanonicalNode {
     source_id: Option<String>,
     body: Option<String>,
 }
 
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 fn load_artifact_owner(
     connection: &Connection,
     scope: &str,
@@ -301,7 +301,7 @@ fn load_artifact_owner(
         .map_err(|_| EngineError::Storage)
 }
 
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 fn load_canonical_node(
     connection: &Connection,
     scope: &str,
@@ -319,7 +319,7 @@ fn load_canonical_node(
         .map_err(|_| EngineError::Storage)
 }
 
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 fn load_canonical_self_link(
     connection: &Connection,
     scope: &str,
@@ -689,7 +689,7 @@ impl Display for DataPlaneIntegrityErrorV1 {
 
 impl std::error::Error for DataPlaneIntegrityErrorV1 {}
 
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 fn bound_error() -> EngineError {
     DataPlaneIntegrityErrorV1::new(
         DataPlaneIntegrityErrorReasonV1::IntegrityBoundExceeded,
@@ -698,7 +698,7 @@ fn bound_error() -> EngineError {
     .into()
 }
 
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 fn finding_bound_error() -> EngineError {
     DataPlaneIntegrityErrorV1::new(
         DataPlaneIntegrityErrorReasonV1::IntegrityBoundExceeded,
@@ -707,7 +707,7 @@ fn finding_bound_error() -> EngineError {
     .into()
 }
 
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 fn push_finding(
     findings: &mut Vec<DataPlaneIntegrityFindingV1>,
     mut finding: DataPlaneIntegrityFindingV1,
@@ -726,7 +726,7 @@ fn push_finding(
     Ok(())
 }
 
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 fn finding(
     code: DataPlaneIntegrityFindingCodeV1,
     severity: DataPlaneIntegritySeverityV1,
@@ -743,14 +743,14 @@ fn finding(
     }
 }
 
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 fn valid_generation_id(value: &str) -> bool {
     value.len() == 38
         && value.starts_with("pgen1:")
         && value[6..].bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 fn canonical_u64(value: &str) -> Option<u64> {
     if value.is_empty()
         || !value.bytes().all(|byte| byte.is_ascii_digit())
@@ -761,7 +761,7 @@ fn canonical_u64(value: &str) -> Option<u64> {
     value.parse().ok()
 }
 
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 fn integrity_dependency_generation(connection: &Connection) -> Result<Option<u64>, EngineError> {
     connection
         .query_row(
@@ -779,7 +779,7 @@ fn integrity_dependency_generation(connection: &Connection) -> Result<Option<u64
         .map_err(|_| EngineError::Storage)
 }
 
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 #[allow(clippy::type_complexity)]
 fn dependency_findings_resumable(
     connection: &Connection,
@@ -1478,7 +1478,7 @@ fn dependency_findings_resumable(
     Ok(budget.checked.saturating_sub(start))
 }
 
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum OwnerRetention {
     RequiredMembership,
@@ -1487,14 +1487,14 @@ enum OwnerRetention {
     CanonicalOwnerMissing,
 }
 
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 #[derive(Clone, Copy)]
 enum RetentionPurpose {
     Body,
     Dense { required: bool },
 }
 
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 fn source_dependencies_present(connection: &Connection) -> Result<bool, EngineError> {
     connection
         .prepare_cached("SELECT EXISTS(SELECT 1 FROM _fathomdb_source_dependencies)")
@@ -1503,7 +1503,7 @@ fn source_dependencies_present(connection: &Connection) -> Result<bool, EngineEr
         .map_err(|_| EngineError::Storage)
 }
 
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 fn owner_retention_at(
     connection: &Connection,
     artifact_class: &str,
@@ -1622,7 +1622,7 @@ fn owner_retention_at(
     })
 }
 
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 fn revision_for_owner(
     connection: &Connection,
     artifact_class: &str,
@@ -1640,7 +1640,7 @@ fn revision_for_owner(
         .map_err(|_| EngineError::Storage)
 }
 
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 fn revision_for_cursor(
     connection: &Connection,
     cursor: i64,
@@ -1657,14 +1657,14 @@ fn revision_for_cursor(
         .map_err(|_| EngineError::Storage)
 }
 
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 struct DensePhysicalShape {
     present_count: u8,
     complete: bool,
     terminal_only: bool,
 }
 
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 fn dense_physical_shape(
     connection: &Connection,
     cursor: i64,
@@ -1791,7 +1791,7 @@ fn dense_physical_shape(
     })
 }
 
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 fn edge_is_legitimate_bodyless_terminal_only(
     connection: &Connection,
     cursor: i64,
@@ -1842,7 +1842,7 @@ fn edge_is_legitimate_bodyless_terminal_only(
     Ok(dense_physical_shape(connection, cursor, "edge_fact")?.terminal_only)
 }
 
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 fn node_is_legitimate_non_vector_terminal_only(
     connection: &Connection,
     cursor: i64,
@@ -1916,7 +1916,7 @@ fn node_is_legitimate_non_vector_terminal_only(
     Ok(span_count == 0)
 }
 
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 fn non_canonical_is_legitimate_terminal_only(
     connection: &Connection,
     cursor: i64,
@@ -1959,7 +1959,7 @@ fn non_canonical_is_legitimate_terminal_only(
     Ok(span_count == 0)
 }
 
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 fn body_residue_finding(
     connection: &Connection,
     artifact_class: &str,
@@ -2017,7 +2017,7 @@ fn body_residue_finding(
     Ok(Some(item))
 }
 
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 fn active_node_exists_in_scope(
     connection: &Connection,
     scope: &str,
@@ -2034,9 +2034,10 @@ fn active_node_exists_in_scope(
         .map_err(|_| EngineError::Storage)
 }
 
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 pub(crate) fn collect_operator_edge_endpoint_findings(
     connection: &Connection,
+    max_findings: Option<usize>,
 ) -> rusqlite::Result<Vec<crate::Finding>> {
     const BATCH_SIZE: usize = 4_096;
     const SQL_FIRST: &str = "SELECT e.rowid, e.write_cursor, e.scope, e.from_id, e.to_id, \
@@ -2195,6 +2196,9 @@ pub(crate) fn collect_operator_edge_endpoint_findings(
                         ),
                     });
                 }
+                if max_findings.is_some_and(|cap| findings.len() >= cap) {
+                    return Ok(findings);
+                }
             }
         }
         if batch_len < BATCH_SIZE {
@@ -2208,9 +2212,10 @@ pub(crate) fn collect_operator_edge_endpoint_findings(
 /// (`ADR #117` §3.1, Gate 1 Ruling #4). Covers all 3 provenance arms (`_fathomdb_source_dependencies`,
 /// `_fathomdb_source_links`, and `_fathomdb_artifact_revisions`) across the full signed SQLite
 /// `rowid` domain (`Option<i64>` cursor, including `i64::MIN`) in strictly `O(batch)` RAM.
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 pub(crate) fn collect_operator_provenance_integrity_findings(
     connection: &Connection,
+    max_findings: Option<usize>,
 ) -> rusqlite::Result<Vec<crate::operator::Finding>> {
     const BATCH_SIZE: usize = 4_096;
     let mut findings = Vec::new();
@@ -2288,6 +2293,9 @@ pub(crate) fn collect_operator_provenance_integrity_findings(
                             "source dependency rowid={rowid} has missing or role-mismatched provenance join targets"
                         ),
                     });
+                    if max_findings.is_some_and(|cap| findings.len() >= cap) {
+                        return Ok(findings);
+                    }
                 }
             }
             if count < BATCH_SIZE {
@@ -2345,6 +2353,9 @@ pub(crate) fn collect_operator_provenance_integrity_findings(
                             "source link rowid={rowid} references a missing artifact or source revision"
                         ),
                     });
+                    if max_findings.is_some_and(|cap| findings.len() >= cap) {
+                        return Ok(findings);
+                    }
                 }
             }
             if count < BATCH_SIZE {
@@ -2414,6 +2425,9 @@ pub(crate) fn collect_operator_provenance_integrity_findings(
                             "artifact revision rowid={rowid} references a missing canonical owner or invalid artifact_class"
                         ),
                     });
+                    if max_findings.is_some_and(|cap| findings.len() >= cap) {
+                        return Ok(findings);
+                    }
                 }
             }
             if count < BATCH_SIZE {
@@ -2425,7 +2439,7 @@ pub(crate) fn collect_operator_provenance_integrity_findings(
     Ok(findings)
 }
 
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 pub(crate) fn validate_request(request: &DataPlaneIntegrityRequestV1) -> Result<(), EngineError> {
     if request.schema_version != SCHEMA_VERSION {
         return Err(DataPlaneIntegrityErrorV1::new(
@@ -2476,7 +2490,7 @@ pub(crate) fn validate_request(request: &DataPlaneIntegrityRequestV1) -> Result<
     Ok(())
 }
 
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 pub(crate) fn execute(
     connection: &mut Connection,
     request: DataPlaneIntegrityRequestV1,
@@ -2516,7 +2530,7 @@ impl Engine {
     }
 
     /// Run bounded, read-only operator integrity checks in one SQLite snapshot.
-    #[cfg(feature = "operator")]
+    #[cfg(any(feature = "operator", feature = "integrity-check"))]
     pub fn check_data_plane_integrity(
         &self,
         request: DataPlaneIntegrityRequestV1,

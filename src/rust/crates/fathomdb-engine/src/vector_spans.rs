@@ -1,6 +1,6 @@
 use super::*;
 
-pub(crate) fn validate(connection: &Connection, cursor: Option<u64>) -> Result<(), EngineError> {
+pub(crate) fn validate_raw(connection: &Connection, cursor: Option<u64>) -> rusqlite::Result<bool> {
     // Bulk readiness is cached by the visibility nonce; scalar callers restrict
     // both indexed identities so misplaced spans cannot hide under another owner.
     const VALIDATE_ALL_SQL: &str = "SELECT EXISTS(
@@ -41,17 +41,16 @@ pub(crate) fn validate(connection: &Connection, cursor: Option<u64>) -> Result<(
             WHERE r.rowid=s.vector_rowid AND r.write_cursor=s.write_cursor)
             AND (s.write_cursor=?1 OR s.vector_rowid=?1)
         )";
-    let corrupt: bool = match cursor {
-        Some(cursor) => connection
-            .prepare_cached(VALIDATE_ONE_SQL)
-            .map_err(|_| EngineError::Storage)?
-            .query_row([cursor], |row| row.get(0)),
-        None => connection
-            .prepare_cached(VALIDATE_ALL_SQL)
-            .map_err(|_| EngineError::Storage)?
-            .query_row([], |row| row.get(0)),
+    match cursor {
+        Some(cursor) => {
+            connection.prepare_cached(VALIDATE_ONE_SQL)?.query_row([cursor], |row| row.get(0))
+        }
+        None => connection.prepare_cached(VALIDATE_ALL_SQL)?.query_row([], |row| row.get(0)),
     }
-    .map_err(|_| EngineError::Storage)?;
+}
+
+pub(crate) fn validate(connection: &Connection, cursor: Option<u64>) -> Result<(), EngineError> {
+    let corrupt = validate_raw(connection, cursor).map_err(|_| EngineError::Storage)?;
     if corrupt {
         Err(projection_generation::corruption_error())
     } else {

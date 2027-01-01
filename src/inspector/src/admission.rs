@@ -43,6 +43,9 @@ fn readonly_uri(path: &Path, immutable: bool) -> Result<String, &'static str> {
 }
 pub(crate) const DEFAULT_READONLY_TICK_LIMIT: u64 = 100_000;
 pub(crate) const ADMISSION_READONLY_TICK_LIMIT: u64 = 2_000_000;
+pub(crate) const INTEGRITY_READONLY_TICK_LIMIT: u64 = 2_000_000;
+pub(crate) const DEFAULT_READONLY_WALL_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const INTEGRITY_READONLY_WALL_TIMEOUT: Duration = Duration::from_secs(25);
 
 pub(crate) fn readonly(path: &Path, immutable: bool) -> Result<Connection, &'static str> {
     readonly_with_tick_limit(path, immutable, DEFAULT_READONLY_TICK_LIMIT)
@@ -51,6 +54,14 @@ pub(crate) fn readonly_with_tick_limit(
     path: &Path,
     immutable: bool,
     max_ticks: u64,
+) -> Result<Connection, &'static str> {
+    readonly_with_budget(path, immutable, max_ticks, DEFAULT_READONLY_WALL_TIMEOUT)
+}
+pub(crate) fn readonly_with_budget(
+    path: &Path,
+    immutable: bool,
+    max_ticks: u64,
+    wall_timeout: Duration,
 ) -> Result<Connection, &'static str> {
     let mut connection = Connection::open_with_flags(
         readonly_uri(path, immutable)?,
@@ -68,7 +79,7 @@ pub(crate) fn readonly_with_tick_limit(
             1000,
             Some(move || {
                 ticks += 1;
-                ticks > max_ticks || start.elapsed() >= Duration::from_secs(30)
+                ticks > max_ticks || start.elapsed() >= wall_timeout
             }),
         )
         .map_err(|_| "progress_handler")?;

@@ -68,4 +68,17 @@ textarea.predicate-input{width:100%;min-height:4.2rem;font:13px/1.5 ui-monospace
 .serving-advanced{border:1px solid #d6e0e5;border-radius:8px;padding:10px 14px;margin:10px 0;background:#f7fafb}
 .serving-advanced summary{cursor:pointer;font-weight:600;color:#143b4a}
 .collapse-controls{display:grid;grid-template-columns:2fr 1fr;gap:12px}
-@media(max-width:800px){.metrics-grid,.receipt-filters,.collapse-controls{grid-template-columns:1fr}}
+.health-grid,.dist-grid,.stage-compare-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:1rem;margin:.75rem 0}
+.health-card,.dist-card,.stage-card,.fts-shadow-item{border:1px solid #d4d4d8;border-radius:6px;padding:.75rem;background:#fafafa}
+.pca-wrap{border:1px solid #d4d4d8;border-radius:6px;padding:.75rem;margin:.75rem 0;background:#fff}
+.pca-svg{width:100%;max-width:520px;height:auto;display:block;border:1px solid #e4e4e7;background:#fcfcfd}
+.pca-axis{stroke:#d4d4d8;stroke-width:1}
+.pca-point{cursor:pointer;stroke:#18181b;stroke-width:1}
+.pca-point-seed{fill:#dc2626}
+.pca-point-both{fill:#2563eb}
+.pca-point-exact{fill:#16a34a}
+.pca-point-shortlist{fill:#d97706}
+.pca-point:focus{stroke:#111827;stroke-width:2.5;outline:none}
+.pca-legend{display:flex;flex-wrap:wrap;gap:.75rem;font-size:.85rem;margin:.5rem 0}
+.pca-warning{background:#fef3c7;border:1px solid #f59e0b;border-radius:4px;padding:.5rem .75rem;margin:.5rem 0;font-size:.9rem}
+@media(max-width:800px){.metrics-grid,.receipt-filters,.collapse-controls,.health-grid,.dist-grid,.stage-compare-grid{grid-template-columns:1fr}}

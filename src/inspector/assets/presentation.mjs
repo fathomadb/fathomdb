@@ -172,3 +172,36 @@ export function formatReceiptOutcome(outcome) {
   };
   return labels[outcome] ?? String(outcome ?? 'unknown');
 }
+
+/** Format an integrity section summary cleanly. */
+export function formatIntegritySectionStatus(section) {
+  if (!section || typeof section !== 'object') return 'unavailable';
+  if (section.status === 'clean') return 'clean (0 findings)';
+  if (section.status === 'skipped') return 'skipped';
+  const count = Number(section.finding_count ?? section.findings?.length ?? 0);
+  const redacted = Number(section.redacted_count ?? 0);
+  const trunc = section.truncated ? ', truncated at section cap' : '';
+  return `${count} finding${count === 1 ? '' : 's'}${redacted ? ` (${redacted} redacted)` : ''}${trunc}`;
+}
+
+/** Format body_bytes_summary from distributions. */
+export function formatBodyBytesSummary(summary) {
+  if (!summary || typeof summary !== 'object') return 'unavailable';
+  const nonEmpty = Number(summary.non_empty_count ?? 0);
+  const empty = Number(summary.empty_count ?? 0);
+  if (nonEmpty === 0) {
+    return `${nonEmpty} non-empty · ${empty} empty/null`;
+  }
+  const sampled = summary.percentiles_sampled ? ' (sampled)' : '';
+  return `${nonEmpty} non-empty · ${empty} empty · min ${formatBytes(summary.min)} · p50 ${formatBytes(summary.p50)}${sampled} · p95 ${formatBytes(summary.p95)}${sampled} · max ${formatBytes(summary.max)}`;
+}
+
+/** Format binary-shortlist vs exact-L2 overlap ratio. */
+export function formatStageOverlap(overlap) {
+  if (!overlap || typeof overlap !== 'object') return 'unavailable';
+  const hit = Number(overlap.exact_in_shortlist ?? 0);
+  const total = Number(overlap.exact_top_count ?? 0);
+  const recall = Number(overlap.recall_at_limit ?? 0);
+  const pct = Number.isFinite(recall) ? `${(recall * 100).toFixed(1)}%` : 'n/a';
+  return `${hit} / ${total} exact top neighbors captured in binary shortlist (recall ${pct})`;
+}

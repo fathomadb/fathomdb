@@ -1299,9 +1299,9 @@ jobs:
           check_job verify-heavy-slices "$expect_heavy_slices" "$RES_VERIFY_HEAVY_SLICES"
           exit "$failed"
 
-  # Inspector tooling, JS unit, and live Playwright browser smoke (api.mjs,
-  # ux.mjs, scope.mjs, backup-export.mjs, parity-0839.mjs, parity-0840.mjs,
-  # retrieval-lifecycle-0840.mjs)
+  # Inspector tooling, JS unit, operator-symbol boundary, and live Playwright browser smoke
+  # (api.mjs, ux.mjs, scope.mjs, backup-export.mjs, parity-0839.mjs, parity-0840.mjs,
+  # retrieval-lifecycle-0840.mjs, diagnostics-deep-0840.mjs)
   # scoped to Inspector changes and full release qualification. Pinned
   # Playwright installs into $RUNNER_TEMP so tracked workspace manifests stay
   # untouched.
@@ -1340,8 +1340,14 @@ jobs:
         run: python3 -m unittest discover -s src/inspector/tests/tools -p 'test_*.py'
       - name: Inspector JS unit tests
         run: node --test src/inspector/tests/unit/comparison.mjs src/inspector/tests/unit/ux.mjs
-      - name: Build Inspector binary and examples
-        run: cargo build --locked -p fathomdb-inspector --bins --examples
+      - name: Build standalone Inspector binary and verify zero operator-only symbols
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --locked -p fathomdb-inspector --bin fathomdb-inspector
+          bash src/inspector/tools/check-no-operator-symbols.sh target/debug/fathomdb-inspector
+      - name: Build Inspector examples
+        run: cargo build --locked -p fathomdb-inspector --examples
       - name: Install pinned Playwright and Chromium
         shell: bash
         run: |
@@ -1365,7 +1371,8 @@ jobs:
             src/inspector/tests/browser/backup-export.mjs \
             src/inspector/tests/browser/parity-0839.mjs \
             src/inspector/tests/browser/parity-0840.mjs \
-            src/inspector/tests/browser/retrieval-lifecycle-0840.mjs
+            src/inspector/tests/browser/retrieval-lifecycle-0840.mjs \
+            src/inspector/tests/browser/diagnostics-deep-0840.mjs
 
   # TC-74 diagnostic only: retain the parallel workspace run as an artifact
   # without allowing its known scheduling-sensitive failures to gate a release.

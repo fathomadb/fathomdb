@@ -42,7 +42,7 @@ pub(crate) struct GroupWire {
     pub(crate) predicates: Vec<PredicateWire>,
 }
 
-fn is_valid_key(key: &str) -> bool {
+pub(crate) fn is_valid_key(key: &str) -> bool {
     !key.is_empty() && key.len() <= MAX_KEY_BYTES && !key.contains(['\0', '\x1e'])
 }
 
@@ -297,5 +297,102 @@ pub(crate) fn hash_predicates(hasher: &mut Sha256, predicates: &[PropertyPredica
     hasher.update((predicates.len() as u64).to_be_bytes());
     for pred in predicates {
         hash_node(hasher, pred);
+    }
+}
+
+fn apply_ordering(ord: std::cmp::Ordering, op: PropertyComparisonOp) -> bool {
+    use std::cmp::Ordering;
+    match op {
+        PropertyComparisonOp::Eq => ord == Ordering::Equal,
+        PropertyComparisonOp::Ne => ord != Ordering::Equal,
+        PropertyComparisonOp::Lt => ord == Ordering::Less,
+        PropertyComparisonOp::Lte => ord != Ordering::Greater,
+        PropertyComparisonOp::Gt => ord == Ordering::Greater,
+        PropertyComparisonOp::Gte => ord != Ordering::Less,
+    }
+}
+
+fn cmp_i64_f64(i: i64, f: f64) -> Option<std::cmp::Ordering> {
+    use std::cmp::Ordering;
+    if !f.is_finite() {
+        return None;
+    }
+    const TWO_POW_63_F64: f64 = 9_223_372_036_854_775_808.0;
+    if f >= TWO_POW_63_F64 {
+        return Some(Ordering::Less);
+    }
+    if f < -TWO_POW_63_F64 {
+        return Some(Ordering::Greater);
+    }
+    if f == -TWO_POW_63_F64 {
+        return Some(i.cmp(&i64::MIN));
+    }
+    let trunc = f.trunc();
+    let t = trunc as i64;
+    if f == trunc {
+        Some(i.cmp(&t))
+    } else if f > trunc {
+        Some(if i <= t { Ordering::Less } else { Ordering::Greater })
+    } else {
+        Some(if i < t { Ordering::Less } else { Ordering::Greater })
+    }
+}
+
+pub(crate) fn eval_property_value(
+    lhs: Option<&PropertyValue>,
+    op: PropertyComparisonOp,
+    rhs: &PropertyValue,
+) -> bool {
+    let Some(lhs) = lhs else {
+        return false;
+    };
+    match (lhs, rhs) {
+        (PropertyValue::String(a), PropertyValue::String(b)) => apply_ordering(a.cmp(b), op),
+        (PropertyValue::Bool(a), PropertyValue::Bool(b)) => match op {
+            PropertyComparisonOp::Eq => a == b,
+            PropertyComparisonOp::Ne => a != b,
+            PropertyComparisonOp::Lt
+            | PropertyComparisonOp::Lte
+            | PropertyComparisonOp::Gt
+            | PropertyComparisonOp::Gte => false,
+        },
+        (PropertyValue::Int(a), PropertyValue::Int(b)) => apply_ordering(a.cmp(b), op),
+        (PropertyValue::Float(a), PropertyValue::Float(b)) => {
+            if !a.is_finite() || !b.is_finite() {
+                false
+            } else {
+                a.partial_cmp(b).is_some_and(|ord| apply_ordering(ord, op))
+            }
+        }
+        (PropertyValue::Int(i), PropertyValue::Float(f)) => {
+            cmp_i64_f64(*i, *f).is_some_and(|ord| apply_ordering(ord, op))
+        }
+        (PropertyValue::Float(f), PropertyValue::Int(i)) => cmp_i64_f64(*i, *f)
+            .map(std::cmp::Ordering::reverse)
+            .is_some_and(|ord| apply_ordering(ord, op)),
+        _ => false,
+    }
+}
+
+pub(crate) fn eval_property_predicate(
+    props: &std::collections::BTreeMap<String, PropertyValue>,
+    pred: &PropertyPredicate,
+) -> bool {
+    match pred {
+        PropertyPredicate::Compare { key, op, value } => {
+            eval_property_value(props.get(key), *op, value)
+        }
+        PropertyPredicate::In { key, values } => {
+            let Some(lhs) = props.get(key) else {
+                return false;
+            };
+            values.iter().any(|rhs| eval_property_value(Some(lhs), PropertyComparisonOp::Eq, rhs))
+        }
+        PropertyPredicate::And(children) => {
+            !children.is_empty() && children.iter().all(|c| eval_property_predicate(props, c))
+        }
+        PropertyPredicate::Or(children) => {
+            children.iter().any(|c| eval_property_predicate(props, c))
+        }
     }
 }

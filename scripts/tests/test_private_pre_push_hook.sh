@@ -94,7 +94,12 @@ check "linked worktree push leaves the remote unchanged" absent blocked
 check "push with nothing to send is not stopped" push "$FIXTURE" main:plain
 
 chmod -x "$PRIVATE"
-check "non-executable private file is ignored" push "$FIXTURE" main:ignored
+check "non-executable private check stops the push" rejected "$FIXTURE" main:unusable
+check "  and says why" grep -q 'cannot run' "$WORK/out"
+mv "$PRIVATE" "$PRIVATE.away"
+ln -s "$WORK/missing" "$PRIVATE"
+check "dangling private check stops the push" rejected "$FIXTURE" main:unusable
+check "unusable private check leaves the remote unchanged" absent unusable
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

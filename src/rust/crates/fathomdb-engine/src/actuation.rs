@@ -3078,6 +3078,12 @@ enum RefusalOrInfrastructure {
     Infrastructure(EngineError),
 }
 
+#[cfg(test)]
+thread_local! {
+    static ACTUATE_PROJECTION_BUSY_RETRIES_FOR_TEST: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
 enum ActuateTxError {
     BeginBusy(rusqlite::Error),
     Engine(EngineError),
@@ -3232,6 +3238,8 @@ impl Engine {
         admitted_started: &mut Option<Instant>,
     ) -> Result<ActuationAttempt, EngineError> {
         const MAX_PROJECTION_BUSY_RETRIES: usize = 3;
+        const MAX_PROJECTION_BUSY_RETRY_ELAPSED: std::time::Duration =
+            std::time::Duration::from_secs(15);
         if request.operations.iter().any(|operation| {
             matches!(
                 operation,
@@ -3244,8 +3252,10 @@ impl Engine {
         let mut refs = collect_source_refs(request);
         let mut connection = self.connection.lock().map_err(|_| EngineError::Storage)?;
         let connection = connection.as_mut().ok_or(EngineError::Closing)?;
+        let retry_started = Instant::now();
         let mut attempt = 0usize;
         loop {
+            let projection_busy_before = self.projection_runtime_has_busy_work();
             match self.actuate_new_in_tx(
                 connection,
                 scope,
@@ -3260,10 +3270,13 @@ impl Engine {
                         .query_row("PRAGMA busy_timeout", [], |row| row.get(0))
                         .unwrap_or(0);
                     if attempt < MAX_PROJECTION_BUSY_RETRIES
+                        && retry_started.elapsed() < MAX_PROJECTION_BUSY_RETRY_ELAPSED
                         && timeout_ms > 0
-                        && self.projection_runtime_has_busy_work()
+                        && (projection_busy_before || self.projection_runtime_has_busy_work())
                     {
                         attempt += 1;
+                        #[cfg(test)]
+                        ACTUATE_PROJECTION_BUSY_RETRIES_FOR_TEST.with(|c| c.set(c.get() + 1));
                         continue;
                     }
                     self.emit_sqlite_internal_error(&err);
@@ -4534,13 +4547,19 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(180));
             drop(pause);
         });
+        ACTUATE_PROJECTION_BUSY_RETRIES_FOR_TEST.with(|c| c.set(0));
         let receipt = engine
             .actuate(make_batch("op-under-proj-busy", "rev-under-proj-busy"))
             .expect("actuate must survive bounded SQLITE_BUSY from active projection worker");
         assert_eq!(receipt.outcome, ActuationOutcomeV1::Committed);
+        let positive_retries = ACTUATE_PROJECTION_BUSY_RETRIES_FOR_TEST.with(|c| c.get());
+        assert!(
+            positive_retries >= 1,
+            "expected >= 1 BeginBusy retry while projection worker held lock, got {positive_retries}"
+        );
         releaser.join().unwrap();
 
-        // 2. Negative control: explicit `busy_timeout = 0` must still fail immediately with Storage.
+        // 2. Negative control: explicit `busy_timeout = 0` must fail immediately with 0 retries.
         engine.drain(10_000).unwrap();
         let mut pause2 = engine.pause_projection_worker_after_wal_transaction_for_test();
         engine.actuate(make_batch("op-seed-2", "rev-seed-2")).unwrap();
@@ -4551,10 +4570,16 @@ mod tests {
             let guard = engine.connection.lock().unwrap();
             guard.as_ref().unwrap().busy_timeout(std::time::Duration::ZERO).unwrap();
         }
+        ACTUATE_PROJECTION_BUSY_RETRIES_FOR_TEST.with(|c| c.set(0));
         let zero_err = engine
             .actuate(make_batch("op-zero-timeout", "rev-zero-timeout"))
             .expect_err("explicit busy_timeout=0 must fail closed immediately");
         assert!(matches!(zero_err, EngineError::Storage), "expected Storage, got {zero_err:?}");
+        assert_eq!(
+            ACTUATE_PROJECTION_BUSY_RETRIES_FOR_TEST.with(|c| c.get()),
+            0,
+            "explicit busy_timeout=0 must perform 0 BeginBusy retries"
+        );
         drop(pause2);
         {
             let guard = engine.connection.lock().unwrap();

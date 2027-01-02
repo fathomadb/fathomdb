@@ -1,10 +1,10 @@
 # MCP Server Reference (`fathomdb-mcp`)
 
-> **Release 0.8.39, pre-1.0 beta.**
-> Published across crates.io, PyPI (`fathomdb[mcp]`), and 5-target GitHub
-> Releases (newest published release: `0.8.39`). `fathomdb-mcp` opens
-> stores strictly `CurrentOnly` (no automatic migration; upgrade legacy
-> pre-Schema-`41` stores offline via `fathomdb migrate`), using live
+> **Release 0.8.40, pre-1.0 beta.**
+> Prepared for publication across crates.io, PyPI (`fathomdb[mcp]`), and
+> 5-target GitHub Releases (newest published release: `0.8.39`). `fathomdb-mcp`
+> opens stores strictly `CurrentOnly` (Schema `42`, no automatic migration;
+> upgrade pre-Schema-`42` stores offline via `fathomdb migrate`), using live
 > cross-process `Engine::open_readonly` (`<db>.rlock`) by default for read-only
 > stores (`ADR #108`).
 
@@ -166,6 +166,20 @@ Store-bound responses populate `state` from `read::visibility_state` (`EP-01`):
   `category`, `is_retryable`, and (for `WriteValidation` only) nested
   `validation: { field?, reason }`.
 
+- **Embedded `0.8.40` additions (`ADR #116`, `ADR #118`):**
+  - `actuate` supports `op: "activate_staged_source"` for single-transaction
+    atomic parent-chunk cutover (`require_embedded = true` default; rejects
+    JSON `null`; emits an actionable drain-first remedy on `LifecycleRefused`
+    at `/operations/{i}/requireEmbedded`).
+  - `search`, `fetch`, and `expand` accept opt-in bounded
+    `include_properties: bool = false` (`512 B`/str, `4,096 B`/record, `32`
+    keys, `properties_cut`, `0 B` default delta, `D01` nondisclosure
+    preserved).
+  - Per-store config and `HostedStorePolicy` accept optional
+    `vector_retention: "all_revisions" | "active_only"` (requires
+    `allow_writes: true`; omitted `None` preserves existing `ActiveOnly` stores
+    on reopen across read-only, `roots`, and writable entries).
+
 ## Error classes
 
 Tool errors return MCP `isError: true` using adapter-owned templates only (never
@@ -192,6 +206,7 @@ quoting record bodies, secrets, or raw SQL):
 
 ## See also
 
+- [Configuration and Behavior Reference](config.md#configuration-and-behavior-reference)
 - [Guide — MCP Server](../guides/mcp-server.md)
 - [Reference — Rust SDK](rust-sdk.md)
 - [Reference — CLI](cli.md)

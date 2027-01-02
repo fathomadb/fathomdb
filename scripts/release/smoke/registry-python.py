@@ -316,7 +316,7 @@ def _verify_0839_f3_and_graph(engine, seed: bool) -> None:
 
 
 def main() -> None:
-    """Check native identity, exact content, missing lookup, 0.8.39 surfaces, day-2 ops, and close."""
+    """Check native identity, exact content, missing lookup, 0.8.40 surfaces, day-2 ops, and close."""
     expected, store, phase, *expected_native = sys.argv[1:]
     if phase not in {"write", "reopen"}:
         raise SystemExit("expected write or reopen phase")

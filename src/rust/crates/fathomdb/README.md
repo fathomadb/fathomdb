@@ -5,13 +5,13 @@ and agent workloads, built on SQLite.
 
 For the application surface shared with the Python and TypeScript SDKs
 (`Engine`, `read`, `graph`, `admin`, and the same option defaults and error
-categories), use `fathomdb-sdk` (`0.8.39`); follow the [SDK installation route](https://github.com/fathomadb/fathomdb/blob/release/0.8.39/docs/install/rust.md#install-the-application-sdk). This crate remains the lower-level engine facade. It is a thin
+categories), use `fathomdb-sdk` (`0.8.40`); follow the [SDK installation route](https://github.com/fathomadb/fathomdb/blob/release/0.8.40/docs/install/rust.md#install-the-application-sdk). This crate remains the lower-level engine facade. It is a thin
 re-export of the public surface of [`fathomdb-engine`](https://crates.io/crates/fathomdb-engine), so
 you get one dependency and one import path instead of the workspace's internal crate split.
 
 ## Status: pre-1.0, beta
 
-Release **0.8.39** is the current published release (Schema **41** Path A
+Release **0.8.40** is prepared for publication (Schema **42** Path A
 packed-BLOB vectors; newest published release: `0.8.39`). The public
 surface can change between minor releases, and scale/stability guarantees are
 staged for 0.9.x and later. Do not read the release engineering maturity of the
@@ -20,7 +20,7 @@ staged for 0.9.x and later. Do not read the release engineering maturity of the
 ## Install
 
 ```bash
-cargo add fathomdb@=0.8.39
+cargo add fathomdb@=0.8.40
 ```
 
 ## Example
@@ -65,7 +65,8 @@ With default features the crate exposes the *governed application surface*:
   `EngineOpenError::DatabaseNotFound`, opt-in open-time migration via
   `Engine::open_with_choice_config_create_and_migrate` — refusing pre-Schema-`41`
   `vec0` stores fail-closed in favor of offline `fathomdb migrate` under
-  `ADR-0.8.36` `H2` and standing for future `41 -> 42+` upgrades with typed
+  `ADR-0.8.36` `H2`, upgrading committed Schema `41 -> 42` in-process, and
+  standing for future `42 -> 43+` upgrades with typed
   `EngineOpenError::MigrationError`, opt-in `ScopePolicy` isolation defaulting
   to `ScopePolicy::Unscoped`, `SyncMode::{Normal, Full}`, and
   `WalReplicationMode::{Standard, ExternalLitestream}` with coordinated post-`drain()`
@@ -106,7 +107,7 @@ The default build is deliberately free of recovery-named and raw-SQL methods.
 | Feature | Effect |
 | --- | --- |
 | `operator` | Adds the operator / migration / export-import / recovery seam (`rebuild_*`, `excise_source`, `dump_*`, `trace_source_ref`, `truncate_wal`, `verify_embedder`, `check_integrity`, `safe_export`, `verify_export_file`, `compact_offline`, `export_logical_archive_v2`, `import_logical_archive_v2`, `migrate_to_current`, `plan_migration_chain`, `read_migration_history`, `restore_migration_backup`, `recompute_mean`, `inspect_data_plane_integrity`) and its report types. This is a gate, not a behaviour switch — the engine behaves identically either way. [`fathomdb-cli`](https://crates.io/crates/fathomdb-cli) enables it; applications normally should not. |
-| `legacy-vec0-migrate` | CLI-only feature forwarding `fathomdb-engine/legacy-vec0-migrate` so `fathomdb migrate` can read legacy pre-Schema-`41` `vec0` (`sqlite-vec`) stores during `37..=40 -> 41` offline upgrades. **Must not** be enabled by SDK/application callers; default `fathomdb`, `fathomdb-sdk`, Python, TypeScript, MCP, and Inspector builds never link `sqlite-vec`. |
+| `legacy-vec0-migrate` | CLI-only feature forwarding `fathomdb-engine/legacy-vec0-migrate` so `fathomdb migrate` can read legacy pre-Schema-`41` `vec0` (`sqlite-vec`) stores during `37..=40 -> 41 -> 42` offline upgrades. **Must not** be enabled by SDK/application callers; default `fathomdb`, `fathomdb-sdk`, Python, TypeScript, MCP, and Inspector builds never link `sqlite-vec`. |
 
 The facade forwards `default-embedder`, `embed-cuda`, `default-reranker`, and
 `rerank-cuda` to the engine. CUDA builds retain the CPU path; device policy is

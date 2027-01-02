@@ -11,21 +11,25 @@ and served over stdio (standalone binary) or embedded as a Rust library via
   `immutable=1`) so they coexist concurrently alongside an active writer
   process, expose exactly 7 tools (`list_stores`, `use_store`, `orient` with
   `read.catalog()` + opt-in `include_schema`, `search` with bounded `F3`
-  `property_predicates` + opt-in `include_timings`, `fetch`, `expand` with
-  bounded `F3` `edge_predicates`/`target_predicates` and `1F` opaque
-  `g<epoch>-<16hex>` pagination, `feedback`) including bounded exact
+  `property_predicates` + opt-in `include_timings` + opt-in bounded
+  `include_properties`, `fetch` with opt-in bounded `include_properties`,
+  `expand` with bounded `F3` `edge_predicates`/`target_predicates`, `1F`
+  opaque `g<epoch>-<16hex>` pagination, and opt-in bounded `include_properties`,
+  `feedback`) including bounded exact
   frozen-evidence retrieval, and enforce fail-closed telemetry isolation
   (`SC-11`). Direct invocation of write tools against a read-only store fails
   with `invalid_request/writes_disabled` and zero database mutation.
 - **Per-store write opt-in with bound caller `scope`:** Enabling writes on a
   store requires both `allow_writes: true` and an explicit non-empty writable
   caller `scope` policy. Write-enabled profiles expose 9 tools (adding
-  `actuate` and `put_latest_state`), optionally configure per-store WAL
-  durability (`sync_mode: "normal" | "full"`) and Stage 1 WAL replication
-  (`wal_replication_mode: "standard" | "external_litestream"`), enforce strict-only
-  atomic writes with idempotent `operation_id` replay and CAS
-  `expected_write_boundary` preconditions, and never expose operator recovery or
-  raw SQL escape hatches.
+  `actuate` with `activate_staged_source` atomic parent-chunk cutover and
+  `put_latest_state`), optionally configure per-store WAL durability
+  (`sync_mode: "normal" | "full"`), Stage 1 WAL replication
+  (`wal_replication_mode: "standard" | "external_litestream"`), and vector
+  retention (`vector_retention: "all_revisions" | "active_only"`, omitted
+  preserves persisted store mode on reopen), enforce strict-only atomic writes
+  with idempotent `operation_id` replay and CAS `expected_write_boundary`
+  preconditions, and never expose operator recovery or raw SQL escape hatches.
 - **Fail-fast startup validation:** Conflicting or legacy configurations
   (`SC-01`–`SC-11`) are rejected before opening any database or lock file.
   Auto-discovered `roots` directories are always strictly read-only.

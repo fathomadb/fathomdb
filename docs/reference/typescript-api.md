@@ -1,11 +1,14 @@
 # TypeScript API
 
 Package: `fathomdb`. Authoritative spec:
-[`dev/interfaces/typescript.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.39/dev/interfaces/typescript.md).
+[`dev/interfaces/typescript.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.40/dev/interfaces/typescript.md).
 
-> **Release 0.8.39, pre-1.0 beta.**
-> Published on npm (newest published release: `0.8.39`). Requires Node **24 LTS**
-> or **26 LTS** (`engines.node = ">=24 <25 || >=26 <27"`).
+> **Release 0.8.40, pre-1.0 beta.**
+> Prepared for publication to npm (newest published release: `0.8.39`). Requires
+> Node **24 LTS** or **26 LTS** (`engines.node = ">=24 <25 || >=26 <27"`). See
+> the [Configuration and Behavior Reference](config.md#configuration-and-behavior-reference)
+> for `vectorRetention`, `activate_staged_source`, `collapse`, and
+> `includeSuperseded` behavioral rules.
 
 The TypeScript, Python, and Rust SDKs share the governed operation surface
 and error categories. Language calling conventions differ. See
@@ -94,8 +97,8 @@ Open or create a FathomDB database at `path`.
     pre-Schema-`41` (`37..=40`) `vec0` stores require offline
     `fathomdb migrate --backup-dir <dir> <db_path>` and reject fail-closed with
     `IncompatibleSchemaVersionError` when opened with SDK `migrate: true`;
-    `migrate: true` is a no-op on Schema `41` and handles future `41 -> 42+`
-    upgrades.
+    `migrate: true` upgrades committed Schema `41 -> 42` in-process, acts as a
+    clean no-op on Schema `42`, and stands for future `42 -> 43+` upgrades.
   - `migrateBackupDir` (`string`) — required explicit backup directory when
     `migrate: true` (must not equal the live database parent directory;
     omitting or passing an empty path rejects before touching the store).
@@ -1148,7 +1151,7 @@ are not frozen across concurrent additive writes). Cross-scope edge endpoints
 reject with `WriteValidationError` and cross-scope evidence tokens reject with
 `EvidenceError` (`"evidence_unavailable"`) per D-01 nondisclosure.
 
-## Day-2 maintenance and opt-in open-time migration (0.8.36+, Schema 41)
+## Day-2 maintenance and opt-in open-time migration (0.8.36+, Schema 42)
 
 - **Hot backup (`engine.backup(outPath): Promise<BackupReport>`):** Executes
   SQLite `VACUUM INTO` on a pooled reader connection without acquiring the
@@ -1160,11 +1163,13 @@ reject with `WriteValidationError` and cross-scope evidence tokens reject with
 - **Online incremental compaction (`engine.compact(maxPages?: number): Promise<CompactReport>`):**
   Reclaims up to `maxPages` (`0..=4294967295`, defaulting to `4096` when
   omitted) via chunked `PRAGMA incremental_vacuum` on `auto_vacuum =
-  INCREMENTAL` stores followed by `PRAGMA wal_checkpoint(PASSIVE)`, returning
-  a typed `CompactReport` (`pagesReclaimed`, `freelistBefore`, `freelistAfter`,
-  `pageCountBefore`, `pageCountAfter`, `autoVacuumMode`, `walBusy`, `walLog`,
-  `walCheckpointed`). Legacy Schema 37–39 stores upgraded in place retain
-  `auto_vacuum = NONE`, so `compact` skips vacuum (`autoVacuumMode === "none"`,
+  INCREMENTAL` stores, repacks sparse `ActiveOnly` vector chunks when
+  applicable (`vectorChunksCompacted`), and runs `PRAGMA wal_checkpoint(PASSIVE)`,
+  returning a typed `CompactReport` (`pagesReclaimed`, `freelistBefore`,
+  `freelistAfter`, `pageCountBefore`, `pageCountAfter`, `autoVacuumMode`,
+  `walBusy`, `walLog`, `walCheckpointed`, `vectorChunksCompacted`). Legacy
+  Schema 37–39 stores upgraded in place retain `auto_vacuum = NONE`, so
+  `compact` skips vacuum (`autoVacuumMode === "none"`,
   `pagesReclaimed === 0`) while still checkpointing WAL passively until rebuilt
   via `fathomdb export` and `fathomdb import`.
 - **Opt-in open-time migration (`Engine.open(path, { migrate: true, migrateBackupDir })`):**
@@ -1174,19 +1179,19 @@ reject with `WriteValidationError` and cross-scope evidence tokens reject with
   pre-Schema-`41` (`37..=40`) `vec0` stores require offline
   `fathomdb migrate --backup-dir <dir> <db_path>` (only `fathomdb-cli` carries
   `legacy-vec0-migrate`) and reject with `IncompatibleSchemaVersionError` under
-  SDK `migrate: true`; SDK `migrate: true` acts as a clean no-op on Schema `41`
-  and handles future `41 -> 42+` upgrades atomically with a SHA-256-verified
-  backup while preserving `phase='queued'` erasure requests. DDL failures reject
-  with `MigrationError` carrying typed `schemaVersionBefore`,
+  SDK `migrate: true`; SDK `migrate: true` upgrades committed Schema `41 -> 42`
+  atomically in-process with a SHA-256-verified backup (acting as a clean no-op
+  on Schema `42`) while preserving `phase='queued'` erasure requests. DDL
+  failures reject with `MigrationError` carrying typed `schemaVersionBefore`,
   `schemaVersionCurrent`, and `stepId` properties.
 
 ## See also
 
 - [Quickstart](../getting-started/quickstart.md)
-- [Config knobs](config.md)
+- [Configuration and Behavior Reference](config.md#configuration-and-behavior-reference)
 - [Errors](errors.md)
 - [Erasure](../operations/erasure.md)
-- Locked spec: [`dev/interfaces/typescript.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.39/dev/interfaces/typescript.md)
+- Locked spec: [`dev/interfaces/typescript.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.40/dev/interfaces/typescript.md)
 - Governed operation map: [SDK operation map](../generated/sdk-operation-map.md)
 
 ## 0.8.37 retrieval, evidence helpers, bounded grouping, and precomputed query vectors

@@ -39,15 +39,17 @@ fathomdb-mcp --config ./mcp-config.json --check-config
   retrieval, and enforce fail-closed telemetry isolation (`SC-11`).
 - **Opt-in scoped writes:** Enabling writes requires both per-store
   `allow_writes: true` and an explicit non-empty writable caller `scope`
-  policy. Write-enabled profiles expose 9 tools (adding `actuate` and
-  `put_latest_state`), optionally configure per-store `sync_mode` and
-  `wal_replication_mode`. Auto-discovered `roots` directories are always strictly
-  read-only.
+  policy. Write-enabled profiles expose 9 tools (adding `actuate` with
+  `activate_staged_source` and `put_latest_state`), optionally configure
+  per-store `sync_mode`, `wal_replication_mode`, and `vector_retention`
+  (omitted preserves existing `ActiveOnly` stores on reopen), and support
+  opt-in bounded `include_properties` readback. Auto-discovered `roots`
+  directories are always strictly read-only.
 - **Stdio channel purity:** `stdout` carries MCP JSON-RPC frames only; all
   diagnostics go to `stderr`.
 - **Current-schema open policy:** Opens stores strictly `CurrentOnly`
-  (no automatic migration; upgrade pre-Schema-`41` stores offline via
-  `fathomdb migrate`).
+  (Schema `42`, no automatic migration; upgrade pre-Schema-`42` stores offline
+  via `fathomdb migrate`).
 
 ## Exit codes
 

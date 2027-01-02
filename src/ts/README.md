@@ -9,15 +9,15 @@ embedder can download its weights. Retrieval runs in your own process.
 
 ## Status: pre-1.0, beta
 
-Release **0.8.39** is the current published release (`2026-12-26`, tag `v0.8.39`;
-newest published release: `0.8.39`). The 0.8.x line is pre-1.0 beta: the public
+Release **0.8.40** is prepared for publication (newest published release:
+`0.8.39`). The 0.8.x line is pre-1.0 beta: the public
 surface can change between minor releases, and scale/stability guarantees are
 staged for 0.9.x and later.
 
 ## Install
 
 ```bash
-npm install --save-exact fathomdb@0.8.39
+npm install --save-exact fathomdb@0.8.40
 ```
 
 The package is a thin TypeScript wrapper (ESM, with type declarations) over a native
@@ -25,12 +25,12 @@ The package is a thin TypeScript wrapper (ESM, with type declarations) over a na
 this package: each host triple ships as its own package (for example
 `fathomdb-linux-x64-gnu` or `fathomdb-linux-arm64-gnu`), declared as an optional dependency and
 resolved automatically on a matching host. You install `fathomdb` and nothing else. The
-`0.8.39` release covers Linux x86_64 and Linux AArch64 glibc, macOS x64 and arm64, and Windows
+`0.8.40` release targets Linux x86_64 and Linux AArch64 glibc, macOS x64 and arm64, and Windows
 x64 packages. Linux musl remains without an installable native package.
-Generic Linux AArch64 packages are CPU-only. Classic Jetson Orin can use
-the matching `0.8.39` Tegra CUDA addon through the GitHub Pages route
-(newest published release: `0.8.39`); follow
-[the Tegra installation guide](https://github.com/fathomadb/fathomdb/blob/release/0.8.39/docs/install/typescript.md#classic-jetson-orin-with-cuda).
+Generic Linux AArch64 packages are CPU-only. Classic Jetson Orin targets
+the matching `0.8.40` Tegra CUDA addon through the GitHub Pages route once
+published (newest published release: `0.8.39`); follow
+[the Tegra installation guide](https://github.com/fathomadb/fathomdb/blob/release/0.8.40/docs/install/typescript.md#classic-jetson-orin-with-cuda).
 Keep the main/addon versions matched. When no Tegra
 addon is installed the loader uses the generic CPU package; mismatched
 versions are refused on a confirmed classic Jetson Orin.
@@ -38,7 +38,7 @@ versions are refused on a confirmed classic Jetson Orin.
 The package declares Node.js **24 LTS** (`24.x`) and **26 LTS** (`26.x`)
 (`engines.node = ">=24 <25 || >=26 <27"`), verified on Node.js `24.19.0` and
 `26.13.1` with unified `npm 11.21.0`. See the
-[compatibility matrix](https://github.com/fathomadb/fathomdb/blob/release/0.8.39/docs/compatibility/index.md)
+[compatibility matrix](https://github.com/fathomadb/fathomdb/blob/release/0.8.40/docs/compatibility/index.md)
 for the release boundary.
 
 ## Quick start
@@ -112,12 +112,14 @@ Every write field accepts both the camelCase and the snake_case spelling.
 - **Projections** — `engine.configureProjections`, declaring which fields are filterable,
   searchable or rankable; the engine owns every derived index.
 - **Day-2 maintenance & opt-in migration** — `engine.backup(outPath)`
-  (`BackupReport`), `engine.compact(maxPages?)` (`CompactReport`), and opt-in
+  (`BackupReport`), `engine.compact(maxPages?)` (`CompactReport` with
+  `vectorChunksCompacted`), opt-in `vectorRetention` (`"all_revisions"` default
+  or `"active_only"`, read back via `engine.vectorRetention()`), and opt-in
   `Engine.open(path, { migrate: true, migrateBackupDir })` (default open remains
   strictly `CurrentOnly` with no default automatic migration; under `ADR-0.8.36`
   `H2`, legacy pre-Schema-`41` `vec0` stores require offline `fathomdb migrate`
   and reject fail-closed with `IncompatibleSchemaVersionError` under SDK
-  `migrate: true`, which remains standing for future `41 -> 42+` upgrades).
+  `migrate: true`, while Schema `41 -> 42` upgrades in-process).
 - **Caller scope isolation (Schema 39/40)** — single-scope / single-agent default
   (`ScopePolicy.unscoped()`), with opt-in `ScopePolicy.single` / `readOnly` / `readWrite` for
   multi-agent or shared stores (`ScopeViolationError` / `FDB_SCOPE_VIOLATION` on write refusal).
@@ -137,7 +139,8 @@ and `purge`. A store configured with
 maintenance window; direct erase/purge outside it raises `MaintenanceError`.
 Queued intents leave records logically unchanged until maintenance. Use the
 completion result as proof of cleanup; incomplete cleanup retains durable
-fences. See the [maintenance guide](https://github.com/fathomadb/fathomdb/blob/release/0.8.39/docs/operations/erasure.md).
+fences. See the [maintenance guide](https://github.com/fathomadb/fathomdb/blob/release/0.8.40/docs/operations/erasure.md)
+and the [Configuration and Behavior Reference](https://github.com/fathomadb/fathomdb/blob/release/0.8.40/docs/reference/config.md#configuration-and-behavior-reference).
 
 ## Embeddings
 
@@ -156,14 +159,14 @@ waits, inference or another release rejects immediately with `OverloadedError`
 and clears neither cache. Empty/repeated release constructs nothing; later
 healthy calls reload on demand. Engine-owned Mean providers close separately
 with their Engine. Terminal CUDA loss still requires process restart. See
-[model lifetime and examples](https://github.com/fathomadb/fathomdb/blob/release/0.8.39/docs/embedder.md#release-module-models).
+[model lifetime and examples](https://github.com/fathomadb/fathomdb/blob/release/0.8.40/docs/embedder.md#release-module-models).
 
 ## Other SDKs
 
 The same engine is available as a Python package (`pip install fathomdb`). The Rust
 application peer is `fathomdb-sdk` (import `fathomdb_sdk`), targeting
-`0.8.39`; use the
-[Rust SDK installation guide](https://github.com/fathomadb/fathomdb/blob/release/0.8.39/docs/install/rust.md).
+`0.8.40`; use the
+[Rust SDK installation guide](https://github.com/fathomadb/fathomdb/blob/release/0.8.40/docs/install/rust.md).
 The [`fathomdb` crate](https://crates.io/crates/fathomdb) remains the
 separate lower-level engine facade.
 

@@ -1,11 +1,14 @@
 # Python API
 
 Module: `fathomdb`. Authoritative spec:
-[`dev/interfaces/python.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.39/dev/interfaces/python.md).
+[`dev/interfaces/python.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.40/dev/interfaces/python.md).
 
-> **Release 0.8.39, pre-1.0 beta.**
-> Published on PyPI (newest published release: `0.8.39`). Ships PEP 561
-> `py.typed` inline typing markers (`0.8.39`).
+> **Release 0.8.40, pre-1.0 beta.**
+> Prepared for publication to PyPI (newest published release: `0.8.39`). Ships
+> PEP 561 `py.typed` inline typing markers (`0.8.39+`). See the
+> [Configuration and Behavior Reference](config.md#configuration-and-behavior-reference)
+> for `VectorRetentionMode`, `ActivateStagedSource`, `CollapseOptions`, and
+> `include_superseded` behavioral rules.
 
 ## Representative top-level imports
 
@@ -82,8 +85,9 @@ handle.
   `CurrentOnly` admission). Under `ADR-0.8.36` (`H2`), legacy pre-Schema-`41`
   (`37..=40`) `vec0` stores require offline `fathomdb migrate --backup-dir <dir> <db_path>`
   and are refused fail-closed with `IncompatibleSchemaVersionError` when opened
-  with SDK `migrate=True`; `migrate=True` is a no-op on Schema `41` and handles
-  future `41 -> 42+` upgrades.
+  with SDK `migrate=True`; `migrate=True` upgrades committed Schema `41 -> 42`
+  in-process, acts as a clean no-op on Schema `42`, and stands for future
+  `42 -> 43+` upgrades.
 - `migrate_backup_dir` (`str | os.PathLike[str] | None`, default `None`) —
   required explicit backup directory when `migrate=True` (must not equal the
   live database parent directory; omitting or passing an empty path fails
@@ -1172,7 +1176,7 @@ are not frozen across concurrent additive writes). Cross-scope edge endpoints
 raise `WriteValidationError` and cross-scope evidence tokens raise
 `EvidenceError("evidence_unavailable")` (D-01 nondisclosure).
 
-## Day-2 maintenance and opt-in open-time migration (0.8.36+, Schema 41)
+## Day-2 maintenance and opt-in open-time migration (0.8.36+, Schema 42)
 
 - **Hot backup (`engine.backup(out_path) -> BackupReport`):** Executes SQLite
   `VACUUM INTO` on a pooled reader connection without acquiring the writer
@@ -1186,10 +1190,12 @@ raise `WriteValidationError` and cross-scope evidence tokens raise
   Reclaims up to `max_pages` (`0..=4294967295`; passing `None` raises
   `TypeError`) via chunked `PRAGMA incremental_vacuum` on `auto_vacuum =
   INCREMENTAL` stores (fresh Schema `40+` and `fathomdb import --auto-vacuum
-  incremental` defaults), followed by `PRAGMA wal_checkpoint(PASSIVE)`,
+  incremental` defaults), repacks sparse `ActiveOnly` vector chunks when
+  applicable (`vector_chunks_compacted`), and runs `PRAGMA wal_checkpoint(PASSIVE)`,
   returning a top-level typed `CompactReport` (`pages_reclaimed`,
   `freelist_before`, `freelist_after`, `page_count_before`, `page_count_after`,
-  `auto_vacuum_mode`, `wal_busy`, `wal_log`, `wal_checkpointed`). Legacy
+  `auto_vacuum_mode`, `wal_busy`, `wal_log`, `wal_checkpointed`,
+  `vector_chunks_compacted`). Legacy
   Schema 37–39 stores upgraded in place retain `auto_vacuum = NONE`, so
   `compact` skips `incremental_vacuum` (`auto_vacuum_mode == "none"`,
   `pages_reclaimed == 0`) while still checkpointing WAL passively until rebuilt
@@ -1201,19 +1207,19 @@ raise `WriteValidationError` and cross-scope evidence tokens raise
   pre-Schema-`41` (`37..=40`) `vec0` stores require offline
   `fathomdb migrate --backup-dir <dir> <db_path>` (only `fathomdb-cli` carries
   `legacy-vec0-migrate`) and raise `IncompatibleSchemaVersionError` under SDK
-  `migrate=True`; SDK `migrate=True` acts as a clean no-op on Schema `41` and
-  handles future `41 -> 42+` upgrades atomically with a SHA-256-verified backup
-  while preserving `phase='queued'` erasure requests. DDL failures raise
-  `MigrationError` carrying typed `schema_version_before`,
+  `migrate=True`; SDK `migrate=True` upgrades committed Schema `41 -> 42`
+  atomically in-process with a SHA-256-verified backup (acting as a clean no-op
+  on Schema `42`) while preserving `phase='queued'` erasure requests. DDL
+  failures raise `MigrationError` carrying typed `schema_version_before`,
   `schema_version_current`, and `step_id` attributes.
 
 ## See also
 
 - [Quickstart](../getting-started/quickstart.md)
-- [Config knobs](config.md)
+- [Configuration and Behavior Reference](config.md#configuration-and-behavior-reference)
 - [Errors](errors.md)
 - [Erasure](../operations/erasure.md)
-- Locked spec: [`dev/interfaces/python.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.39/dev/interfaces/python.md)
+- Locked spec: [`dev/interfaces/python.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.40/dev/interfaces/python.md)
 
 ## 0.8.37 retrieval, evidence helpers, bounded grouping, and precomputed query vectors
 

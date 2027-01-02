@@ -1,6 +1,6 @@
 # Rust API
 
-Crate: `fathomdb` (`0.8.39`; newest published release: `0.8.39`). The facade re-exports the supported application
+Crate: `fathomdb` (`0.8.40`; prepared for publication; newest published release: `0.8.39`). The facade re-exports the supported application
 surface from `fathomdb-engine`; generated item-level documentation is published
 at [`docs.rs/fathomdb`](https://docs.rs/fathomdb/). The locked
 [Rust interface](https://github.com/fathomadb/fathomdb/blob/main/dev/interfaces/rust.md)
@@ -9,7 +9,7 @@ owns the contract and feature-gating details.
 ## Surface model
 
 This facade is not namespace-identical to the Python and TypeScript SDKs;
-for that surface in Rust, use [`fathomdb-sdk`](rust-sdk.md) (`0.8.39`). Application
+for that surface in Rust, use [`fathomdb-sdk`](rust-sdk.md) (`0.8.40`). Application
 operations are inherent `Engine` methods and public carriers are facade
 re-exports. The default feature set contains no recovery-named or raw-SQL
 method. The `operator` feature enables the diagnostic and recovery seam used by
@@ -74,11 +74,13 @@ See [filter semantics](../guides/hybrid-search-filtering.md) for metadata and
 historical-view limits. Application SDK users pass `TextSearchOptions.filter`.
 
 `0.8.28–0.8.30` used format 37, `0.8.31` used format 38, `0.8.32` used format
-39, `0.8.34`/`0.8.35` used format 40, and `0.8.36`–`0.8.39` use format 41 Path A
+39, `0.8.34`/`0.8.35` used format 40, `0.8.36`–`0.8.39` used format 41 Path A,
+and `0.8.40` uses format **42** Path A
 (`_fathomdb_schema_migrations` ledger + fresh `PRAGMA auto_vacuum = INCREMENTAL`;
-under `ADR-0.8.36` `H2`, `37..=40 -> 41` requires explicit offline
-`fathomdb migrate`, while SDK `migrate = true` refuses `< 41` stores fail-closed
-with `IncompatibleSchemaVersion` and stands for future `41 -> 42+` upgrades).
+under `ADR-0.8.36` `H2`, `37..=40 -> 42` requires explicit offline
+`fathomdb migrate`, while SDK `migrate = true` upgrades committed Schema
+`41 -> 42` in-process and refuses `< 41` stores fail-closed with
+`IncompatibleSchemaVersion`).
 `PhysicalErasurePolicy` is persisted; the typed queue/status/withdraw APIs and
 owned `ErasureMaintenance` handle implement the
 [explicit-maintenance contract](../operations/erasure.md#schedule-an-explicit-maintenance-window).
@@ -187,7 +189,8 @@ is built-in default or none, with no caller-provider injection.
   `Engine::search_expand_with_limit` take trailing `view: Option<ReadView>`.
 - **Schema 39+ & `EngineError::ScopeViolation`:** `SCHEMA_VERSION = 39` added
   composite `(scope, ...)` keys/indexes, scoped vector metadata (upgraded to
-  Path A `_fathomdb_vector_*` packed tables in Schema `41`), scoped triggers,
+  Path A `_fathomdb_vector_*` packed tables in Schema `41` and extended with
+  `active_head_count` / `vector_retention` in Schema `42`), scoped triggers,
   partitioned frozen-read visibility watermarks
   (`_fathomdb_scope_visibility_watermarks` + `global_struct_gen`/`global_struct_nonce`),
   and declarative `fathomdb_schema::TABLE_MANIFEST`. Disjoint-`kind` additive
@@ -237,21 +240,21 @@ is built-in default or none, with no caller-provider injection.
   `ReadView { include_superseded: true, .. }` execute an indexed `SEARCH`-only
   SQL lookup without full-table scans.
 
-## 0.8.36+ Day-2 maintenance, Schema 41 migration, and `.lock` hardening
+## 0.8.36+ Day-2 maintenance, Schema 42 migration, and `.lock` hardening
 
-- **Schema 40/41 & opt-in open-time migration (`Engine::open_with_choice_config_create_and_migrate`):**
-  Fresh/empty stores bootstrap at the release's current schema (`40` in
-  `0.8.35`; Schema `41` Path A in `0.8.36`–`0.8.39`, with `_fathomdb_schema_migrations`
-  ledger + `PRAGMA auto_vacuum = INCREMENTAL`). Existing Schema 37–39 stores
-  upgraded in place retain `PRAGMA auto_vacuum = NONE` until rebuilt via
-  `fathomdb export` / `fathomdb import`. Default opens remain strictly
-  `CurrentOnly`. Under `ADR-0.8.36` (`H2`), upgrading legacy pre-Schema-`41`
-  (`37..=40`) `vec0` stores to Schema `41` requires offline
+- **Schema 40–42 & opt-in open-time migration (`Engine::open_with_choice_config_create_and_migrate`):**
+  Fresh/empty stores bootstrap at the release's current schema (`42` Path A in
+  `0.8.40`; `41` in `0.8.36`–`0.8.39`; `40` in `0.8.35`, with
+  `_fathomdb_schema_migrations` ledger + `PRAGMA auto_vacuum = INCREMENTAL`).
+  Existing Schema 37–39 stores upgraded in place retain `PRAGMA auto_vacuum = NONE`
+  until rebuilt via `fathomdb export` / `fathomdb import`. Default opens remain
+  strictly `CurrentOnly`. Under `ADR-0.8.36` (`H2`), upgrading legacy
+  pre-Schema-`41` (`37..=40`) `vec0` stores to Schema `42` requires offline
   `fathomdb migrate --backup-dir <dir> <db_path>` (only `fathomdb-cli` carries
   `legacy-vec0-migrate`); passing `migrate = true` with `Some(backup_dir)` on
-  SDK/facade builds refuses `< 41` stores fail-closed with
-  `IncompatibleSchemaVersion`, acts as a no-op on Schema `41`, and handles
-  future `41 -> 42+` upgrades with a SHA-256-verified backup while preserving
+  SDK/facade builds upgrades committed Schema `41 -> 42` atomically with a
+  SHA-256-verified backup (acting as a no-op on Schema `42`) and refuses `< 41`
+  stores fail-closed with `IncompatibleSchemaVersion` while preserving
   `phase='queued'` erasure requests (returning `EngineOpenError::MigrationError
   { schema_version_before, schema_version_current, step_id }` on DDL failure).
   Opening refuses symlink and reparse-point `.lock` sidecars before lock
@@ -406,3 +409,11 @@ cryptographic provenance); lexical and `search_expand*` routes exclude
   cursor pagination across `graph_neighbors` and `graph_expand`. Candle CPU
   batch pacing (`ADR #115`) remains fail-closed opt-in (`enabled = false`
   default, `PART A: DEFERRED`, `1H-3` unparked).
+
+## 0.8.40 vector retention & staged parent-chunk cutover
+
+- Re-exports `VectorRetentionMode` (`78 -> 79` facade types) and
+  `ActivateStagedSourceV1`, adds `Engine::vector_retention()`, and surfaces
+  `CompactReport.vector_chunks_compacted`. See the
+  [Configuration and Behavior Reference](config.md#configuration-and-behavior-reference)
+  for full defaults and behavioral rules.

@@ -208,6 +208,7 @@ on the SDK surface.
 
 ## See also
 
+- [Configuration and Behavior Reference](../reference/config.md#configuration-and-behavior-reference) — `VectorRetentionMode`, `include_superseded`, `CollapseOptions`, and `ActivateStagedSource` behavioral rules
 - [Graph retrieval and bounded expansion](graph-retrieval.md)
 - [Working with structured search hits](structured-search-hits.md)
 - [Python API](../reference/python-api.md) · [TypeScript API](../reference/typescript-api.md)

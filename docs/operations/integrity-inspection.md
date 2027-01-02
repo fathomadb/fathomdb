@@ -7,12 +7,12 @@ authority.
 ## Before you run it
 
 1. Install the exact CLI version paired with the store and confirm
-   `fathomdb --version`. For `0.8.39` (newest published
+   `fathomdb --version`. For target `0.8.40` once published (newest published
    release: `0.8.39`), download the 5-target prebuilt GitHub Release archive
-   (`fathomdb-0.8.39-<target>.{tar.gz,zip}` + `.sha256`), use
-   `cargo install fathomdb-cli --version '=0.8.39' --locked`, or install the
-   lockstep `fathomdb-cli` PyPI binary wheel via `pip install 'fathomdb[cli]==0.8.39'`
-   (`pip install fathomdb-cli==0.8.39`).
+   (`fathomdb-0.8.40-<target>.{tar.gz,zip}` + `.sha256`), use
+   `cargo install fathomdb-cli --version '=0.8.40' --locked`, or install the
+   lockstep `fathomdb-cli` PyPI binary wheel via `pip install 'fathomdb[cli]==0.8.40'`
+   (`pip install fathomdb-cli==0.8.40`).
 2. Stop every FathomDB writer and reader process using the database. The product
    `.lock` (and `.rlock` exclusive coordination in `0.8.38`) must be acquirable
    without contention (exits `71` when held). Raw external SQLite writers do
@@ -66,12 +66,13 @@ omits raw SQLite diagnostics and row content.
 The report is diagnostic evidence, not repair authorization. Use a separately
 reviewed recovery procedure if a finding requires mutation.
 
-## Upgrading a Schema 37–40 database before inspection
+## Upgrading a Schema 37–41 database before inspection
 
-In `0.8.36`–`0.8.39` (Schema 41 Path A; `0.8.34`/`0.8.35` used Schema 40, `0.8.32` used
-Schema 39), `fathomdb doctor data-plane-integrity` and default `Engine::open`
-both require `user_version == 41`. To upgrade an existing quiescent Schema
-37–40 store before inspecting or opening it under `0.8.39`, run the offline
+In `0.8.40` (Schema 42 Path A; `0.8.36`–`0.8.39` used Schema 41,
+`0.8.34`/`0.8.35` used Schema 40, `0.8.32` used Schema 39),
+`fathomdb doctor data-plane-integrity` and default `Engine::open`
+both require `user_version == 42`. To upgrade an existing quiescent Schema
+37–41 store before inspecting or opening it under `0.8.40`, run the offline
 migrate command:
 
 ```bash
@@ -82,7 +83,7 @@ fathomdb doctor check-integrity --full --json ./store.sqlite
 `fathomdb migrate` acquires the exclusive `.lock`, refuses active/incomplete
 erasure fences (while preserving `phase='queued'` erasure requests) or
 genuinely dangling edge endpoints before mutating anything, writes a
-SHA-256-verified backup in `--backup-dir`, upgrades `37 -> 38 -> 39 -> 40 -> 41`
+SHA-256-verified backup in `--backup-dir`, upgrades `37 -> 38 -> 39 -> 40 -> 41 -> 42`
 atomically, records the steps in `_fathomdb_schema_migrations`, and runs
 post-upgrade `check-integrity --full`. See the
 [CLI reference](../reference/cli.md#migrate-root) for full details and exit

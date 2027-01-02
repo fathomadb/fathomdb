@@ -1,10 +1,10 @@
 # CLI
 
-Binary: `fathomdb` (`0.8.39`; newest published release: `0.8.39`). Operator-only; the CLI does **not** ship application-surface verbs
+Binary: `fathomdb` (`0.8.40`; prepared for publication; newest published release: `0.8.39`). Operator-only; the CLI does **not** ship application-surface verbs
 like `search`, `get`, or `list`. Use the SDK for those.
 
 Authoritative spec:
-[`dev/interfaces/cli.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.39/dev/interfaces/cli.md);
+[`dev/interfaces/cli.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.40/dev/interfaces/cli.md);
 recovery semantics owned by `dev/design/recovery.md`.
 
 ## Roots
@@ -12,16 +12,17 @@ recovery semantics owned by `dev/design/recovery.md`.
 The CLI exposes five roots:
 
 - `fathomdb doctor <verb> ...` — read-only, maintenance, or artifact-producing
-  diagnostics (`23` subcommands).
+  diagnostics (`23` subcommands; in `0.8.40`, `doctor status` and `doctor dump-profile`
+  surface `vector_retention`, and `doctor compact` surfaces `vector_chunks_compacted`).
 - `fathomdb recover --accept-data-loss <sub-flag> ...` — the only
   lossy / non-bit-preserving root.
 - `fathomdb migrate` (`--backup-dir <dir> [--allow-current]`,
   `--plan | --dry-run [--allow-current]`, or `--restore <backup>`) — offline,
-  backup-verified Schema `37..=40 -> 41` upgrade root (`0.8.35` upgraded
-  `37..=39 -> 40`; `fathomdb-cli` carries `legacy-vec0-migrate` for offline
-  pre-`41` `vec0` -> Schema `41` Path A upgrades).
+  backup-verified Schema `37..=41 -> 42` upgrade root (`0.8.36`–`0.8.39`
+  upgraded `37..=40 -> 41`; `fathomdb-cli` carries `legacy-vec0-migrate` for
+  offline pre-`41` `vec0` -> Schema `42` Path A upgrades).
 - `fathomdb export` / `fathomdb import` — streaming `fathomdb.logical-export/v2`
-  logical export and import roots (`0.8.39`).
+  logical export and import roots (`0.8.40`, preserving `vector_retention`).
 
 ## Output
 
@@ -148,29 +149,29 @@ Inspection failures use `inspection_unavailable`, `inspection_lock_missing`,
 `database_schema_mismatch`, or `integrity_corrupt` without exposing raw SQLite
 diagnostics.
 
-Install the `0.8.39` CLI at the exact version (newest published release:
-`0.8.39`) from 5-target prebuilt GitHub Release binaries
-(`fathomdb-0.8.39-<target>.{tar.gz,zip}` + `.sha256`, built with
+Install the `0.8.40` CLI at the exact version once published (newest published
+release: `0.8.39`) from 5-target prebuilt GitHub Release binaries
+(`fathomdb-0.8.40-<target>.{tar.gz,zip}` + `.sha256`, built with
 `--features default-embedder`), from crates.io, or via PyPI, and confirm its
 identity:
 
 ```bash
-cargo install fathomdb-cli --version '=0.8.39' --locked
+cargo install fathomdb-cli --version '=0.8.40' --locked
 fathomdb --version
 ```
 
 The operator CLI is also packaged as a lockstep `fathomdb-cli` PyPI binary
-wheel installable via `pip install 'fathomdb[cli]==0.8.39'`
-(`pip install fathomdb-cli==0.8.39`) without requiring a Rust toolchain (while
+wheel installable via `pip install 'fathomdb[cli]==0.8.40'`
+(`pip install fathomdb-cli==0.8.40`) without requiring a Rust toolchain (while
 keeping the base `fathomdb` SDK package free of console scripts).
 
 For source builds, use the [Rust install procedure](../install/rust.md).
 Default opens require a fresh or already-current database; an older non-empty
 database is rejected before product mutation. Upgrade committed Schema
-`37..=40` `vec0` stores explicitly offline to Schema `41` using
+`37..=40` `vec0` stores explicitly offline to Schema `42` using
 `fathomdb migrate --backup-dir <dir> <db_path>` (under `ADR-0.8.36` `H2`, SDK
-`Engine.open(..., migrate=True, migrate_backup_dir=...)` refuses pre-`41`
-stores fail-closed and applies to future `41 -> 42+` upgrades).
+`Engine.open(..., migrate=True, migrate_backup_dir=...)` upgrades committed
+Schema `41 -> 42` in-process and refuses pre-`41` stores fail-closed).
 
 ### GPU and platform diagnostics
 
@@ -225,9 +226,9 @@ version, and whether one is refused. Its JSON record is
 exits `70`; otherwise it exits `0`. See
 [GPU acceleration](../embedder.md#cuda-library-and-gpu-requirements).
 
-For a confirmed classic Jetson/Tegra CUDA host, use the separate `0.8.39`
-[Python installation route](../install/python.md#jetson-tegra-cuda) after
-manifest verification: `fathomdb==0.8.39+tegra` from
+For a confirmed classic Jetson/Tegra CUDA host, use the separate `0.8.40`
+[Python installation route](../install/python.md#jetson-tegra-cuda) once
+published and after manifest verification: `fathomdb==0.8.40+tegra` from
 `https://fathomadb.github.io/fathomdb/tegra/simple/`. It uses one index and an
 exact version; do not use a floating requirement or `--extra-index-url`.
 Unsupported targets have no supported Tegra CUDA route.
@@ -372,23 +373,24 @@ fathomdb migrate --plan | --dry-run [--allow-current] [--json] <db_path>
 fathomdb migrate --restore <backup> [--json] <db_path>
 ```
 
-Upgrades a quiescent committed Schema `37`, `38`, `39`, or `40` database
-offline to Schema `41` (`37 -> 38 -> 39 -> 40 -> 41`, `S41-PATH-A-VECTOR`;
-`0.8.35` upgraded `37..=39 -> 40`) via the standing `MigrationChainRunner`.
+Upgrades a quiescent committed Schema `37`, `38`, `39`, `40`, or `41` database
+offline to Schema `42` (`37 -> 38 -> 39 -> 40 -> 41 -> 42`; `0.8.36`–`0.8.39`
+upgraded `37..=40 -> 41`) via the standing `MigrationChainRunner`.
 Default `Engine::open` remains strictly `CurrentOnly`; under `ADR-0.8.36`
 (`H2`), offline `fathomdb migrate` is required for legacy pre-Schema-`41`
 `vec0` stores (only `fathomdb-cli` carries `legacy-vec0-migrate`), while SDK
-`Engine.open(..., migrate=True, migrate_backup_dir=...)` refuses `< 41` stores
-fail-closed and remains standing for future `41 -> 42+` upgrades.
+`Engine.open(..., migrate=True, migrate_backup_dir=...)` upgrades committed
+Schema `41 -> 42` in-process, refuses `< 41` stores fail-closed, and remains
+standing for future `42 -> 43+` upgrades.
 
 Execution guarantees:
 
 1. Acquires `<db_path>.lock` exclusively (`exit 71` when held; refuses
    symlink/reparse-point `.lock` sidecars) and refuses non-empty rollback
    journals.
-2. Verifies integrity and dispatches on `PRAGMA user_version`: `37..=40` chain
-   forward to `41` (`exit 70` on `36` and earlier, current schema unless
-   `--allow-current`, `42+`, or corrupt inputs). `--plan` / `--dry-run`
+2. Verifies integrity and dispatches on `PRAGMA user_version`: `37..=41` chain
+   forward to `42` (`exit 70` on `36` and earlier, current schema unless
+   `--allow-current`, `43+`, or corrupt inputs). `--plan` / `--dry-run`
    inspects the pending chain without mutating the store; `--restore` restores
    a verified backup.
 3. Fails closed (`exit 70`, `E_MIGRATE_PENDING_ERASURE`) before backup or DDL if
@@ -411,10 +413,12 @@ Execution guarantees:
 5. Checkpoints WAL (`TRUNCATE`, `busy == 0`), writes a SHA-256-verified backup
    and `.sha256` receipt into `--backup-dir` without overwriting prior backups.
 6. Applies each pending step (`STEP_38_SQL`, `STEP_39_SQL`, `STEP_40_SQL`
-   creating `_fathomdb_schema_migrations`, and `STEP_41_SQL` migrating legacy
+   creating `_fathomdb_schema_migrations`, `STEP_41_SQL` migrating legacy
    `vector_default` into Path A `_fathomdb_vector_*` packed tables with
-   `DELETE` before `DROP TABLE` under `PRAGMA secure_delete = ON`) atomically,
-   recording step checksums in `_fathomdb_schema_migrations`.
+   `DELETE` before `DROP TABLE` under `PRAGMA secure_delete = ON`, and
+   `STEP_42_SQL` adding `vector_retention`, `active_head_count`, and covering
+   active edge indexes) atomically, recording step checksums in
+   `_fathomdb_schema_migrations`.
 7. Verifies current-schema admission and runs post-upgrade
    `check-integrity --full` (`exit 0` clean, `exit 65` if findings exist).
 
@@ -448,7 +452,7 @@ archive with bounded RSS and mandatory closures:
   symlink / non-regular file (`E_LOGICAL_EXPORT_DATABASE_INVALID`), and refuses
   pre-existing or symlinked `--out` paths (`exit 66`).
 - **Import flags:** `fathomdb import` validates every `manifest.json` SHA-256
-  and byte length, creates a fresh Schema `41` target store (refusing
+  and byte length, creates a fresh Schema `42` target store (refusing
   pre-existing `<new_db_path>` or companion files with `exit 66`), defaults to
   `--auto-vacuum incremental` (enabling online `compact`; pass `none` to keep
   `PRAGMA auto_vacuum = NONE`), and optionally reuses exported vectors via
@@ -485,6 +489,7 @@ See [Python API](python-api.md) / [TypeScript API](typescript-api.md).
 
 ## See also
 
+- [Configuration and Behavior Reference](config.md#configuration-and-behavior-reference)
 - [Errors](errors.md)
 - [Install — Rust / CLI](../install/rust.md)
-- Locked spec: [`dev/interfaces/cli.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.39/dev/interfaces/cli.md)
+- Locked spec: [`dev/interfaces/cli.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.40/dev/interfaces/cli.md)

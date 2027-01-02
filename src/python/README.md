@@ -9,22 +9,22 @@ fetch verified weights on a cold cache, as described below.
 
 ## Status: pre-1.0, beta
 
-Release **0.8.39** is the current published release (`2026-12-26`, tag `v0.8.39`;
-newest published release: `0.8.39`). The public surface can change between minor
+Release **0.8.40** is prepared for publication (newest published release:
+`0.8.39`). The public surface can change between minor
 releases, and scale/stability guarantees are staged for 0.9.x and later.
 
 ## Install
 
 ```bash
-pip install fathomdb==0.8.39
+pip install fathomdb==0.8.40
 ```
 
 Requires Python 3.10 or newer. Wheels are `abi3`, so one wheel per platform serves every supported
-interpreter, and ship PEP 561 `py.typed` inline typing markers (`0.8.39`). The package is a PyO3 binding to the FathomDB Rust engine and has no Python
+interpreter, and ship PEP 561 `py.typed` inline typing markers (`0.8.39+`). The package is a PyO3 binding to the FathomDB Rust engine and has no Python
 dependencies of its own. The optional `fathomdb[cli]` extra
-(`pip install 'fathomdb[cli]==0.8.39'`) installs the lockstep `fathomdb-cli`
+(`pip install 'fathomdb[cli]==0.8.40'`) installs the lockstep `fathomdb-cli`
 binary wheel alongside the SDK, and `fathomdb[mcp]`
-(`pip install 'fathomdb[mcp]==0.8.39'`) installs the lockstep `fathomdb-mcp`
+(`pip install 'fathomdb[mcp]==0.8.40'`) installs the lockstep `fathomdb-mcp`
 stdio MCP server wheel, while keeping the base `fathomdb` wheel free of
 console scripts.
 
@@ -56,13 +56,15 @@ engine.close()
 
 - **Engine lifecycle** — `Engine.open` (including `create_if_missing=False` /
   `DatabaseNotFoundError`, opt-in `ScopePolicy` caller isolation defaulting to
-  `ScopePolicy.unscoped()`, opt-in `wal_replication_mode` (`"standard"` default
+  `ScopePolicy.unscoped()`, opt-in `vector_retention` (`"all_revisions"` default
+  or `"active_only"` persisted on `_fathomdb_embedder_profiles`, inspected via
+  `engine.vector_retention()`), opt-in `wal_replication_mode` (`"standard"` default
   with coordinated post-`drain()` / bulk-ingest WAL checkpoints or
   `"external_litestream"`), and opt-in `migrate=True` + explicit
   `migrate_backup_dir` with no default automatic migration; under `ADR-0.8.36`
-  `H2`, upgrading legacy pre-Schema-`41` `vec0` stores to Schema `41` requires
-  offline `fathomdb migrate` while SDK `migrate=True` refuses `< 41`
-  fail-closed and handles future `41 -> 42+` upgrades), cross-process
+  `H2`, upgrading legacy pre-Schema-`41` `vec0` stores to Schema `42` requires
+  offline `fathomdb migrate` while SDK `migrate=True` upgrades Schema `41 -> 42`
+  in-process and refuses `< 41` fail-closed), cross-process
   `Engine.open_readonly` (mutation-free reader coexistence via shared
   `<db>.rlock` or `0555` `immutable=1`, raising `ReadOnlyError` on writes),
   `engine.close`, context-manager support (`with Engine.open(...) as engine:`),
@@ -108,13 +110,14 @@ engine.close()
 - **Day-2 maintenance** — `engine.backup(out_path)` (`BackupReport`,
   SQLite `VACUUM INTO` snapshot on a pooled reader connection without acquiring
   the writer lock + companion `<out_path>.sha256` digest),
-  `engine.compact(max_pages=4096)` (`CompactReport`, `PRAGMA incremental_vacuum`
-  on fresh `auto_vacuum = INCREMENTAL` stores + passive WAL checkpoint; legacy
-  migrated stores retain `auto_vacuum = NONE` with `pages_reclaimed = 0` until
-  rebuilt via `fathomdb export` / `import`), and opt-in
-  `Engine.open(path, migrate=True, migrate_backup_dir=...)` (refusing `< 41`
-  legacy `vec0` stores fail-closed in favor of offline `fathomdb migrate`, and
-  standing for future `41 -> 42+` upgrades).
+  `engine.compact(max_pages=4096)` (`CompactReport` with
+  `vector_chunks_compacted`, `PRAGMA incremental_vacuum` on fresh
+  `auto_vacuum = INCREMENTAL` stores + passive WAL checkpoint; legacy migrated
+  stores retain `auto_vacuum = NONE` with `pages_reclaimed = 0` until rebuilt
+  via `fathomdb export` / `import`), and opt-in
+  `Engine.open(path, migrate=True, migrate_backup_dir=...)` (upgrading Schema
+  `41 -> 42` in-process and refusing `< 41` legacy `vec0` stores fail-closed in
+  favor of offline `fathomdb migrate`).
 - **Caller scope isolation (Schema 39/40)** — single-scope / single-agent
   default (`ScopePolicy.unscoped()`), with opt-in `ScopePolicy.single` /
   `read_only` / `read_write` for multi-agent or shared stores
@@ -143,7 +146,7 @@ admitted model work finishes. Loading, cache waits, inference or another release
 raises `OverloadedError` immediately and clears neither cache. Empty/repeated
 release constructs nothing; later healthy calls reload on demand. Engine-owned
 Mean providers close separately with their Engine. Terminal CUDA loss still
-requires process restart. See [model lifetime and examples](https://github.com/fathomadb/fathomdb/blob/release/0.8.39/docs/embedder.md#release-module-models).
+requires process restart. See [model lifetime and examples](https://github.com/fathomadb/fathomdb/blob/release/0.8.40/docs/embedder.md#release-module-models).
 
 ## Erasing data
 
@@ -159,14 +162,15 @@ requires an exclusive maintenance window for physical erasure; direct
 erase/purge outside that window raises `MaintenanceError`. Queueing an erasure
 intent does not delete or hide records. Completion is certified by the
 maintenance result, while incomplete cleanup retains its durable fences. See
-the [maintenance guide](https://github.com/fathomadb/fathomdb/blob/release/0.8.39/docs/operations/erasure.md).
+the [maintenance guide](https://github.com/fathomadb/fathomdb/blob/release/0.8.40/docs/operations/erasure.md)
+and the [Configuration and Behavior Reference](https://github.com/fathomadb/fathomdb/blob/release/0.8.40/docs/reference/config.md#configuration-and-behavior-reference).
 
 ## Other SDKs
 
 The same engine is available as a Node.js package (`npm install fathomdb`). The Rust
 application peer is `fathomdb-sdk` (import `fathomdb_sdk`), targeting
-`0.8.39`; use the
-[Rust SDK installation guide](https://github.com/fathomadb/fathomdb/blob/release/0.8.39/docs/install/rust.md).
+`0.8.40`; use the
+[Rust SDK installation guide](https://github.com/fathomadb/fathomdb/blob/release/0.8.40/docs/install/rust.md).
 The [`fathomdb` crate](https://crates.io/crates/fathomdb) remains the
 separate lower-level engine facade.
 

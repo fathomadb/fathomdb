@@ -10,6 +10,158 @@ AC-050c) gates merges against this invariant.
 
 ## Unreleased
 
+## 0.8.40 — 2027-01-01
+
+Prepared for publication (Schema **42**, Axis W `0.8.40`, Axis E
+`fathomdb-embedder-api` unchanged at `0.8.0`, **`fathomdb-inspector` `0.4.0`**
+for `0.8.40`/Schema `42` parity; registry, GitHub Release, and Tegra Pages
+publication pending authorization — newest published release: `0.8.39`, which
+shipped Inspector `0.3.0`).
+
+### Added
+
+- **Additive Schema `41 -> 42` Migration & Golden Fixture (`ADR #116`–`#118`, Slice 10):**
+  Bumped `SCHEMA_VERSION` from `41` to `42` with additive schema columns and
+  indexes supporting active-head vector zone maps (`active_head_count` + partial
+  index), persisted `vector_retention` on `_fathomdb_embedder_profiles` (folded
+  into `declaration_digest()`), partial body-non-null edge indexes, and covering
+  active edge indexes, plus a real published `v0.8.39` golden Schema `41`
+  migration fixture (`dev/fixtures/golden-0.8.39-schema41.sqlite`, `413,696`
+  bytes, SHA-256 `8c1eb1a36c7b926691bd4ea5e97fd4b38d408eeef966c7440ef1bbcce113e33b`).
+- **Superseded-Vector Hygiene & Opt-In `VectorRetentionMode::ActiveOnly` (`1H-2` / `ADR #116`, Slice 20):**
+  Added default-on `P3` unchanged-body vector reuse across all 5 mutation edge
+  guards (`0` `.embed()` calls on metadata-only updates, `max_l2 = 0.0`), `P1`
+  `active_head_count` chunk zone-map tracking across all 5 mutation paths with
+  Schema-`42` fail-closed integrity verification, and opt-in `P2`
+  `VectorRetentionMode::ActiveOnly` (`"active_only"` vs. default `"all_revisions"`)
+  with pre-CUDA-claim conflict validation (`VectorRetentionMismatch` /
+  `InvalidArgument`), inline superseded-vector slot retirement under
+  `PRAGMA secure_delete = ON`, lifted-cap `BEGIN IMMEDIATE` chunk compaction
+  with `CompactReport.vector_chunks_compacted`, streaming `projection_rebuild`,
+  `O(1)` `SoftFallback { branch: Vector }` on `include_superseded = true`, and
+  `doctor` + `logical-export/v2` parity. On a matched `500k`-superseded /
+  `100k`-active (`384`-d `Bin1F32`) benchmark, `ActiveOnly` + compaction reduced
+  DB size `75.2%` (`1,418.5 -> 351.2 MiB`, `2,344 -> 403` chunks) and accelerated
+  warm `vector_only` search `4.56×` (`27.61 -> 6.06 ms` p50) and `f3_selective`
+  search `5.72×` (`36.54 -> 6.39 ms` p50) with `0` rank diff.
+- **High-Scale Graph Traversal, Watermarked `status()`, & Streaming Day-2 Ops (`1F` / `ADR #117`, Slice 30):**
+  Replaced multi-hop `WITH RECURSIVE` in `graph.expand` with bounded iterative
+  Rust BFS preserving exact `ADR #113` `cte_cap = 2500` semantics; added
+  Schema-`42` covering-index depth-1 streaming keyset pushdown (`hub-25000`
+  paginates at `12.45 ms/page` `--release` with `work_units = 51` and zero
+  temp B-tree); added bounded `UNION ALL` + `INDEXED BY` `GraphArm` Phase-2
+  subqueries; added streaming `4,096`-row provenance integrity verification
+  (`E_CORRUPT_PROVENANCE_INTEGRITY`) in `Engine::check_integrity(full = true)`
+  and resumable `doctor data-plane-integrity` (`DependencyChain` `sp = 2/3`);
+  added zero-blind-window `ProvenanceVerifiedWatermark` on `Engine::status()`
+  (`2.68×` faster post-write at `100k`/`1M`/`100k` `--release`, `1,102.53 -> 411.78 ms`,
+  with 12 failure-mode unit tests and E2E tamper verification); and added
+  streaming `4,096`-row edge-endpoint integrity checks and batched
+  `projection_rebuild` terminalization.
+- **Staged Parent-Chunk Atomic Cutover (`ActivateStagedSource`) & Scored-Text Budget Alignment (`1E` / `ADR #118`, Slice 40):**
+  Added `ActuationOperationV1::ActivateStagedSource(ActivateStagedSourceV1)`
+  (`+0` top-level governed ops, `66` live ops / `110` allowlist members
+  unchanged) enabling single-transaction atomic promotion of a `Pending` parent
+  and unbounded derived `Pending` chunks (`require_embedded = true` default
+  failing closed with `LifecycleRefused` at `/operations/{i}/requireEmbedded`
+  for `0 ms` post-cutover vector lag; optional atomic `v1` parent supersession;
+  parent-only receipt within the `256`-entry per-receipt
+  `affected_revision_ids` bound; abandoned-staging GC via `Deleted` or
+  `erase_source`). Added `VerifiedPersistedSource` + per-batch
+  `SourceBodyCache` and `4,096`-chunked `json_each` `soft_proof` (`1,807 -> 13`
+  queries on a `200`-chunk closure).
+- **Cross-Language SDK, MCP, CLI, Inspector & Configuration Reference Parity (Slices 50 & 70):**
+  Exposed `VectorRetentionMode`, `Engine::vector_retention()` /
+  `vectorRetention()`, `ActivateStagedSource`, and
+  `CompactReport.vector_chunks_compacted` / `vectorChunksCompacted` across Rust
+  (`fathomdb` allowlist `78 -> 79`, `fathomdb-sdk`), Python, and TypeScript;
+  added `activate_staged_source`, opt-in bounded `include_properties` readback
+  (`false` default, `512 B`/str, `4,096 B`/record, `32` keys, `properties_cut`),
+  and optional `stores.<name>.vector_retention` (requiring `allow_writes: true`,
+  preserving existing `ActiveOnly` stores when omitted) to `fathomdb-mcp`;
+  surfaced `vector_chunks_compacted` in `fathomdb doctor compact` and
+  `vector_retention` in `doctor status` / `doctor dump-profile`; and published
+  the binding `Configuration and Behavior Reference`
+  (`docs/reference/config.md#configuration-and-behavior-reference` and
+  `dev/interfaces/contracts/open-config.md` §7).
+- **FathomDB Inspector `0.4.0` (`IS-10..IS-50`):**
+  Bumped `fathomdb-inspector` to `0.4.0` targeting FathomDB `0.8.40` / Schema
+  `42` with scale-safe single-pass SQL admission (`100k`-node / `1M`-edge
+  stores) and `ActiveOnly` `logical-export/v2` round-trip parity (`IS-10`);
+  `CollapseOptions` + `GroupingDiagnostics`, Serving `ReadView`/`SearchFilter`/
+  `GraphArmOptions`/`SoftFallback`, Browse lifecycle filtering, read-only
+  **Actuation Receipts** (`r<32-hex>` cursors under `D-01`), and keyset-paginated
+  derived children (`IS-20`); surgical read-only `integrity-check` Cargo feature
+  split on `fathomdb-engine` with zero destructive `operator` symbols linked
+  (verified by `src/inspector/tools/check-no-operator-symbols.sh` in CI and
+  `release.yml`), **Health & Anomalies** (`integrity_check` + resumable
+  `data_plane_integrity`), bounded **Data Summaries & Property Distributions**,
+  Browse `property_predicates`, **Vector Stage Compare** + zero-CDN 2D PCA SVG,
+  and **Stored FTS History** (`IS-30`); and in-session query history/bookmarks,
+  portable DB-bound **Investigation Workspaces** (`fathomdb-inspector-workspace-v1`),
+  and supervisor `SCM_RIGHTS` FD-passed **Filtered Subset & Handle Export**
+  (`JSON`/`NDJSON`/`CSV`, `<= 32 MiB`, `IS-40`). See
+  `docs/inspector/releases/0.4.0.md`.
+
+### Changed
+
+- **Schema `42` Edge Index Layout & Erasure Path (`ADR #117`, Slice 10):**
+  Rewrote `erasure.rs` onto the 4-arm active/superseded Schema `42` covering
+  edge index layout, replacing redundant non-unique `canonical_edges_scope_{from,to}_id_idx`
+  indexes for `-26.4 MiB` net index footprint at `100k`/`1M` scale.
+- **Grouped Retrieval & Binding Output Budgets (`ADR #118`, Slice 40):**
+  Tuned `collapse/hydrate.rs` `TextLedger` (`properties.len() * 10`,
+  `metadata * 4`, `body.len() * (2 or 3)` + `2048` in `hydrate()`; deduplicated
+  `2 * source.len()` once per distinct `(ar.scope, sl.source_revision_id)` +
+  `metadata * 12` + `8192` in `reserve_evidence`) and PyO3/NAPI `grouped_output.rs`
+  (`2,048 B -> 512 B/key` within the `16 MiB` envelope while preserving
+  `EVIDENCE_REF_TOKEN_MAX_BYTES = 2_048`), admitting `100`-hit Pattern 3
+  collapsed evidence queries with up to `4,092 B` inline properties per chunk
+  and `100 KiB` shared parent bodies while still failing closed above `16 MiB`.
+- **Documentation & Governance Sync (Slice 70):**
+  Bumped Axis W to `0.8.40` (keeping Axis E `0.8.0`; `fathomdb-inspector`
+  bumped to `0.4.0`), regenerated `docs/generated/{sdk-operation-map,contributor-map}.md` (`66`
+  governed ops), synced public references, guides, and shipped READMEs for
+  pending `0.8.40` publication (`newest published release: 0.8.39`), and kept
+  `dev/platform-capabilities.json`, `scripts/release/tegra-pages-retained.json`,
+  and `scripts/governed-surface-pin.json` unchanged pending authorized release.
+
+### Fixed
+
+- **Grouped Vector Recall & `100k` Superseded-Slot Budget (`ADR #116`, Slice 20):**
+  Fixed `packed_vector/grouped.rs` so superseded and masked vector slots no
+  longer consume the `100,000` grouped vector observation budget, eliminating
+  recall loss under heavy supersession churn.
+- **Vector-Arm Closure Fallback on Inactive Derived Rows (`ADR #118`, Slice 40):**
+  Fixed `dependency_closure::vector_arm_requires_fallback` and
+  `detect_vector_soft_fallback` so default active-only searches ignore
+  inactive/pending derived rows instead of triggering false vector soft
+  fallbacks (keeping `include_superseded || include_inactive` fail-closed).
+- **Inspector High-Fanout Pagination Eviction (Slice 50):**
+  Fixed `fathomdb-inspector` `Load next page` observation eviction (`app.js`)
+  and `model::ready()` `ActiveOnly` terminal readiness check.
+- **Almost-Escape-Hunt & Scale Qualification Hardening (Slice 65):**
+  Capped `slice71_search_statement_trace` at `4,096` with an `AtomicUsize`
+  fast-path and zero-alloc ASCII check, cutting `1.1M`-row `rebuild_projections()`
+  `VmHWM` delta `104.7×` (`+658.80 MiB -> +6.29 MiB`) and wall time
+  (`70.23s -> 44.12s`); fixed 2-core preemption contention in
+  `verify_no_external_commit_since` (`25 ms` bounded `try_lock()` retry on
+  unlocked `status()` reads and dropping `connection_guard` before
+  `notify_new_work()`, restoring `3 × 17` 2-core concurrency passes); replaced
+  an unsynchronized 300 ms sleep in `slice90_post_probe_real_error_tests.rs`
+  with a deterministic `ReleaseGuard`; verified `0` leaked raw `f32`/attr canary
+  bytes on a `1M`-superseded `ActiveOnly` GDPR soak (`46.47%` pages reclaimed),
+  `520` non-torn concurrent `open_readonly` reads during `1,500`-chunk cutover
+  cycles, `128,938` crash-free `libFuzzer` runs across 4 upgraded targets, and
+  RTX 3090 CUDA `12.6` (`416/416` full feature union `--lib`).
+
+### Removed
+
+- None — zero public API symbols were removed in `0.8.40` (internal Schema `42`
+  migration dropped redundant non-unique canonical edge indexes
+  `canonical_edges_scope_from_id_idx` and `canonical_edges_scope_to_id_idx` in
+  favor of covering active edge indexes).
+
 ## 0.8.39 — 2026-12-26
 
 Published `2026-12-26` (tag `v0.8.39`, commit `15f0e9fdd`, release run

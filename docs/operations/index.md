@@ -1,13 +1,13 @@
 # Operations
 
-Operations docs cover FathomDB **0.8.39** (newest published release: `0.8.39`).
+Operations docs cover FathomDB **0.8.40** (prepared for publication; newest published release: `0.8.39`).
 
-## Single-scope default and multi-agent isolation (0.8.32+, Schema 39/40/41)
+## Single-scope default and multi-agent isolation (0.8.32+, Schema 39–42)
 
 **By default a FathomDB database is single-scope / single-agent** (one agent per
 database, storing `scope = ""` under the default `ScopePolicy.unscoped()` /
-`ScopePolicy::Unscoped`). Schema **39** (retained in Schema **40** and Schema
-**41** Path A packed-BLOB vector storage) `scope` is the **opt-in** isolation
+`ScopePolicy::Unscoped`). Schema **39** (retained in Schema **40**, **41**, and
+**42** Path A packed-BLOB vector storage) `scope` is the **opt-in** isolation
 layer for multi-agent or shared-store deployments (`ScopePolicy.single`,
 `read_only` / `readOnly`, or `read_write` / `readWrite`). Because FathomDB
 enforces single-writer ownership via exclusive `<db-name>.sqlite.lock` while
@@ -142,11 +142,11 @@ projection-worker/runtime connections:
   `sqlite-vec 0.1.9` 280 B `LSan` allocation in `vec0_init` documented
   separately). No general MC/DC or hardware-wide fault-model claim follows.
 
-## Backup, compaction, restore, and rebuild runbook (0.8.39)
+## Backup, compaction, restore, and rebuild runbook (0.8.40)
 
 Because a WAL-mode database can hold committed transactions in `<db>-wal` that
 are not yet checkpointed into the main file, **never back up a live store by
-copying only the main SQLite file**. Release target `0.8.39` provides three governed
+copying only the main SQLite file**. Release target `0.8.40` provides three governed
 maintenance tools:
 
 - **Online hot backup (`Engine::backup`):** In-process `VACUUM INTO` snapshot

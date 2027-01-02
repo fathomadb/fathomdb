@@ -16,30 +16,31 @@ releases.
 
 ## Install
 
-Install `0.8.39` (newest published release: `0.8.39`, published `2026-12-26`,
-commit `15f0e9fdd`; Schema `41`, Path A packed-BLOB vectors) from 5-target prebuilt
-GitHub Release binaries (`fathomdb-0.8.39-<target>.{tar.gz,zip}` + `.sha256`,
-built with `--features default-embedder`), from crates.io, or via PyPI:
+Install target `0.8.40` once published (newest published release: `0.8.39`;
+Schema `42`, Path A packed-BLOB vectors) from 5-target prebuilt GitHub Release
+binaries (`fathomdb-0.8.40-<target>.{tar.gz,zip}` + `.sha256`, built with
+`--features default-embedder`), from crates.io, or via PyPI:
 
 ```bash
-cargo install fathomdb-cli --version '=0.8.39' --locked
+cargo install fathomdb-cli --version '=0.8.40' --locked
 fathomdb --version
 ```
 
 That installs a binary named `fathomdb`. `fathomdb-cli` is also packaged as a
-lockstep PyPI binary wheel installable via `pip install 'fathomdb[cli]==0.8.39'`
+lockstep PyPI binary wheel installable via `pip install 'fathomdb[cli]==0.8.40'`
 while keeping the base `fathomdb` SDK wheel free of console scripts.
 
-`0.8.39` targets Schema **`41`** (Path A packed-BLOB vectors), upgrading
-`37..=40 -> 41` offline via `fathomdb migrate` and using `--rebuild-vectors`
-(replacing `0.8.35`'s Schema `40` and `--rebuild-vec0`).
+`0.8.40` targets Schema **`42`** (Path A packed-BLOB vectors with active-head
+chunk zone maps and persisted `vector_retention`), upgrading `37..=41 -> 42`
+offline via `fathomdb migrate` and using `--rebuild-vectors` (replacing
+`0.8.35`'s Schema `40` and `--rebuild-vec0`).
 
 ## Five roots
 
 ```text
 fathomdb doctor <verb> [--json] [<db-path>]                              # diagnostics / maintenance / verification
 fathomdb recover --accept-data-loss [flags] <db-path>                    # lossy repair
-fathomdb migrate --backup-dir <dir> [--allow-current] [--json] <db-path>                                           # offline Schema 37..=40 -> 41 upgrade
+fathomdb migrate --backup-dir <dir> [--allow-current] [--json] <db-path>                                           # offline Schema 37..=41 -> 42 upgrade
 fathomdb migrate --plan | --dry-run [--allow-current] [--json] <db-path>                                           # read-only migration plan
 fathomdb migrate --restore <backup> [--json] <db-path>                                                             # restore a verified migration backup
 fathomdb export --out <dir-or-tar> [--include-vectors] [--include-audit] [--json] <db-path>                         # streaming logical-export/v2
@@ -62,9 +63,9 @@ every invocation requires an explicit `--accept-data-loss` acknowledgement:
 without it the command refuses with `E_RECOVER_REQUIRES_ACCEPT_DATA_LOSS` and
 exits 70. There is no way to run a lossy workflow by accident.
 
-`migrate` performs an explicit offline Schema `37 -> 38 -> 39 -> 40 -> 41`
+`migrate` performs an explicit offline Schema `37 -> 38 -> 39 -> 40 -> 41 -> 42`
 upgrade via the standing `MigrationChainRunner` for a quiescent committed
-Schema 37, 38, 39, or 40 store (recording steps in `_fathomdb_schema_migrations`):
+Schema 37, 38, 39, 40, or 41 store (recording steps in `_fathomdb_schema_migrations`):
 it preserves `phase='queued'` erasure requests while failing closed on
 active/incomplete erasure debt or `dangling_edge_endpoints > 0`, writes a
 SHA-256-verified backup under `--backup-dir`, executes the upgrade (converting
@@ -79,8 +80,8 @@ import`.
 `fathomdb.logical-export/v2` directory or POSIX USTAR `.tar` archive (`export`
 fails closed on `phase='queued'` erasure requests; `.tar` enforces the 8 GiB - 1
 byte USTAR per-member limit, so larger stores must use directory mode; `import`
-validates embedder probes before ingesting into a fresh Schema 41 store and
-defaults to `--auto-vacuum incremental`).
+validates embedder probes before ingesting into a fresh Schema 42 store,
+preserving `vector_retention` and defaulting to `--auto-vacuum incremental`).
 
 Most `doctor` verbs take a database path. `gpu`, `reranker-gpu`, `platform`,
 `cuda-allocator`, `cuda-libraries` and `warm-cache` are database-free;
@@ -97,14 +98,14 @@ snapshot path created by `Engine::backup` or `doctor safe-export`.
 | `metrics` | Live read-only operational metrics snapshot (live on-disk WAL/storage/projection-lag/erasure gauges plus cold-open process counters) |
 | `safe-export` | Materialise a live or offline SQLite snapshot (`VACUUM INTO`) + manifest via `Engine::open_readonly` (safe alongside an active writer) |
 | `verify-export` | Verify an `Engine::backup` / `safe-export` SQLite snapshot (`.sha256` sidecar + `immutable=1` `PRAGMA quick_check`) |
-| `compact` | Run offline `PRAGMA incremental_vacuum` compaction (`--max-pages N`, default `4096`) and passive WAL checkpoint (`CompactReport`) |
-| `status` | Live read-only `-wal` byte growth and persisted `physical_erasure_policy` health check (`--wal-warn-bytes N`, default `64 MiB`) |
+| `compact` | Run offline `PRAGMA incremental_vacuum` compaction (`--max-pages N`, default `4096`), repack sparse `ActiveOnly` vector chunks (`vector_chunks_compacted`), and run passive WAL checkpoint (`CompactReport`) |
+| `status` | Live read-only `-wal` byte growth, persisted `physical_erasure_policy`, and persisted `vector_retention` health check (`--wal-warn-bytes N`, default `64 MiB`) |
 | `migration-history` | Inspect `_fathomdb_schema_migrations` ledger rows |
 | `verify-embedder` | Confirm the embedder identity recorded in the database matches this build |
 | `trace` | Trace the resolution chain for a source reference |
 | `dump-schema` | Dump the canonical schema definition |
 | `dump-row-counts` | Per-table row counts |
-| `dump-profile` | Stored embedder identity, dimension and registered vector kinds |
+| `dump-profile` | Stored embedder identity, dimension, `vector_retention`, and registered vector kinds |
 | `dump-mutations` | Page through the operational-mutation log for one collection |
 | `orphan-provenance` | Per-`source_id` census; reports rows reachable by **no** erasure verb |
 | `gpu`, `reranker-gpu` | Inspect embedding or cross-encoder device policy |

@@ -1,5 +1,6 @@
 {
   "release": "0.8.40",
+  "public_docs_target_release": "0.8.40",
   "release_kind": "Active FathomDB 0.8.40 development (Workstream A 1F/1H-2 high-scale & superseded-vector hygiene + Workstream B 1E Pattern 3 staged parent-chunk cutover; Schema 41 -> 42 additive; CUDA 12.6 unchanged; 1G postponed to 0.8.41; seq-460).",
   "board": "dev/plans/runs/STATUS-0.8.40.md",
   "plan": "dev/plans/0.8.40/plan.md",

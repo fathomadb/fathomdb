@@ -203,7 +203,7 @@ specific caller source.
 
 ## Schedule an explicit maintenance window
 
-New format-41 stores (`0.8.36`–`0.8.39`; format-40 in `0.8.34`/`0.8.35`, format-39 in `0.8.32`) can opt
+New format-42 stores (`0.8.40`; format-41 in `0.8.36`–`0.8.39`, format-40 in `0.8.34`/`0.8.35`, format-39 in `0.8.32`) can opt
 into persisted explicit maintenance:
 
 ```python
@@ -248,10 +248,11 @@ resuming external WAL replication and purge downstream replicas separately.
 
 Autonomous remains the default. Direct online erase/purge under explicit policy
 refuses `maintenance_required`; use the window's selected ticket. Quiescent
-committed Schema `37..=40` stores upgrade offline to Schema `41` via
+committed Schema `37..=41` stores upgrade offline to Schema `42` via
 `fathomdb migrate --backup-dir <dir> <db_path>` (under `ADR-0.8.36` `H2`, SDK
-`Engine.open(..., migrate=True, migrate_backup_dir=...)` refuses pre-`41` `vec0`
-stores fail-closed and remains standing for future `41 -> 42+` upgrades),
+`Engine.open(..., migrate=True, migrate_backup_dir=...)` upgrades committed
+Schema `41 -> 42` in-process, refuses pre-`41` `vec0` stores fail-closed, and
+remains standing for future `42 -> 43+` upgrades),
 preserving `phase='queued'` erasure requests across `migrate` while failing
 closed on active/incomplete fences (note: `fathomdb export` fails closed on
 `phase='queued'` erasure requests so queued obligations are never silently

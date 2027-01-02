@@ -6,9 +6,12 @@ AArch64/glibc, macOS x64/arm64, and Windows x64. See the
 
 ## Where to go
 
-- [0.8.39 release notes](../release-notes/0.8.39.md) — release changes,
-  compatibility boundaries, and schema migration guidance (newest published
-  release: `0.8.39`).
+- [0.8.40 release notes](../release-notes/0.8.40.md) — release changes,
+  compatibility boundaries, and schema migration guidance (prepared for
+  publication; newest published release: `0.8.39`).
+- [Configuration and Behavior Reference](../reference/config.md#configuration-and-behavior-reference) —
+  defaults, trade-offs, and interactions for `VectorRetentionMode`,
+  `ActivateStagedSource`, `CollapseOptions`, and `include_superseded`.
 
 - [Quickstart](quickstart.md) — install, open, write, search,
   counters, close, exit. ~5 minutes.
@@ -16,13 +19,13 @@ AArch64/glibc, macOS x64/arm64, and Windows x64. See the
 - [Install — TypeScript / Node.js](../install/typescript.md)
 - [Install — Rust](../install/rust.md)
 
-## Release 0.8.39 surface
+## Release 0.8.40 surface
 
-> **Release 0.8.39 (newest published release: `0.8.39`), pre-1.0 beta.**
+> **Release 0.8.40 (prepared for publication; newest published release: `0.8.39`), pre-1.0 beta.**
 >
 > **Single-scope default:** By default a FathomDB database is **single-scope /
 > single-agent** (one agent per database, `scope = ""`, using the default
-> `ScopePolicy.unscoped()` / `ScopePolicy::Unscoped`). Schema **41** retains
+> `ScopePolicy.unscoped()` / `ScopePolicy::Unscoped`). Schema **42** retains
 > `scope` (`ScopePolicy`) as the **opt-in** engine-enforced isolation layer for
 > multi-agent or shared-store deployments; existing single-agent code needs no
 > configuration changes.
@@ -56,7 +59,8 @@ exposes lower-level inherent methods and re-exported types:
   source dependencies, keyed dependency-closure status, and bounded dependency
   tracing.
 - **Atomic actuation** — bounded caller-decided batches with idempotent terminal
-  receipts.
+  receipts, including `ActivateStagedSource` (`activate_staged_source`) for
+  single-transaction atomic parent-chunk cutovers (`ADR #118`).
 - **Frozen retrieval and evidence** — authenticated frozen contexts, frozen
   search, single (`resolve_evidence`) and bounded batch
   (`resolve_evidence_many`, `1..=50` with per-slot outcomes) exact source
@@ -87,20 +91,21 @@ exposes lower-level inherent methods and re-exported types:
   `fathomdb import` (`fathomdb.logical-export/v2`),
   `fathomdb recover --accept-data-loss` (truncate-wal, rebuild-vectors,
   rebuild-projections, complete-erasures, excise-source, excise-record), and
-  `fathomdb migrate --backup-dir <dir> <db_path>` (offline Schema `37..=40 -> 41`
-  upgrades; `37..=39 -> 40` in `0.8.35`). The CLI ships via 5-target prebuilt
-  GitHub Release binaries, `crates.io` `fathomdb-cli`, and `pip install
+  `fathomdb migrate --backup-dir <dir> <db_path>` (offline Schema `37..=41 -> 42`
+  upgrades; `37..=40 -> 41` in `0.8.36`–`0.8.39`). The CLI ships via 5-target
+  prebuilt GitHub Release binaries, `crates.io` `fathomdb-cli`, and `pip install
   'fathomdb[cli]'` while keeping base `fathomdb` script-free.
 - Local-first storage on SQLite (FTS5 + Path A packed-BLOB tables scanned via
-  pure-Rust `fathomdb-vector-simd` in Schema **41**, with zero `sqlite-vec` in
-  SDK/wheel/npm/MCP builds; `0.8.35` used Schema **40**, `0.8.32` used **39**). Default opens create a fresh database or accept an existing
-  matching-schema database; there is no default automatic migration. Under
-  `ADR-0.8.36` (`H2`), upgrading legacy pre-Schema-`41` (`37..=40`) `vec0`
-  stores to Schema `41` requires offline
+  pure-Rust `fathomdb-vector-simd` in Schema **42**, with zero `sqlite-vec` in
+  SDK/wheel/npm/MCP builds; `0.8.36`–`0.8.39` used Schema **41**, `0.8.35` used
+  Schema **40**, `0.8.32` used **39**). Default opens create a fresh database or
+  accept an existing matching-schema database; there is no default automatic
+  migration. Under `ADR-0.8.36` (`H2`), upgrading legacy pre-Schema-`41`
+  (`37..=40`) `vec0` stores to Schema `42` requires offline
   `fathomdb migrate --backup-dir <dir> <db_path>` (only `fathomdb-cli` links
   `legacy-vec0-migrate`); opt-in SDK `Engine.open(..., migrate=True,
-  migrate_backup_dir=...)` refuses `< 41` stores fail-closed and remains
-  standing for future `41 -> 42+` upgrades.
+  migrate_backup_dir=...)` upgrades committed Schema `41 -> 42` in-process and
+  refuses `< 41` stores fail-closed.
 - Two-axis versioning: workspace lockstep across the
   runtime/binding/CLI crates and the independently versioned
   `fathomdb-embedder-api` trait crate.
@@ -134,10 +139,11 @@ surface. Rust users can also consume the lower-level `fathomdb` facade crate. Th
 - **Caller-supplied engine embedders** are unsupported before 1.x in every SDK;
   production engine admission selects the pinned built-in default or none.
 - **No default automatic upgrades on `Engine.open`.** By default, a non-empty
-  database must already have the compiled schema version (**41** Path A in
-  `0.8.36`–`0.8.39`; **40** in `0.8.35`; `39` in `0.8.32`); upgrade committed
-  pre-Schema-`41` (`37..=40`) `vec0` stores to Schema `41` offline with
-  `fathomdb migrate --backup-dir <dir> <db_path>` (under `ADR-0.8.36` `H2`,
-  opt-in SDK `Engine.open(..., migrate=True, migrate_backup_dir=...)` refuses
-  `< 41` stores fail-closed and handles future `41 -> 42+` upgrades) — see
+  database must already have the compiled schema version (**42** Path A in
+  `0.8.40`; **41** in `0.8.36`–`0.8.39`; **40** in `0.8.35`; `39` in `0.8.32`);
+  upgrade committed Schema `41 -> 42` via opt-in SDK `Engine.open(...,
+  migrate=True, migrate_backup_dir=...)` or offline `fathomdb migrate`, and
+  upgrade pre-Schema-`41` (`37..=40`) `vec0` stores offline with
+  `fathomdb migrate --backup-dir <dir> <db_path>` (SDK `migrate=True` refuses
+  `< 41` stores fail-closed under `ADR-0.8.36` `H2`) — see
   [compatibility](../compatibility/index.md) and [CLI reference](../reference/cli.md).

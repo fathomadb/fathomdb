@@ -26,12 +26,156 @@ so call `configure_runtime` or open the first Engine before it. This API does no
 
 ## Engine configuration
 
-Engine-owned runtime knobs (**0.8.39**; GPU pool settings introduced in 0.8.28). The same knobs are exposed by
+Engine-owned runtime knobs (**0.8.40**; GPU pool settings introduced in 0.8.28). The same knobs are exposed by
 every binding in idiomatic spelling (Python snake_case, TS camelCase,
 Rust snake_case).
 
-Authoritative spec: [`dev/design/engine.md`](https://github.com/fathomadb/fathomdb/blob/main/dev/design/engine.md);
+Authoritative spec: [`dev/design/engine.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.40/dev/design/engine.md) and [`dev/interfaces/contracts/open-config.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.40/dev/interfaces/contracts/open-config.md);
 cross-binding symmetry pinned by `dev/design/bindings.md` § 6.
+
+## Configuration and Behavior Reference
+
+This reference maps FathomDB's core behavioral settings to their exact
+defaults, runtime effects, trade-offs, and cross-setting interactions across
+Rust (`fathomdb-sdk` / `fathomdb`), Python, TypeScript, and `fathomdb-mcp`.
+
+| Setting & Surface Spellings | Default | Behavioral Effect | Trade-Offs & Cross-Setting Interactions |
+| --- | --- | --- | --- |
+| **`VectorRetentionMode`** · Rust `OpenOptions::with_vector_retention` / `EngineConfig::with_vector_retention` / `Engine::vector_retention()`; Python `EngineConfig.vector_retention` (`"all_revisions" \| "active_only" \| None`) / `engine.vector_retention()`; TypeScript `EngineConfig.vectorRetention` / `engine.vectorRetention()`; MCP optional `stores.<name>.vector_retention` / `HostedStorePolicy.vector_retention` | **`AllRevisions`** (`"all_revisions"`) on fresh DB; omitted honors persisted mode on reopen (including `open_readonly` and MCP) | **`AllRevisions`:** retains vectors for superseded revisions alongside active heads (default active scans still skip all-superseded chunks via Schema `42` `active_head_count > 0`). **`ActiveOnly`:** retires superseded vector slots inline on supersession, zeroing dead bytes under `PRAGMA secure_delete = ON`, preventing supersession-before-drain re-insertion, and letting `compact()` repack sparse chunks with lifted cap and `CompactReport.vector_chunks_compacted` (`vectorChunksCompacted`), aligned with `--rebuild-vectors`, `logical-export/v2` (`ManifestEmbedderIdentityV2.vector_retention`), and `doctor` (`status`, `dump-profile`, `compact`). Companion `P3` unchanged-body vector reuse is **default-on** under both modes (`0` `.embed()` calls on metadata-only updates, `max_l2 = 0.0`). | **Persisted & fail-closed mismatch guard:** persisted on `_fathomdb_embedder_profiles` and folded into `declaration_digest()`; opening an existing store with a conflicting explicit mode fails closed with `VectorRetentionMismatch` (`InvalidArgument`). **Historical dense trade-off:** requesting `include_superseded = true` on an `ActiveOnly` store returns **`SoftFallback { branch: Vector }`** (degrading cleanly to lexical FTS5 rather than silently returning empty dense hits). **MCP policy:** setting `stores.<name>.vector_retention` requires `allow_writes: true`; omitting it never defaults to `AllRevisions`, so existing `ActiveOnly` stores reopen cleanly. |
+| **`CpuBatchPacingConfig`** · Rust-internal `pub(crate)` in `fathomdb-engine` (not a public SDK knob); runtime kill-switch `FATHOMDB_CPU_PACING=0` | **`enabled = false`** (`PART A: DEFERRED`; unbatched `batch = 1` CPU dispatch retained until promotion gates clear) | Independently of `CpuBatchPacingConfig.enabled`, Candle's private CPU Rayon pool unconditionally sizes threads to `available.max(1).clamp(1, 4)` (overridden by `RAYON_NUM_THREADS`). `CpuBatchPacingConfig.enabled` separately gates exact-post-truncation-token-length projection micro-batching (literal `L2 = 0.0`, `0` flips vs. `batch = 1`) and `max_active_proj = 1` foreground priority with anti-starvation yield cap `max_consecutive_fg = 4` (clamped `1..=64`). `FATHOMDB_CPU_PACING=0` forces immediate fallback to `batch = 1`. | **CPU-only isolation:** has **zero effect on CUDA execution** (`embed-cuda` / `rerank-cuda`). Does not change stored vector identity, `mean_vec` schema, or SDK/MCP APIs. |
+| **`include_superseded`** · Rust `ReadView.include_superseded`; Python `ReadView(include_superseded=...)` (passed via `view=`); TypeScript `ReadView.includeSuperseded`; MCP `search` & `fetch` `include_superseded` | **`false`** (active current heads only) | Widens read and search visibility to include superseded historical revisions while keeping mandatory edge expiry, `ScopePolicy`, and dependency-closure barriers intact. | **With `VectorRetentionMode::ActiveOnly`:** standard hybrid search returns **`SoftFallback { branch: Vector }`** (lexical-only fallback). **With `CollapseOptions`:** **strictly refused** (`EngineError::InvalidArgument`) per `ADR #107`. **With `graph.expand`:** **strictly refused** with `GraphExpansionErrorV1::GraphContextInvalid` at `/context` (use bitemporal `as_of_write_cursor` / `as_of_epoch_ms` instead). |
+| **`CollapseOptions`** · Rust `SearchOptions.collapse` (`collapse_by`, `max_per_group`); Python `collapse: CollapseOptions \| None`; TypeScript `collapse?: CollapseOptions` (`collapseBy`, `maxPerGroup`); MCP `search` `collapse` | **`None`** (grouping bypassed); when set, `max_per_group` is `1..=100`, default **`1`** | Activates bounded active-only group-aware retrieval (`grouped_v1`) over a filterable property declaration, preserving deterministic per-group quotas across Hamming/SQ8/f32, lexical, fusion, and optional CE stages. In `0.8.40`, `collapse/hydrate.rs` `TextLedger` starts with a `4,096 B` initial baseline, charges `properties_json.len() * 10` + `metadata * 4` + `body.len() * 2` (cached) / `* 3` (uncached) + `2048` in `hydrate()`, and charges `2 * source.len()` once per distinct `(ar.scope, sl.source_revision_id)` + `metadata * 12` + `8192` in `reserve_evidence`; PyO3/NAPI `grouped_output.rs` reserves **`512 B`/key** within the shared `16 MiB` envelope while preserving `EVIDENCE_REF_TOKEN_MAX_BYTES = 2_048`. | **Strict refusals (`EngineError::InvalidArgument`):** refused when combined with `include_superseded = true` (`ADR #107`), `include_inactive = true`, or `use_graph_arm = true`; `graph.search_expand` and `search_expand_frozen` accept `collapse` on `SearchExpandOptions` / as an optional kwarg across Rust, Python, and TypeScript, and actively refuse any non-`None` / non-`undefined` value with `InvalidArgument` (`"grouping with graph expansion is unsupported"`). Superseded and masked vector slots never consume the `100,000` grouped vector observation budget (`0.8.40` `grouped.rs` P0 fix). |
+| **`ActivateStagedSource` (`require_embedded`)** · Rust `ActuationOperationV1::ActivateStagedSource(ActivateStagedSourceV1)` (`.with_require_embedded(bool)`); Python `ActivateStagedSourceActuationV1` (`type: "activate_staged_source"`, `require_embedded?: bool`); TypeScript `{ type: "activate_staged_source", requireEmbedded?: boolean }`; MCP `actuate` op `"activate_staged_source"` | **`require_embedded = true`** (omitted defaults to `true`; explicit `None`/`null` rejected as `ActuationError` / `bad_argument`) | Single-transaction `O(1)`-op atomic cutover (`+0` top-level governed ops, parent-only receipt within the `256`-entry per-receipt `affected_revision_ids` bound) promoting a `Pending` parent and unbounded derived `Pending` chunks and optionally retiring a prior `v1` parent atomically. While `Pending`, staged parent and derived chunks are invisible to default active reads and search (`0` live disruption). | **`require_embedded = true` (default):** fails closed with **`LifecycleRefused` at `/operations/{i}/requireEmbedded`** if any staged vector-enrolled chunk is unembedded or `failed`, guaranteeing **`0 ms` post-cutover vector lag**. **`require_embedded = false`:** cuts over immediately with async post-cutover embedding catch-up. **Abandoned staging GC:** transitioning an unactivated `Pending` parent to `Deleted` or calling `erase_source` cleans up `state IN ('active', 'pending')` staged chunks atomically. |
+
+### `VectorRetentionMode` usage across surfaces
+
+Rust (`fathomdb-sdk`):
+
+```rust
+use fathomdb_sdk::{Engine, OpenOptions, VectorRetentionMode};
+
+let engine = Engine::open(
+    "./mydb.fdb",
+    OpenOptions::default().with_vector_retention(VectorRetentionMode::ActiveOnly),
+)?;
+assert_eq!(engine.vector_retention(), VectorRetentionMode::ActiveOnly);
+```
+
+Python:
+
+```python
+from fathomdb import Engine, EngineConfig
+
+engine = Engine.open(
+    "./mydb.fdb",
+    config=EngineConfig(vector_retention="active_only"),
+)
+assert engine.vector_retention() == "active_only"
+```
+
+TypeScript:
+
+```ts
+import { Engine } from "fathomdb";
+
+const engine = await Engine.open("./mydb.fdb", {
+  engineConfig: { vectorRetention: "active_only" },
+});
+const mode = engine.vectorRetention(); // "active_only"
+```
+
+MCP server (`fathomdb-mcp.json`, requires `allow_writes: true`; omit to preserve a store's persisted mode on reopen):
+
+```json
+{
+  "stores": {
+    "notes": {
+      "path": "./mydb.fdb",
+      "allow_writes": true,
+      "scope": { "read": ["agent-a"], "write": "agent-a" },
+      "vector_retention": "active_only"
+    }
+  }
+}
+```
+
+### `ActivateStagedSource` atomic cutover usage across surfaces
+
+Stage a `Pending` parent and derived `Pending` chunks, drain projection workers
+so vector-enrolled chunks are embedded, then cut over atomically with
+`require_embedded = true` (or set `false` for async embedding catch-up):
+
+Rust (`fathomdb-sdk`):
+
+```rust
+use fathomdb_sdk::{ActivateStagedSourceV1, ActuationBatchV1, ActuationOperationV1};
+
+let op = ActivateStagedSourceV1::new("doc:v2", "rev:doc:v2")?
+    .with_supersede("doc:v1", "rev:doc:v1")?
+    .with_require_embedded(true);
+let receipt = engine.actuate(ActuationBatchV1::new(
+    "cutover-doc-v2",
+    vec![ActuationOperationV1::ActivateStagedSource(op)],
+)?)?;
+```
+
+Python:
+
+```python
+receipt = engine.actuate(
+    {
+        "schema_version": 1,
+        "operation_id": "cutover-doc-v2",
+        "operations": [
+            {
+                "type": "activate_staged_source",
+                "staged_logical_id": "doc:v2",
+                "expected_staged_revision_id": "rev:doc:v2",
+                "supersede_logical_id": "doc:v1",
+                "expected_superseded_revision_id": "rev:doc:v1",
+                "require_embedded": True,
+            }
+        ],
+    }
+)
+```
+
+TypeScript:
+
+```ts
+const receipt = await engine.actuate({
+  schemaVersion: 1,
+  operationId: "cutover-doc-v2",
+  operations: [
+    {
+      type: "activate_staged_source",
+      stagedLogicalId: "doc:v2",
+      expectedStagedRevisionId: "rev:doc:v2",
+      supersedeLogicalId: "doc:v1",
+      expectedSupersededRevisionId: "rev:doc:v1",
+      requireEmbedded: true,
+    },
+  ],
+});
+```
+
+MCP server (`actuate` tool arguments):
+
+```json
+{
+  "operation_id": "cutover-doc-v2",
+  "operations": [
+    {
+      "op": "activate_staged_source",
+      "staged_logical_id": "doc:v2",
+      "expected_staged_revision_id": "rev:doc:v2",
+      "supersede_logical_id": "doc:v1",
+      "expected_superseded_revision_id": "rev:doc:v1",
+      "require_embedded": true
+    }
+  ]
+}
+```
 
 ## Knob matrix
 
@@ -48,7 +192,8 @@ cross-binding symmetry pinned by `dev/design/bindings.md` § 6.
 | Caller scope policy (0.8.32) | `scope_policy` | `scopePolicy` | `ScopePolicy` (`unscoped`, `single`, `read_only`/`readOnly`, `read_write`/`readWrite`) | `ScopePolicy.unscoped()` | Selects single-scope default (`scope = ""`) or opts a multi-agent handle into enforced read visibility and write authority. |
 | WAL durability sync mode (0.8.32) | `sync_mode` | `syncMode` | `"normal"`, `"full"` (`SyncMode::{Normal, Full}` in Rust) | `"normal"` | Configures `PRAGMA synchronous` (`NORMAL` default or `FULL` per-commit WAL `fsync`) on both writer and projection/runtime connections. |
 | WAL replication mode (0.8.38) | `wal_replication_mode` | `walReplicationMode` | `"standard"`, `"external_litestream"` (`WalReplicationMode::{Standard, ExternalLitestream}` in Rust) | `"standard"` | `"standard"` sets `PRAGMA wal_autocheckpoint = 1000` with coordinated post-`drain()` / bulk-ingest checkpoints; `"external_litestream"` disables autonomous checkpoints (`wal_autocheckpoint = 0`, `SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE = 0`) and reconciles fail-closed with `ExplicitMaintenance` GDPR erasure (`ADR #109`). |
-| Opt-in open-time migration (0.8.36+) | `migrate`, `migrate_backup_dir` | `migrate`, `migrateBackupDir` | `bool` + directory path (`OpenOptions::with_migrate` in Rust) | `False` / `None` (`CurrentOnly`) | Standing opt-in open-time migration with a SHA-256-verified backup (`41 -> 42+`); under `ADR-0.8.36` `H2`, pre-Schema-`41` `vec0` stores require offline `fathomdb migrate` and are refused fail-closed, and omitting `migrate_backup_dir` fails closed. |
+| Vector retention mode (0.8.40) | `vector_retention` | `vectorRetention` | `"all_revisions"`, `"active_only"` (`VectorRetentionMode::{AllRevisions, ActiveOnly}` in Rust) | `"all_revisions"` on fresh DB; omitted honors persisted mode on reopen | Persisted on `_fathomdb_embedder_profiles` and folded into `declaration_digest()`; `"active_only"` retires superseded vector slots inline under `PRAGMA secure_delete = ON` and lets `compact()` reclaim sparse chunks; explicit conflict on reopen fails closed with `VectorRetentionMismatch` (`InvalidArgument`). See [Configuration and Behavior Reference](#configuration-and-behavior-reference). |
+| Opt-in open-time migration (0.8.36+) | `migrate`, `migrate_backup_dir` | `migrate`, `migrateBackupDir` | `bool` + directory path (`OpenOptions::with_migrate` in Rust) | `False` / `None` (`CurrentOnly`) | Standing opt-in open-time migration with a SHA-256-verified backup (`41 -> 42`, standing for future `42+`); under `ADR-0.8.36` `H2`, pre-Schema-`41` `vec0` stores require offline `fathomdb migrate` and are refused fail-closed, and omitting `migrate_backup_dir` fails closed. |
 
 ## Single-scope default and `ScopePolicy` (0.8.32, Schema 39)
 
@@ -231,9 +376,10 @@ default, `PART A: DEFERRED`, `1H-3` unparked); see
 
 Only `slow_threshold_ms` / `slowThresholdMs` is mutable post-open via
 `engine.set_slow_threshold_ms` / `engine.setSlowThresholdMs`. All
-other runtime knobs are open-time only; erasure scheduling policy is persisted
-and must also agree on reopen. The setter changes the effective threshold,
-not the requested-open configuration snapshot.
+other runtime knobs are open-time only; both `physical_erasure_policy` and
+`vector_retention` are persisted and must agree on reopen when explicitly
+supplied. The setter changes the effective threshold, not the requested-open
+configuration snapshot.
 
 ## See also
 

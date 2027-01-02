@@ -16,35 +16,31 @@ If you are writing a Rust application against FathomDB, depend on this crate.
 
 ## Status: pre-1.0, beta
 
-Release **0.8.39** is the current published release (`2026-12-26`, tag `v0.8.39`,
-commit `15f0e9fdd`; newest published release: `0.8.39`). It retains store format **41** (Path A
-packed-BLOB Rust SIMD vector storage with zero `sqlite-vec` in SDK builds),
-expands the governed SDK surface to **`66` operations (`110` allowlist members,
-`50` shared error classes)**, and adds low-latency observability
-(`Engine::metrics_snapshot`, 24-bucket `HistogramSnapshot::percentile_upper_us`,
-opt-in `QueryTrace.timings_ms` / `GraphFrontierStats`, `Error::category()` /
-`is_retryable()`, static zero-echo `WriteValidation` `field`/`reason` per
-`ADR #110`), bounded `read::catalog` (`ADR #112`), `F3` `PropertyPredicate`
-`In` / `And` / `Or` (`ADR #111`), and `1F` truthful graph truncation +
-authenticated `fdbgc1.` cursor pagination across `graph::neighbors`
-(`GraphNeighborsPageV1`) and `graph::expand` (`ADR #113`) — building on
-`0.8.38` cross-process `Engine::open_readonly` (`<db>.rlock`), Stage 1
-replication (`Engine::backup` and `WalReplicationMode::ExternalLitestream`),
-and coordinated WAL checkpoints, plus `0.8.37` CE observations/windows,
-`pack_evidence` / `map_ce_winner_to_evidence`, `CollapseOptions`
-(`grouped_v1`), and `QueryVectorInput`. Public contracts may change between
-micro releases.
+Release **0.8.40** is prepared for publication (newest published release:
+`0.8.39`). It advances store format additively to Schema **42** (Path A
+packed-BLOB Rust SIMD vector storage with active-head chunk zone maps and
+covering active edge indexes, zero `sqlite-vec` in SDK builds), keeps the
+governed SDK surface at **`66` operations (`110` allowlist members, `50` shared
+error classes)**, and adds default-on unchanged-body vector reuse + opt-in
+`VectorRetentionMode::ActiveOnly` with lifted-cap chunk compaction
+(`ADR #116`), bounded iterative Rust BFS + depth-1 covering-index streaming +
+streaming provenance integrity + watermarked `Engine::status()` (`ADR #117`),
+and single-transaction `ActivateStagedSourceV1` atomic parent-chunk cutover +
+tuned grouped-evidence budgets (`ADR #118`) — building on `0.8.39` low-latency
+observability (`Engine::metrics_snapshot`, `read::catalog`, `F3` predicates,
+`1F` graph pagination) and `0.8.38` cross-process `Engine::open_readonly` /
+`WalReplicationMode`. Public contracts may change between micro releases.
 
 ## Install
 
 ```bash
-cargo add fathomdb-sdk@=0.8.39
+cargo add fathomdb-sdk@=0.8.40
 ```
 
 To enable the pinned default embedder, add `--features default-embedder` to
 that command. Model use can download weights; the example below requires no
 model feature. See the
-[Rust install guide](https://github.com/fathomadb/fathomdb/blob/release/0.8.39/docs/install/rust.md).
+[Rust install guide](https://github.com/fathomadb/fathomdb/blob/release/0.8.40/docs/install/rust.md).
 
 ## Example
 
@@ -81,10 +77,12 @@ fn main() -> fathomdb_sdk::Result<()> {
 identity under the default autonomous policy. Stores using explicit-maintenance
 policy require the exclusive maintenance API; queued intents do not delete or
 hide rows, and only a Complete result certifies cleanup. See the
-[maintenance guide](https://github.com/fathomadb/fathomdb/blob/release/0.8.39/docs/operations/erasure.md)
-and the [SDK reference](https://github.com/fathomadb/fathomdb/blob/release/0.8.39/docs/reference/rust-sdk.md)
+[maintenance guide](https://github.com/fathomadb/fathomdb/blob/release/0.8.40/docs/operations/erasure.md),
+the [SDK reference](https://github.com/fathomadb/fathomdb/blob/release/0.8.40/docs/reference/rust-sdk.md),
+and the [Configuration and Behavior Reference](https://github.com/fathomadb/fathomdb/blob/release/0.8.40/docs/reference/config.md#configuration-and-behavior-reference)
 for hybrid search, graph operations, Day-2 `backup` / `compact`, opt-in
-`OpenOptions::with_migrate`, and option defaults.
+`OpenOptions::with_migrate`, `VectorRetentionMode`, `ActivateStagedSourceV1`,
+and option defaults.
 
 ## How it maps to Python and TypeScript
 
@@ -119,7 +117,7 @@ cross-encoder caches before success. Loading, cache waits, inference or another
 release returns `ErrorKind::Overloaded` immediately and changes neither cache.
 Empty/repeated calls construct nothing; healthy later calls reload on demand.
 Engine-owned Mean providers close separately with their Engine. Terminal CUDA
-loss still requires process restart. See [model lifetime](https://github.com/fathomadb/fathomdb/blob/release/0.8.39/docs/embedder.md#release-module-models).
+loss still requires process restart. See [model lifetime](https://github.com/fathomadb/fathomdb/blob/release/0.8.40/docs/embedder.md#release-module-models).
 
 ## Not in this crate
 

@@ -1,6 +1,6 @@
 # Concepts
 
-Mental model for FathomDB **0.8.39** (newest published release: `0.8.39`). Detailed treatment lives in internal
+Mental model for FathomDB **0.8.40** (prepared for publication; newest published release: `0.8.39`). Detailed treatment lives in internal
 design docs under
 [`dev/design/`](https://github.com/fathomadb/fathomdb/tree/main/dev/design);
 this page is the consumer-facing overview.
@@ -15,17 +15,17 @@ open → write / search / admin.configure / instrumentation → close → proces
    at `path`. The handle owns the primary SQLite connection, the reader pool with
    thread-affine workers, the scheduler, the op-store, and the
    embedder pool. A missing or zero-length database is initialized at schema
-   **41** in `0.8.36`–`0.8.39` (`40` in `0.8.34`/`0.8.35`; `39` in `0.8.32`) with
-   `PRAGMA auto_vacuum = INCREMENTAL` (existing Schema 37–40 databases upgraded
-   in place retain `PRAGMA auto_vacuum = NONE` until rebuilt via
-   `fathomdb export` / `import`). By default (`CurrentOnly`), a non-empty
-   database must already have the compiled schema version; default open does
-   not upgrade it and rejects a different version with a typed incompatibility
-   error. Committed Schema 37–40 stores upgrade offline via
-   `fathomdb migrate --backup-dir <dir> <db_path>` (under `ADR-0.8.36` `H2`,
-   opt-in SDK `Engine.open(..., migrate=True, migrate_backup_dir=...)` refuses
-   `< 41` `vec0` stores fail-closed and remains standing for future `41 -> 42+`
-   upgrades).
+   **42** in `0.8.40` (`41` in `0.8.36`–`0.8.39`; `40` in `0.8.34`/`0.8.35`;
+   `39` in `0.8.32`) with `PRAGMA auto_vacuum = INCREMENTAL` (existing Schema
+   37–40 databases upgraded in place retain `PRAGMA auto_vacuum = NONE` until
+   rebuilt via `fathomdb export` / `import`). By default (`CurrentOnly`), a
+   non-empty database must already have the compiled schema version; default
+   open does not upgrade it and rejects a different version with a typed
+   incompatibility error. Committed Schema 41 stores upgrade via opt-in SDK
+   `Engine.open(..., migrate=True, migrate_backup_dir=...)` or offline
+   `fathomdb migrate --backup-dir <dir> <db_path>`; legacy pre-Schema-`41`
+   (`37..=40`) `vec0` stores upgrade offline via `fathomdb migrate` (under
+   `ADR-0.8.36` `H2`, SDK `migrate=True` refuses `< 41` stores fail-closed).
 2. **Write / search / configure** — application code calls the
    governed verb surface. Writes are serialized on the primary
    connection; retrieval reads are served by the reader pool; admin
@@ -114,12 +114,12 @@ dependency trace is bounded to the registered relationship graph, and
 `graph.expand` uses explicit work limits with deterministic ordering and
 degradation codes.
 
-## Single-scope default and caller isolation (0.8.32+, Schema 39/40)
+## Single-scope default and caller isolation (0.8.32+, Schema 39–42)
 
 **By default a FathomDB database is single-scope / single-agent** (one agent per
 database, storing `scope = ""` under the default `ScopePolicy.unscoped()` /
-`ScopePolicy::Unscoped`). Schema **39** (retained in Schema **40** and carried
-into Schema **41** Path A packed-BLOB vector storage) `scope` is the **opt-in**
+`ScopePolicy::Unscoped`). Schema **39** (retained in Schema **40**, **41**, and
+**42** Path A packed-BLOB vector storage) `scope` is the **opt-in**
 isolation layer for multi-agent or shared-store deployments (`S39-COMPOSITE`
 composite `(scope, ...)` keys and scope-partitioned Path A vector chunks):
 
@@ -224,16 +224,17 @@ The CLI exposes five roots:
   `--excise-collection`/`--excise-record-key`.
 - `fathomdb migrate` (`--backup-dir <dir> [--allow-current]`,
   `--plan | --dry-run [--allow-current]`, or `--restore <backup>`) — explicit
-  offline Schema `37..=40 -> 41` upgrade (`37..=39 -> 40` in `0.8.35`) for
-  quiescent committed stores; preserves `phase='queued'` erasure requests while
-  failing closed on active/incomplete erasure fences or dangling edges, writes a
-  SHA-256-verified backup, records steps in `_fathomdb_schema_migrations`, and
-  runs post-upgrade `check-integrity --full`. Under `ADR-0.8.36` (`H2`),
-  upgrading legacy pre-Schema-`41` `vec0` stores to Schema `41` requires offline
-  `fathomdb migrate` (only `fathomdb-cli` links `legacy-vec0-migrate`); opt-in
-  SDK `Engine.open(..., migrate=True, migrate_backup_dir=...)`
-  (`OpenOptions::with_migrate` in Rust) refuses `< 41` stores fail-closed and
-  remains standing for future `41 -> 42+` upgrades, while default opens remain
+  offline Schema `37..=41 -> 42` upgrade (`37..=40 -> 41` in `0.8.36`–`0.8.39`)
+  for quiescent committed stores; preserves `phase='queued'` erasure requests
+  while failing closed on active/incomplete erasure fences or dangling edges,
+  writes a SHA-256-verified backup, records steps in
+  `_fathomdb_schema_migrations`, and runs post-upgrade `check-integrity --full`.
+  Under `ADR-0.8.36` (`H2`), upgrading legacy pre-Schema-`41` `vec0` stores to
+  Schema `42` requires offline `fathomdb migrate` (only `fathomdb-cli` links
+  `legacy-vec0-migrate`); opt-in SDK `Engine.open(..., migrate=True,
+  migrate_backup_dir=...)` (`OpenOptions::with_migrate` in Rust) upgrades
+  committed Schema `41 -> 42` in-process, refuses `< 41` stores fail-closed, and
+  remains standing for future `42 -> 43+` upgrades, while default opens remain
   strictly `CurrentOnly` and restore remains CLI-only.
 - `fathomdb export` / `fathomdb import` — streaming `fathomdb.logical-export/v2`
   logical export (`dir` or POSIX USTAR `.tar`, `--include-vectors`,

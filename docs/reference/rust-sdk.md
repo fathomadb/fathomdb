@@ -1,6 +1,6 @@
 # Rust SDK
 
-Crate: `fathomdb-sdk` (`0.8.39`; import `fathomdb_sdk`; newest published release: `0.8.39`). It has the same
+Crate: `fathomdb-sdk` (`0.8.40`; import `fathomdb_sdk`; prepared for publication; newest published release: `0.8.39`). It has the same
 surface as the Python
 and TypeScript SDKs:
 
@@ -234,11 +234,12 @@ is added.
 - **`OpenReport` capability booleans:** `OpenReport` exposes
   `reranker_compiled`, `cuda_compiled`, and `rerank_available` with zero
   network I/O and zero GPU allocation during `Engine::open`. Default
-  `Engine::open` remains strictly `CurrentOnly` (Schema `41` Path A); under
-  `ADR-0.8.36` (`H2`), legacy `37..=40 -> 41` `vec0` upgrades require offline
-  `fathomdb migrate`, while `OpenOptions::with_migrate` refuses `< 41` stores
-  fail-closed with `ErrorKind::IncompatibleSchemaVersion` and stands for future
-  `41 -> 42+` upgrades (restore remains CLI-only).
+  `Engine::open` remains strictly `CurrentOnly` (Schema `42` Path A); under
+  `ADR-0.8.36` (`H2`), legacy `37..=40 -> 42` `vec0` upgrades require offline
+  `fathomdb migrate`, while `OpenOptions::with_migrate` upgrades committed
+  Schema `41 -> 42` in-process, refuses `< 41` stores fail-closed with
+  `ErrorKind::IncompatibleSchemaVersion`, and stands for future `42 -> 43+`
+  upgrades (restore remains CLI-only).
 
 ## Caller scope isolation and `search_expand` view (0.8.32, Schema 39)
 
@@ -324,7 +325,7 @@ is added.
   `read::get` and `read::get_many` with `ReadView { include_superseded: true, .. }`
   use indexed `SEARCH`-only lookup without scanning `canonical_nodes`.
 
-## Day-2 maintenance and opt-in open-time migration (0.8.36+, Schema 41)
+## Day-2 maintenance and opt-in open-time migration (0.8.36+, Schema 42)
 
 - **Hot backup (`Engine::backup<P: AsRef<Path>>(&self, out_path: P) -> Result<BackupReport>`):**
   Executes SQLite `VACUUM INTO` on a pooled reader connection without acquiring
@@ -336,28 +337,31 @@ is added.
 - **Online incremental compaction (`Engine::compact(&self, max_pages: u32) -> Result<CompactReport>`):**
   Reclaims up to `max_pages` freelist pages in chunked `PRAGMA
   incremental_vacuum` passes on `auto_vacuum = INCREMENTAL` stores (fresh Schema
-  `40+` and `fathomdb import --auto-vacuum incremental` defaults), followed by
-  `PRAGMA wal_checkpoint(PASSIVE)`, returning a top-level typed `CompactReport`
-  (`auto_vacuum_mode`, `page_count_before`, `page_count_after`,
+  `40+` and `fathomdb import --auto-vacuum incremental` defaults), repacks
+  sparse `ActiveOnly` vector chunks when applicable (`vector_chunks_compacted`),
+  and runs `PRAGMA wal_checkpoint(PASSIVE)`, returning a top-level typed
+  `CompactReport` (`auto_vacuum_mode`, `page_count_before`, `page_count_after`,
   `freelist_before`, `freelist_after`, `pages_reclaimed`, `wal_busy`,
-  `wal_log`, `wal_checkpointed`). Legacy Schema 37–39 stores upgraded in place
-  retain `auto_vacuum = NONE`, so `compact` skips vacuum (`auto_vacuum_mode ==
-  "none"`, `pages_reclaimed == 0`) while still running the passive checkpoint
-  until rebuilt via `fathomdb export` and `fathomdb import`.
+  `wal_log`, `wal_checkpointed`, `vector_chunks_compacted`). Legacy Schema
+  37–39 stores upgraded in place retain `auto_vacuum = NONE`, so `compact` skips
+  vacuum (`auto_vacuum_mode == "none"`, `pages_reclaimed == 0`) while still
+  running the passive checkpoint until rebuilt via `fathomdb export` and
+  `fathomdb import`.
 - **Opt-in open-time migration (`OpenOptions::with_migrate`):**
-  Default `Engine::open` remains strictly `CurrentOnly` (`40` in `0.8.35`;
-  Schema `41` Path A in `0.8.36`–`0.8.39`). Calling
+  Default `Engine::open` remains strictly `CurrentOnly` (Schema `42` Path A in
+  `0.8.40`; Schema `41` in `0.8.36`–`0.8.39`; `40` in `0.8.35`). Calling
   `OpenOptions::default().with_migrate(backup_dir)` (or setting `migrate = true`
   and `migrate_backup_dir = Some(dir)`) requires a non-empty backup directory
   distinct from the database parent directory. Under `ADR-0.8.36` (`H2`),
-  upgrading legacy pre-Schema-`41` (`37..=40`) `vec0` stores to Schema `41`
+  upgrading legacy pre-Schema-`41` (`37..=40`) `vec0` stores to Schema `42`
   requires offline `fathomdb migrate --backup-dir <dir> <db_path>` (only
   `fathomdb-cli` links `legacy-vec0-migrate`); SDK `OpenOptions::with_migrate`
-  refuses `< 41` stores fail-closed with `ErrorKind::IncompatibleSchemaVersion`,
-  acts as a clean no-op on Schema `41`, and handles future `41 -> 42+` upgrades
-  atomically with a SHA-256-verified backup while preserving `phase='queued'`
-  erasure requests. DDL failures classify as `ErrorKind::Migration`, with typed
-  `schema_version_before`, `schema_version_current`, and `step_id` fields on
+  upgrades committed Schema `41 -> 42` atomically in-process with a
+  SHA-256-verified backup (acting as a clean no-op on Schema `42`) and refuses
+  `< 41` stores fail-closed with `ErrorKind::IncompatibleSchemaVersion` while
+  preserving `phase='queued'` erasure requests. DDL failures classify as
+  `ErrorKind::Migration`, with typed `schema_version_before`,
+  `schema_version_current`, and `step_id` fields on
   `Error::Open(EngineOpenError::MigrationError { ... })`. (To enable the
   pinned default embedder on `OpenOptions`, set field `use_default_embedder:
   true` with `..Default::default()`.)
@@ -486,3 +490,15 @@ only (not cryptographic provenance). `TextSearchOptions`,
   schema version to `2`, detects `cte_cap = 2500` saturation at depth `2..=3`,
   and adds bounded authenticated `fdbgc1.` (`<= 2,048 B`) pagination across
   `graph::neighbors` and `graph::expand`.
+
+## 0.8.40 vector retention, high-scale graph & `ActivateStagedSource`
+
+- **Superseded-vector hygiene (`ADR #116`):** Exposes `VectorRetentionMode`
+  (`AllRevisions` default / `ActiveOnly` opt-in), `OpenOptions::with_vector_retention`,
+  `Engine::vector_retention()`, and `CompactReport.vector_chunks_compacted`.
+- **Staged parent-chunk atomic cutover (`ADR #118`):** Exposes
+  `ActivateStagedSourceV1` (`ActuationOperationV1::ActivateStagedSource`,
+  `.with_require_embedded(bool)` defaulting to `true`) for single-transaction
+  atomic cutover of `Pending` parents and derived chunks.
+- See the [Configuration and Behavior Reference](config.md#configuration-and-behavior-reference)
+  for defaults, trade-offs, and cross-setting interactions.

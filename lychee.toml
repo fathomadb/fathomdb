@@ -36,6 +36,7 @@ exclude_path = [
   ".venv",
   ".cache",
   ".wake",
+  "^local/",
   ".pytest_cache",
   ".ruff_cache",
   "dev/tmp",

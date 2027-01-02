@@ -25,6 +25,7 @@
     "**/.venv/**",
     ".cache/**",
     ".wake/**",
+    "local/**",
 
     // Gitignored eval corpus payloads (never committed; seeded locally for runs).
     "data/corpus-data/**",

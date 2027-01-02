@@ -32,8 +32,10 @@ use std::time::{Duration, Instant};
 pub(crate) const BUILD: &str = env!("INSPECTOR_BUILD");
 pub(crate) const MAX_FRAME: usize = 2 * 1024 * 1024;
 pub(crate) const DEFAULT_IPC_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const EXPORT_IPC_TIMEOUT: Duration = Duration::from_secs(60);
 pub(crate) const MAINTENANCE_TIMEOUT: Duration = Duration::from_secs(300);
 const MAX_MANIFEST_BYTES: usize = 1024 * 1024;
+const MAX_WORKSPACE_BYTES: usize = 512 * 1024;
 pub(crate) fn reject_duplicate_json_keys(bytes: &[u8]) -> Result<(), &'static str> {
     use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
     use std::collections::HashSet;
@@ -232,6 +234,9 @@ impl OwnedWorker {
     ) -> Result<Value, Failure> {
         match request["op"].as_str() {
             Some("export") => self.export(request),
+            Some("workspace_save") => self.workspace_save(request),
+            Some("workspace_load") => self.workspace_load(request),
+            Some("filtered_export") => self.filtered_export(request),
             Some("database_backup") => self.database_backup(request),
             Some("database_export") => self.database_export(request, cancelled),
             _ => self.exchange(serde_json::json!({"origin":"read","request":request})),
@@ -500,6 +505,10 @@ impl OwnedWorker {
             "include_vectors": report.include_vectors,
             "include_audit": report.include_audit,
             "vectors_exported": vectors_exported,
+            "vector_retention": manifest
+                .embedder_identity
+                .as_ref()
+                .map(|id| id.vector_retention.as_str()),
         }))
     }
     fn export(&mut self, request: Value) -> Result<Value, Failure> {
@@ -551,6 +560,255 @@ impl OwnedWorker {
             Some(_) => Err(Failure::decode(&response).unwrap_or_else(Failure::from)),
             None => Err(Failure::from("invalid_frame")),
         }
+    }
+    fn open_verified_excl_sink(
+        prepared: &Value,
+    ) -> Result<(std::fs::File, std::ffi::CString, std::fs::File, std::fs::File), Failure> {
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        let destination = Path::new(
+            prepared["destination"].as_str().ok_or_else(|| Failure::read("invalid_destination"))?,
+        );
+        let parent = destination.parent().ok_or_else(|| Failure::read("invalid_destination"))?;
+        let directory = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(parent)
+            .map_err(|_| Failure::read("destination_unavailable"))?;
+        let metadata =
+            directory.metadata().map_err(|_| Failure::read("destination_unavailable"))?;
+        if prepared["parent_device"].as_str().and_then(|v| v.parse::<u64>().ok())
+            != Some(metadata.dev())
+            || prepared["parent_inode"].as_str().and_then(|v| v.parse::<u64>().ok())
+                != Some(metadata.ino())
+        {
+            return Err(Failure::read("invalid_destination"));
+        }
+        let cname = std::ffi::CString::new(
+            destination
+                .file_name()
+                .ok_or_else(|| Failure::read("invalid_destination"))?
+                .as_encoded_bytes(),
+        )
+        .map_err(|_| Failure::read("invalid_destination"))?;
+        let fd = unsafe {
+            libc::openat(
+                directory.as_raw_fd(),
+                cname.as_ptr(),
+                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                0o600,
+            )
+        };
+        if fd < 0 {
+            let err = std::io::Error::last_os_error().raw_os_error();
+            return Err(Failure::read(if err == Some(libc::ELOOP) {
+                "invalid_destination"
+            } else {
+                "destination_unavailable"
+            }));
+        }
+        let output = unsafe { std::fs::File::from_raw_fd(fd) };
+        let output_clone = match output.try_clone() {
+            Ok(c) => c,
+            Err(_) => {
+                drop(output);
+                unsafe {
+                    libc::unlinkat(directory.as_raw_fd(), cname.as_ptr(), 0);
+                }
+                return Err(Failure::read("destination_unavailable"));
+            }
+        };
+        Ok((directory, cname, output, output_clone))
+    }
+    fn unlink_if_empty(dir: &std::fs::File, cname: &std::ffi::CString, file: &std::fs::File) {
+        if file.metadata().ok().is_some_and(|m| m.len() == 0) {
+            unsafe {
+                libc::unlinkat(dir.as_raw_fd(), cname.as_ptr(), 0);
+            }
+        }
+    }
+    fn workspace_save(&mut self, request: Value) -> Result<Value, Failure> {
+        let obj = request.as_object().ok_or_else(|| Failure::read("unsupported_operation"))?;
+        for key in obj.keys() {
+            if !matches!(key.as_str(), "op" | "destination" | "saved_queries" | "bookmarks") {
+                return Err(Failure::read("unsupported_operation"));
+            }
+        }
+        let destination = obj
+            .get("destination")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Failure::read("invalid_destination"))?;
+        let saved_queries = obj.get("saved_queries").cloned().unwrap_or_else(|| json!([]));
+        let bookmarks = obj.get("bookmarks").cloned().unwrap_or_else(|| json!([]));
+        let prepared = self.exchange(json!({
+            "origin": "prepare_workspace_save",
+            "destination": destination,
+            "saved_queries": saved_queries,
+            "bookmarks": bookmarks,
+        }))?;
+        let (directory, cname, output, output_clone) = Self::open_verified_excl_sink(&prepared)?;
+        let sink_result = (|| -> Result<Value, Failure> {
+            send(
+                &mut self.stream,
+                &json!({"origin": "workspace_save_sink", "nonce": prepared["nonce"]}),
+            )?;
+            send_fd(&self.stream, output.as_raw_fd())?;
+            drop(output);
+            let response = receive(&mut self.stream)?;
+            match response["status"].as_str() {
+                Some("complete") => Ok(response),
+                Some(_) => Err(Failure::decode(&response).unwrap_or_else(Failure::from)),
+                None => Err(Failure::from("invalid_frame")),
+            }
+        })();
+        if sink_result.is_err() {
+            Self::unlink_if_empty(&directory, &cname, &output_clone);
+        }
+        sink_result
+    }
+    fn workspace_load(&mut self, request: Value) -> Result<Value, Failure> {
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        let obj = request.as_object().ok_or_else(|| Failure::read("unsupported_operation"))?;
+        if obj.len() != 2 || !obj.contains_key("path") {
+            return Err(Failure::read("unsupported_operation"));
+        }
+        let path = obj
+            .get("path")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Failure::read("invalid_destination"))?;
+        let prepared = self.exchange(json!({
+            "origin": "prepare_workspace_load",
+            "path": path,
+        }))?;
+        let canon_path = Path::new(
+            prepared["path"].as_str().ok_or_else(|| Failure::read("invalid_destination"))?,
+        );
+        let parent = canon_path.parent().ok_or_else(|| Failure::read("invalid_destination"))?;
+        let directory = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(parent)
+            .map_err(|_| Failure::read("destination_unavailable"))?;
+        let parent_meta =
+            directory.metadata().map_err(|_| Failure::read("destination_unavailable"))?;
+        if prepared["parent_device"].as_str().and_then(|v| v.parse::<u64>().ok())
+            != Some(parent_meta.dev())
+            || prepared["parent_inode"].as_str().and_then(|v| v.parse::<u64>().ok())
+                != Some(parent_meta.ino())
+        {
+            return Err(Failure::read("invalid_destination"));
+        }
+        let arr =
+            prepared["db_identities"].as_array().ok_or_else(|| Failure::from("invalid_frame"))?;
+        let mut db_identities = Vec::with_capacity(arr.len());
+        for pair in arr {
+            let items = pair.as_array().ok_or_else(|| Failure::from("invalid_frame"))?;
+            if items.len() != 2 {
+                return Err(Failure::from("invalid_frame"));
+            }
+            let d = items[0]
+                .as_str()
+                .and_then(|s| s.parse::<u64>().ok())
+                .ok_or_else(|| Failure::from("invalid_frame"))?;
+            let i = items[1]
+                .as_str()
+                .and_then(|s| s.parse::<u64>().ok())
+                .ok_or_else(|| Failure::from("invalid_frame"))?;
+            db_identities.push((d, i));
+        }
+        let cname = std::ffi::CString::new(
+            canon_path
+                .file_name()
+                .ok_or_else(|| Failure::read("invalid_destination"))?
+                .as_encoded_bytes(),
+        )
+        .map_err(|_| Failure::read("invalid_destination"))?;
+        // O_NONBLOCK prevents FIFOs from hanging the supervisor thread before fstat().
+        let fd = unsafe {
+            libc::openat(
+                directory.as_raw_fd(),
+                cname.as_ptr(),
+                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
+                0,
+            )
+        };
+        if fd < 0 {
+            let err = std::io::Error::last_os_error().raw_os_error();
+            return Err(Failure::read(if err == Some(libc::ELOOP) {
+                "invalid_destination"
+            } else {
+                "destination_unavailable"
+            }));
+        }
+        let file = unsafe { std::fs::File::from_raw_fd(fd) };
+        let meta = file.metadata().map_err(|_| Failure::read("destination_unavailable"))?;
+        if !meta.is_file() || db_identities.contains(&(meta.dev(), meta.ino())) {
+            return Err(Failure::read("invalid_destination"));
+        }
+        if meta.len() > MAX_WORKSPACE_BYTES as u64 {
+            return Err(Failure::read("budget_exhausted"));
+        }
+        let mut bytes = Vec::with_capacity((meta.len() as usize).min(MAX_WORKSPACE_BYTES));
+        file.take((MAX_WORKSPACE_BYTES + 1) as u64)
+            .read_to_end(&mut bytes)
+            .map_err(|_| Failure::read("destination_unavailable"))?;
+        if bytes.len() > MAX_WORKSPACE_BYTES {
+            return Err(Failure::read("budget_exhausted"));
+        }
+        if reject_duplicate_json_keys(&bytes).is_err() {
+            return Err(Failure::read("invalid_workspace"));
+        }
+        let workspace: Value =
+            serde_json::from_slice(&bytes).map_err(|_| Failure::read("invalid_workspace"))?;
+        self.exchange(json!({
+            "origin": "validate_workspace",
+            "workspace": workspace,
+        }))
+    }
+    fn filtered_export(&mut self, request: Value) -> Result<Value, Failure> {
+        let obj = request.as_object().ok_or_else(|| Failure::read("unsupported_operation"))?;
+        for key in obj.keys() {
+            if !matches!(
+                key.as_str(),
+                "op" | "destination" | "format" | "source" | "include_body_preview" | "max_rows"
+            ) {
+                return Err(Failure::read("unsupported_operation"));
+            }
+        }
+        let mut inner = obj.clone();
+        inner.remove("op");
+        let prepared = self.with_timeout(EXPORT_IPC_TIMEOUT, |w| {
+            w.exchange(json!({
+                "origin": "prepare_filtered_export",
+                "request": Value::Object(inner),
+            }))
+        })?;
+        let (directory, cname, output, output_clone) = Self::open_verified_excl_sink(&prepared)?;
+        let sink_result = self.with_timeout(EXPORT_IPC_TIMEOUT, |w| {
+            send(
+                &mut w.stream,
+                &json!({"origin": "filtered_export_sink", "nonce": prepared["nonce"]}),
+            )?;
+            send_fd(&w.stream, output.as_raw_fd())?;
+            drop(output);
+            let response = receive(&mut w.stream)?;
+            match response["status"].as_str() {
+                Some("complete" | "partial" | "cancelled") => Ok(response),
+                Some(_) => Err(Failure::decode(&response).unwrap_or_else(Failure::from)),
+                None => Err(Failure::from("invalid_frame")),
+            }
+        });
+        match &sink_result {
+            Err(_) => {
+                Self::unlink_if_empty(&directory, &cname, &output_clone);
+            }
+            Ok(resp)
+                if resp["status"].as_str() == Some("cancelled") || !resp["error"].is_null() =>
+            {
+                Self::unlink_if_empty(&directory, &cname, &output_clone);
+            }
+            Ok(_) => {}
+        }
+        sink_result
     }
     #[cfg(feature = "fixture-control")]
     pub(crate) fn fixture(&mut self, control: Value) -> Result<Value, Failure> {

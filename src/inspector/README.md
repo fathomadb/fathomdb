@@ -11,28 +11,38 @@ dependency/source investigation, retained history and actual frozen graph eviden
 (adopted in Inspector 0.2.0).
 Slice 60 adds bounded A/B observation comparison and complete person investigation,
 and `0.8.34` adds whole-database hot backup and streaming logical export v2.
-The source package targets FathomDB `0.8.39` (compiled Schema `41`, validated
-from `fathomdb_schema::TABLE_MANIFEST` plus the Path A packed-vector shape
-guard, with `Engine::open_readonly` live-writer and `0555`/snapshot coexistence,
-WAL health telemetry, `1F` graph pagination with opaque `g<32-hex>` handles,
-Lexical/Serving `F3` predicates & `timings_ms`/`graph_frontier`, and read-only
-`"metrics"` op + zero-CDN Telemetry view under Landlock/seccomp confinement) on native Ubuntu 24.04 (`glibc 2.39`) with outside-`body` node/edge
-`properties` inspection, an active-`scope` switcher and per-view scope filters
-strictly subordinate to `D-01` nondisclosure, historical `as_of` stored and
-native graph exploration, whole-database **Backup DB** and **Export Archive (v2)**
-actions, default `local-ci.sh --scoped` checks, hosted
-`inspector-browser-smoke` CI coverage in `.github/workflows/ci.yml`, and GitHub
-Release artifact delivery via the `build-inspector` job in
-`.github/workflows/release.yml`. See the
-[0.3.0 release notes](../../docs/inspector/releases/0.3.0.md) (with earlier
-0.2.1 planning and release records retained in Git history);
-local candidate distributions promote to ignored `dist/inspector/0.3.0/`
-(`dist/inspector/0.2.1/` and `dist/inspector/0.2.0/` remain separate). No
-human-validation claim is made.
+The source package (`0.4.0`) targets FathomDB 0.8.40 (compiled Schema `42`,
+validated from `fathomdb_schema::TABLE_MANIFEST` plus the Path A packed-vector
+shape guard, with `Engine::open_readonly` live-writer and `0555`/snapshot
+coexistence, WAL health telemetry, scale-safe SQL aggregate admission,
+`CollapseOptions` grouped search + `GroupingDiagnostics`, full Serving
+`ReadView`/`SearchFilter`/`GraphArmOptions`/`SoftFallback`/`Snippets`/`Hints`,
+`ActiveOnly` vector retention attribution, Browse lifecycle `state` &
+`property_predicates` filters, read-only Actuation Receipts, paginated derived
+children, read-only Health & Anomalies via `fathomdb-engine/integrity-check`
+with zero `operator` recovery symbols, bounded Data Summaries & Property
+Distributions, Vector Stage Compare + zero-CDN 2D PCA inline SVG, Stored FTS
+History, memory-only session history/bookmarks + portable DB-bound
+Investigation Workspaces `fathomdb-inspector-workspace-v1`, supervisor-brokered
+Filtered Export in JSON/NDJSON/formula-neutralized CSV, `1F` graph pagination
+with opaque `g<32-hex>` handles, and read-only `"metrics"` Telemetry view under
+Landlock/seccomp confinement) on native Ubuntu 24.04 (`glibc 2.39`) with
+outside-`body` node/edge `properties` inspection, an active-`scope` switcher
+and per-view scope filters strictly subordinate to `D-01` nondisclosure,
+historical `as_of` stored and native graph exploration, whole-database
+**Backup DB** and **Export Archive (v2)** actions, default
+`local-ci.sh --scoped` checks, hosted `inspector-browser-smoke` CI coverage in
+`.github/workflows/ci.yml`, and GitHub Release artifact delivery via the
+`build-inspector` job in `.github/workflows/release.yml`. See the
+[0.4.0 release notes](../../docs/inspector/releases/0.4.0.md) (with earlier
+0.3.0, 0.2.1, and 0.2.0 records retained in `docs/inspector/releases/`);
+local candidate distributions promote to ignored `dist/inspector/0.4.0/`
+(`dist/inspector/0.3.0/`, `dist/inspector/0.2.1/`, and `dist/inspector/0.2.0/`
+remain separate). No human-validation claim is made.
 
-This branch targets the `0.8.39` Engine/schema (compiled format `41`).
-Inspector admits Schema `41` stores and cleanly refuses Schema `40`
-(`0.8.35`) and older or missing-layout stores without mutating files.
+This branch targets the `0.8.40` Engine/schema (compiled format `42`).
+Inspector admits Schema `42` stores and cleanly refuses Schema `41`
+(`0.8.39`) and older or missing-layout stores without mutating files.
 
 Active-`scope` inspection discovers scopes strictly from rows visible under the
 active disclosure policy (`--no-show-inactive` and default erased/telemetry
@@ -116,8 +126,9 @@ Cached CPU serving uses production Default only when existing pinned assets,
 probe baseline, materialization and Linux LandlockABI3+ are available. Bytes are
 sealed before the loader sees them; source cache is never downloaded/repaired.
 No persisted embeddings are created by Inspector. A failed Default open is not
-retried None; deliberately selected model-free mode leaves stored/text
-inspection usable. CPU/reranker/GPU choosers are absent. Inspector `0.3.0` is
+retried None; deliberately selected model-free mode leaves stored/text/
+diagnostics inspection usable. CPU/reranker/GPU choosers are absent
+(Cross-Encoder reranking remains excluded per `D-IS-02`). Inspector `0.4.0` is
 qualified natively on Ubuntu 24.04 / glibc 2.39 userland, kernel
 `7.0.0-43-generic` / Landlock ABI 8 and Chromium `156.0.8078.4` (Ubuntu 22.04 /
 glibc 2.35 is dropped). Cached CPU requires Landlock ABI >= 3.
@@ -208,7 +219,7 @@ host `Xvfb`, `/proc` process discovery and CDP `Browser.close` (no Docker, no
 `--installed-only` path rechecks existing bytes after permitted docs-only closure;
 it makes no source-gate claim. No required positive stage silently skips.
 Hosted CI runs `build-inspector` in `.github/workflows/release.yml` on
-`ubuntu-24.04` to produce and attach `fathomdb-inspector-0.3.0-linux-x86_64.tar.gz`
+`ubuntu-24.04` to produce and attach `fathomdb-inspector-0.4.0-linux-x86_64.tar.gz`
 and its `.sha256` to the GitHub Release; it does not claim the local installed
 target has run remotely.
 
@@ -217,16 +228,18 @@ preparation, commands and promotion steps. `local-release.py` verifies strict
 contents/hashes/actual executable build identity, seals unsigned source-bound
 metadata, and copies to verified same-filesystem staging before atomic
 no-overwrite promotion. Existing or mismatched destinations refuse;
-failures/interrupts clean only owned staging. Local verified `0.3.0` bytes
-promote to ignored `dist/inspector/0.3.0/`. See
-[0.3.0 release notes](../../docs/inspector/releases/0.3.0.md) for artifact
+failures/interrupts clean only owned staging. Local verified `0.4.0` bytes
+promote to ignored `dist/inspector/0.4.0/`. See
+[0.4.0 release notes](../../docs/inspector/releases/0.4.0.md) for artifact
 verification and support limits.
 
 The native Ubuntu 24.04 build uses an isolated build target directory. The
-`0.3.0` binary's maximum GLIBC symbol is `2.39`. Runtime support remains
-the exact qualified kernel/browser/userland pairing (`Ubuntu 24.04 / glibc 2.39`,
-`7.0.0-43-generic`, Chromium `156.0.8078.4`). Historical `0.2.1` and `0.2.0`
-artifacts retain their original identities and are not relabeled.
+`0.4.0` binary's maximum GLIBC symbol is `2.39` and links zero `operator`
+recovery symbols (enforced by `src/inspector/tools/check-no-operator-symbols.sh`).
+Runtime support remains the exact qualified kernel/browser/userland pairing
+(`Ubuntu 24.04 / glibc 2.39`, `7.0.0-43-generic`, Chromium `156.0.8078.4`).
+Historical `0.3.0`, `0.2.1`, and `0.2.0` artifacts retain their original
+identities and are not relabeled.
 
 ## Stored graph and retained investigation
 
@@ -273,5 +286,9 @@ returned in that bounded observation. There is no common score scale, inferred
 absence cause or shared snapshot. Open original observation restores admitted
 native evidence without rerunning; an evicted source is labeled separately.
 Pins share ordinary FIFO/byte/object limits and current disclosure checks; they
-can evict and never preserve content through invalidation. No saved experiments
-or in-place database mutation controls are added.
+can evict and never preserve content through invalidation. Explicit local
+**Investigation Workspaces** (`fathomdb-inspector-workspace-v1`, zero browser
+storage, DB-bound with live `D-01` / revision re-validation) and bounded
+**Filtered Subset & Handle Export** (JSON / NDJSON / formula-neutralized CSV)
+are available via supervisor-brokered `SCM_RIGHTS` FD-passing (`0o600`, no
+overwrite); no in-place database mutation or repair controls are added.

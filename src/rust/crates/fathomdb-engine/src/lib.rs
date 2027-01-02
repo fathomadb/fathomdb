@@ -85,9 +85,9 @@ pub use context_pack::{
     DEFAULT_BUDGET_CHARS, DEFAULT_COMPACT_CHARS, DEFAULT_FULL_ITEMS, DEFAULT_ITEM_CHARS,
     ROUND_BODY_MARK, ROUND_BODY_ROLES,
 };
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 mod data_plane_integrity;
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 mod data_plane_integrity_cursor;
 #[cfg(all(feature = "operator", feature = "test-hooks"))]
 pub use data_plane_integrity_cursor::{
@@ -260,7 +260,7 @@ pub use actuation::{
     LatestStateActuationV1, LifecycleActuationV1,
 };
 pub use consolidation::{ConsolidateAxis, ConsolidateCandidateEdge, ConsolidateReceipt};
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 pub use data_plane_integrity::{
     DataPlaneIntegrityBoundaryV1, DataPlaneIntegrityCheckCountV1, DataPlaneIntegrityCheckV1,
     DataPlaneIntegrityErrorReasonV1, DataPlaneIntegrityErrorV1, DataPlaneIntegrityFindingCodeV1,
@@ -372,6 +372,8 @@ use mean::{
     identity_requires_mean_centering, read_pinned_mean_vec, recover_mean_vec_pin, MeanAccumulator,
 };
 pub use mean::{MeanRecomputeReport, MEAN_VEC_PIN_THRESHOLD};
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
+pub use operator::check_integrity_bounded_on_connection;
 #[cfg(all(feature = "operator", any(test, feature = "migration-test-hooks")))]
 pub use operator::{
     arm_migrate_37_to_38_before_version_stamp_hook_for_test,
@@ -409,6 +411,8 @@ pub use projection_generation::{
     ProjectionGenerationErrorReason, ProjectionGenerationId, ProjectionGenerationOriginV1,
     ProjectionGenerationStatusV1, ProjectionReadinessV1, ProjectionRuntimeStateV1,
 };
+#[cfg(feature = "operator")]
+use projection_registry::truncate_all_row_projections;
 use projection_registry::{
     boot_graft_declared_vector_backfill, erase_row_projections, load_projection_registry,
     project_node_attributes, purge_row_projections_for_cursor_in,
@@ -418,11 +422,8 @@ use projection_registry::{
     validate_nested_projection_sources_for_write, vector_projection_declared, ProjectionClass,
     ProjectionPass, StoredProjection, ROW_OWNED_PROJECTIONS,
 };
-#[cfg(feature = "operator")]
-use projection_registry::{
-    extract_scalar_attribute_with_properties, load_projection_registry_row,
-    truncate_all_row_projections,
-};
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
+use projection_registry::{extract_scalar_attribute_with_properties, load_projection_registry_row};
 #[cfg(test)]
 use projection_runtime::ProjectionRuntimeStartupFaultForTest;
 use projection_runtime::{
@@ -548,7 +549,7 @@ pub use test_hooks::{
 #[cfg(any(test, feature = "test-hooks"))]
 pub use test_hooks::{ProjectionWorkerPauseReadyError, ProjectionWorkerTransactionPauseForTest};
 use vector_equivalence::{run_vector_equivalence_probe, run_vector_equivalence_probe_readonly};
-#[cfg(any(test, feature = "test-hooks", feature = "operator"))]
+#[cfg(any(test, feature = "test-hooks", feature = "operator", feature = "integrity-check"))]
 use vector_storage::load_default_profile;
 #[cfg(test)]
 use vector_storage::resolve_builtin_source_type;

@@ -219,7 +219,7 @@ impl Engine {
     /// Doctor read-only integrity report. Three-section output per
     /// AC-043a/b. `opts.full` adds `PRAGMA integrity_check`. `quick` and
     /// `round_trip` are accepted but treated as default for 0.6.0.
-    #[cfg(feature = "operator")]
+    #[cfg(any(feature = "operator", feature = "integrity-check"))]
     pub fn check_integrity(
         &self,
         opts: CheckIntegrityOpts,
@@ -514,7 +514,308 @@ impl Engine {
     }
 }
 
-#[cfg(feature = "operator")]
+/// Bounded, interrupt-aware read-only integrity check on a caller-provided
+/// SQLite connection.
+///
+/// Uses `PRAGMA integrity_check(max_findings)` and bounded edge/provenance
+/// collectors, and propagates `SQLITE_INTERRUPT` (such as from a connection
+/// `progress_handler`) as `EngineError::DataPlaneIntegrity(IntegrityBoundExceeded)`
+/// instead of turning an interrupt into a false corruption finding.
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
+pub fn check_integrity_bounded_on_connection(
+    connection: &Connection,
+    opts: CheckIntegrityOpts,
+    max_findings: usize,
+) -> Result<IntegrityReport, EngineError> {
+    if max_findings == 0 {
+        return Err(EngineError::InvalidArgument { msg: "max_findings must be >= 1".to_string() });
+    }
+    let physical = physical_section_bounded(connection, opts.full, max_findings)?;
+    let logical = logical_section_bounded(connection)?;
+    let semantic = semantic_section_bounded(connection, opts.full, max_findings)?;
+    Ok(IntegrityReport { physical, logical, semantic })
+}
+
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
+fn is_sqlite_interrupt(err: &rusqlite::Error) -> bool {
+    err.sqlite_error_code() == Some(rusqlite::ErrorCode::OperationInterrupted)
+}
+
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
+fn integrity_interrupted_error() -> EngineError {
+    crate::DataPlaneIntegrityErrorV1::new(
+        crate::DataPlaneIntegrityErrorReasonV1::IntegrityBoundExceeded,
+        "/checkIntegrity",
+    )
+    .into()
+}
+
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
+fn physical_section_bounded(
+    connection: &Connection,
+    full: bool,
+    max_findings: usize,
+) -> Result<Section, EngineError> {
+    let mut findings = Vec::new();
+    if let Err(err) = connection.query_row("PRAGMA page_count", [], |row| row.get::<_, i64>(0)) {
+        if is_sqlite_interrupt(&err) {
+            return Err(integrity_interrupted_error());
+        }
+        findings.push(Finding {
+            code: "E_CORRUPT_HEADER",
+            stage: "PhysicalProbe",
+            locator: locator_from_rusqlite_error(&err),
+            doc_anchor: "design/recovery.md#header-malformed",
+            detail: format!("page_count probe failed: {err}"),
+        });
+    }
+    if full {
+        match collect_integrity_check_findings_bounded(connection, max_findings) {
+            Ok(rows) => findings.extend(rows),
+            Err(err) if is_sqlite_interrupt(&err) => return Err(integrity_interrupted_error()),
+            Err(err) => findings.push(Finding {
+                code: "E_CORRUPT_INTEGRITY_CHECK",
+                stage: "IntegrityCheck",
+                locator: locator_from_rusqlite_error(&err),
+                doc_anchor: "design/recovery.md#integrity-check-full-findings",
+                detail: format!("PRAGMA integrity_check failed: {err}"),
+            }),
+        }
+    }
+    Ok(if findings.is_empty() { Section::Clean } else { Section::Findings(findings) })
+}
+
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
+fn logical_section_bounded(connection: &Connection) -> Result<Section, EngineError> {
+    let mut findings = Vec::new();
+    if let Err(err) = connection.query_row("PRAGMA schema_version", [], |row| row.get::<_, i64>(0))
+    {
+        if is_sqlite_interrupt(&err) {
+            return Err(integrity_interrupted_error());
+        }
+        findings.push(Finding {
+            code: "E_CORRUPT_SCHEMA",
+            stage: "SchemaProbe",
+            locator: locator_from_rusqlite_error(&err),
+            doc_anchor: "design/recovery.md#schema-inconsistent",
+            detail: format!("schema_version probe failed: {err}"),
+        });
+    }
+    match connection.query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0)) {
+        Ok(0) => findings.push(Finding {
+            code: "E_CORRUPT_SCHEMA",
+            stage: "SchemaProbe",
+            locator: CorruptionLocator::MigrationStep { from: 0, to: 0 },
+            doc_anchor: "design/recovery.md#schema-inconsistent",
+            detail: "user_version is zero".to_string(),
+        }),
+        Ok(_) => {}
+        Err(err) if is_sqlite_interrupt(&err) => return Err(integrity_interrupted_error()),
+        Err(err) => findings.push(Finding {
+            code: "E_CORRUPT_SCHEMA",
+            stage: "SchemaProbe",
+            locator: locator_from_rusqlite_error(&err),
+            doc_anchor: "design/recovery.md#schema-inconsistent",
+            detail: format!("user_version probe failed: {err}"),
+        }),
+    }
+    Ok(if findings.is_empty() { Section::Clean } else { Section::Findings(findings) })
+}
+
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
+fn semantic_section_bounded(
+    connection: &Connection,
+    full: bool,
+    max_findings: usize,
+) -> Result<Section, EngineError> {
+    let mut findings = Vec::new();
+    match load_default_profile(connection) {
+        Ok(_) => {}
+        Err(err) if is_sqlite_interrupt(&err) => return Err(integrity_interrupted_error()),
+        Err(rusqlite::Error::QueryReturnedNoRows) => findings.push(Finding {
+            code: "E_CORRUPT_EMBEDDER_IDENTITY",
+            stage: "EmbedderIdentity",
+            locator: CorruptionLocator::OpaqueSqliteError { sqlite_extended_code: 0 },
+            doc_anchor: "design/recovery.md#embedder-identity-drift",
+            detail: "default embedder profile row is missing".to_string(),
+        }),
+        Err(err) => findings.push(Finding {
+            code: "E_CORRUPT_EMBEDDER_IDENTITY",
+            stage: "EmbedderIdentity",
+            locator: locator_from_rusqlite_error(&err),
+            doc_anchor: "design/recovery.md#embedder-identity-drift",
+            detail: format!("default embedder profile probe failed: {err}"),
+        }),
+    }
+    match crate::data_plane_integrity::collect_operator_edge_endpoint_findings(
+        connection,
+        Some(max_findings),
+    ) {
+        Ok(edge_findings) => findings.extend(edge_findings),
+        Err(err) if is_sqlite_interrupt(&err) => return Err(integrity_interrupted_error()),
+        Err(err) => findings.push(Finding {
+            code: "E_CORRUPT_SCHEMA",
+            stage: "semantic",
+            locator: locator_from_rusqlite_error(&err),
+            doc_anchor: "design/recovery.md#schema-inconsistent",
+            detail: format!("edge endpoint integrity probe failed: {err}"),
+        }),
+    }
+    if full {
+        match crate::data_plane_integrity::collect_operator_provenance_integrity_findings(
+            connection,
+            Some(max_findings),
+        ) {
+            Ok(prov_findings) => findings.extend(prov_findings),
+            Err(err) if is_sqlite_interrupt(&err) => return Err(integrity_interrupted_error()),
+            Err(err) => findings.push(Finding {
+                code: "E_CORRUPT_SCHEMA",
+                stage: "ProvenanceIntegrity",
+                locator: locator_from_rusqlite_error(&err),
+                doc_anchor: "design/recovery.md#e-corrupt-provenance-integrity",
+                detail: format!("provenance integrity probe failed: {err}"),
+            }),
+        }
+    }
+    match crate::vector_spans::validate_raw(connection, None) {
+        Ok(false) => {}
+        Ok(true) => findings.push(Finding {
+            code: "E_CORRUPT_VECTOR_SPANS",
+            stage: "VectorSpans",
+            locator: CorruptionLocator::TableRow { table: "_fathomdb_vector_spans", rowid: 0 },
+            doc_anchor: "design/recovery.md#rebuild-vectors",
+            detail: "vector span tuple is partial or mismatched; run `fathomdb recover --accept-data-loss --rebuild-vectors`"
+                .to_string(),
+        }),
+        Err(err) if is_sqlite_interrupt(&err) => return Err(integrity_interrupted_error()),
+        Err(_) => findings.push(Finding {
+            code: "E_CORRUPT_VECTOR_SPANS",
+            stage: "VectorSpans",
+            locator: CorruptionLocator::TableRow { table: "_fathomdb_vector_spans", rowid: 0 },
+            doc_anchor: "design/recovery.md#rebuild-vectors",
+            detail: "vector span tuple is partial or mismatched; run `fathomdb recover --accept-data-loss --rebuild-vectors`"
+                .to_string(),
+        }),
+    }
+    let schema_ver =
+        match connection.query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0)) {
+            Ok(v) => v,
+            Err(err) if is_sqlite_interrupt(&err) => return Err(integrity_interrupted_error()),
+            Err(_) => 0,
+        };
+    if schema_ver >= 41 {
+        match connection.query_row(
+            "SELECT
+                (SELECT COUNT(*) FROM _fathomdb_vector_rows),
+                (SELECT COUNT(*) FROM _fathomdb_vector_row_loc),
+                (SELECT COUNT(*) FROM _fathomdb_vector_f32),
+                (SELECT COALESCE(SUM(live_count), 0) FROM _fathomdb_vector_chunks)",
+            [],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, i64>(3)?,
+                ))
+            },
+        ) {
+            Ok((vr, loc, f32_cnt, chunk_live))
+                if vr != loc || vr != f32_cnt || vr != chunk_live =>
+            {
+                findings.push(Finding {
+                    code: "E_CORRUPT_VECTOR_PROJECTION",
+                    stage: "VectorProjection",
+                    locator: CorruptionLocator::TableRow {
+                        table: "_fathomdb_vector_chunks",
+                        rowid: 0,
+                    },
+                    doc_anchor: "design/recovery.md#rebuild-vectors",
+                    detail: format!(
+                        "Path A vector table count mismatch (rows={vr}, row_loc={loc}, f32={f32_cnt}, chunk_live={chunk_live}); run `fathomdb recover --accept-data-loss --rebuild-vectors`"
+                    ),
+                });
+            }
+            Ok(_) => {
+                if full {
+                    match load_default_profile(connection) {
+                        Ok(_) => {
+                            if let Err(err) =
+                                crate::packed_vector::PackedVectorStore::verify_integrity(
+                                    connection,
+                                )
+                            {
+                                if let crate::packed_vector::PackedVecError::Sqlite(ref sq) = err {
+                                    if is_sqlite_interrupt(sq) {
+                                        return Err(integrity_interrupted_error());
+                                    }
+                                }
+                                findings.push(Finding {
+                                    code: "E_CORRUPT_VECTOR_PROJECTION",
+                                    stage: "VectorProjection",
+                                    locator: CorruptionLocator::TableRow {
+                                        table: "_fathomdb_vector_chunks",
+                                        rowid: 0,
+                                    },
+                                    doc_anchor: "design/recovery.md#rebuild-vectors",
+                                    detail: format!(
+                                        "Path A vector chunk integrity check failed ({err}); run `fathomdb recover --accept-data-loss --rebuild-vectors`"
+                                    ),
+                                });
+                            }
+                        }
+                        Err(err) if is_sqlite_interrupt(&err) => {
+                            return Err(integrity_interrupted_error());
+                        }
+                        Err(_) => {}
+                    }
+                }
+            }
+            Err(err) if is_sqlite_interrupt(&err) => return Err(integrity_interrupted_error()),
+            Err(err) => findings.push(Finding {
+                code: "E_CORRUPT_VECTOR_PROJECTION",
+                stage: "VectorProjection",
+                locator: locator_from_rusqlite_error(&err),
+                doc_anchor: "design/recovery.md#rebuild-vectors",
+                detail: format!("Path A vector projection probe failed: {err}"),
+            }),
+        }
+    }
+    Ok(if findings.is_empty() { Section::Clean } else { Section::Findings(findings) })
+}
+
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
+fn collect_integrity_check_findings_bounded(
+    connection: &Connection,
+    max_findings: usize,
+) -> rusqlite::Result<Vec<Finding>> {
+    let clamped = max_findings.clamp(1, u32::MAX as usize);
+    let sql = format!("PRAGMA integrity_check({clamped})");
+    let mut statement = connection.prepare(&sql)?;
+    let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+    let mut findings = Vec::new();
+    for row in rows {
+        let message = row?;
+        if message == "ok" {
+            continue;
+        }
+        findings.push(Finding {
+            code: "E_CORRUPT_INTEGRITY_CHECK",
+            stage: "IntegrityCheck",
+            locator: CorruptionLocator::OpaqueSqliteError {
+                sqlite_extended_code: rusqlite::ffi::SQLITE_CORRUPT,
+            },
+            doc_anchor: "design/recovery.md#integrity-check-full-findings",
+            detail: message,
+        });
+        if findings.len() >= max_findings {
+            break;
+        }
+    }
+    Ok(findings)
+}
+
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 fn physical_section(connection: &Connection, full: bool) -> Section {
     let mut findings = Vec::new();
     if let Err(err) = connection.query_row("PRAGMA page_count", [], |row| row.get::<_, i64>(0)) {
@@ -545,7 +846,7 @@ fn physical_section(connection: &Connection, full: bool) -> Section {
     }
 }
 
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 fn logical_section(connection: &Connection) -> Section {
     let mut findings = Vec::new();
     if let Err(err) = connection.query_row("PRAGMA schema_version", [], |row| row.get::<_, i64>(0))
@@ -582,7 +883,7 @@ fn logical_section(connection: &Connection) -> Section {
     }
 }
 
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 fn semantic_section(connection: &Connection, full: bool) -> Section {
     let mut findings = Vec::new();
     match load_default_profile(connection) {
@@ -602,7 +903,7 @@ fn semantic_section(connection: &Connection, full: bool) -> Section {
             detail: format!("default embedder profile probe failed: {err}"),
         }),
     }
-    match crate::data_plane_integrity::collect_operator_edge_endpoint_findings(connection) {
+    match crate::data_plane_integrity::collect_operator_edge_endpoint_findings(connection, None) {
         Ok(edge_findings) => findings.extend(edge_findings),
         Err(err) => findings.push(Finding {
             code: "E_CORRUPT_SCHEMA",
@@ -614,7 +915,7 @@ fn semantic_section(connection: &Connection, full: bool) -> Section {
     }
     if full {
         match crate::data_plane_integrity::collect_operator_provenance_integrity_findings(
-            connection,
+            connection, None,
         ) {
             Ok(prov_findings) => findings.extend(prov_findings),
             Err(err) => findings.push(Finding {
@@ -707,7 +1008,7 @@ fn semantic_section(connection: &Connection, full: bool) -> Section {
     }
 }
 
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 fn collect_integrity_check_findings(connection: &Connection) -> rusqlite::Result<Vec<Finding>> {
     let mut statement = connection.prepare("PRAGMA integrity_check")?;
     let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
@@ -730,7 +1031,7 @@ fn collect_integrity_check_findings(connection: &Connection) -> rusqlite::Result
     Ok(findings)
 }
 
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 fn locator_from_rusqlite_error(err: &rusqlite::Error) -> CorruptionLocator {
     let extended = err.sqlite_error().map(|inner| inner.extended_code).unwrap_or(0);
     CorruptionLocator::OpaqueSqliteError { sqlite_extended_code: extended }

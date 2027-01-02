@@ -234,8 +234,7 @@ def test_run_pairs(fc: ModuleType) -> None:
 
     recorded = json.loads(
         (
-            ROOT
-            / "scripts/tests/fixtures/test-targets/json/inventory-base-hooks.json"
+            ROOT / "scripts/tests/fixtures/test-targets/json/inventory-base-hooks.json"
         ).read_text()
     )
     messages = "".join(json.dumps(m) + "\n" for m in recorded["messages"])
@@ -404,7 +403,9 @@ def test_skip_contract(fc: ModuleType, tt: ModuleType) -> None:
         )
     failures = fc.contract_failures(
         [result],
-        allowlist[:1] + [dict(allowlist[1], **{"class": "opt-in-experiment", "exclude": True})] + allowlist[2:],
+        allowlist[:1]
+        + [dict(allowlist[1], **{"class": "opt-in-experiment", "exclude": True})]
+        + allowlist[2:],
         listed={"hs_fixture::plain::runs"},
     )
     assert len(failures) == 1 and "hs_fixture::plain::runs" in failures[0], failures
@@ -968,7 +969,7 @@ def test_extra_sets(tt: ModuleType) -> None:
         (root / "u/src/lib.rs").write_text("")
         (root / "u/Cargo.toml").write_text(
             '[package]\nname = "u"\nversion = "0.1.0"\n\n[features]\n'
-            'a = []\nb = []\nc = []\n'
+            "a = []\nb = []\nc = []\n"
         )
         u_crates = tt.read_workspace(root)
         u_complete = tt.derive_matrix(u_crates)
@@ -1071,30 +1072,55 @@ def test_listing_preserves_both_captured_streams(fc: ModuleType) -> None:
             executable.chmod(0o755)
             target = {"name": "fixture", "kind": ["test"]}
             record = (
-                {"reason": "compiler-artifact", "target": target,
-                 "profile": {"test": True}, "executable": str(executable)}
-                if succeeds else
-                {"reason": "compiler-message", "target": target,
-                 "message": {"level": "error", "rendered":
-                             "error[E0609]: no field dense_disabled on OpenReport\n"}}
+                {
+                    "reason": "compiler-artifact",
+                    "target": target,
+                    "profile": {"test": True},
+                    "executable": str(executable),
+                }
+                if succeeds
+                else {
+                    "reason": "compiler-message",
+                    "target": target,
+                    "message": {
+                        "level": "error",
+                        "rendered": "error[E0609]: no field dense_disabled on OpenReport\n",
+                    },
+                }
             )
             stdout = json.dumps(record) + "\n"
-            stderr = "cargo stderr marker: " + ("finished\n" if succeeds else "failed\n")
+            stderr = "cargo stderr marker: " + (
+                "finished\n" if succeeds else "failed\n"
+            )
             code = 0 if succeeds else 101
 
             def run(command: list[str], **kwargs: Any) -> Any:
                 if command[0] != "cargo":
                     return real_run(command, **kwargs)
                 assert command == [
-                    "cargo", "build", "--locked", "-p", "fixture",
-                    "--no-default-features", "--features", "hooks", "--tests",
-                    "--keep-going", "--message-format", "json",
+                    "cargo",
+                    "build",
+                    "--locked",
+                    "-p",
+                    "fixture",
+                    "--no-default-features",
+                    "--features",
+                    "hooks",
+                    "--tests",
+                    "--keep-going",
+                    "--message-format",
+                    "json",
                 ], command
                 return real_run(
-                    [sys.executable, "-c",
-                     "import sys;sys.stdout.write(sys.argv[1]);"
-                     "sys.stderr.write(sys.argv[2]);sys.exit(int(sys.argv[3]))",
-                     stdout, stderr, str(code)],
+                    [
+                        sys.executable,
+                        "-c",
+                        "import sys;sys.stdout.write(sys.argv[1]);"
+                        "sys.stderr.write(sys.argv[2]);sys.exit(int(sys.argv[3]))",
+                        stdout,
+                        stderr,
+                        str(code),
+                    ],
                     **kwargs,
                 )
 
@@ -1109,7 +1135,9 @@ def test_listing_preserves_both_captured_streams(fc: ModuleType) -> None:
             assert listing == ({"fixture": {"tests::works"}} if succeeds else {})
             assert failed == ([] if succeeds else ["fixture"])
             if succeeds:
-                assert not executable.exists(), "listed executables must still be cleaned up"
+                assert not executable.exists(), (
+                    "listed executables must still be cleaned up"
+                )
             captures.append((log, stdout, stderr))
         for log, stdout, stderr in reversed(captures):
             contents = log.read_text()
@@ -1134,7 +1162,12 @@ def test_plan_runs(fc: ModuleType, tt: ModuleType) -> None:
     hooks = {**base, "hooked": {"hooked"}, "required": {"required"}}
     extra = {**hooks, "extra": {"extra"}}
     union = {**extra, "plain": {"runs", "only_with_both"}}
-    listings = {(): base, ("hooks",): hooks, ("extra",): extra, ("extra", "hooks"): union}
+    listings = {
+        (): base,
+        ("hooks",): hooks,
+        ("extra",): extra,
+        ("extra", "hooks"): union,
+    }
 
     def plan(
         workspace: frozenset[str], extras: list[tuple[str, tuple[str, ...]]]
@@ -1177,9 +1210,19 @@ def test_plan_runs(fc: ModuleType, tt: ModuleType) -> None:
     # listing and derive no extra set.
     _, _, derived, failures, calls = plan(frozenset({"extra", "hooks"}), [])
     assert derived == [] and failures == [], (derived, failures)
-    assert not any(log.startswith("list-hs_fixture--extra+hooks") for _, log in calls), (
-        calls
-    )
+    assert not any(
+        log.startswith("list-hs_fixture--extra+hooks") for _, log in calls
+    ), calls
+    # Long feature unions stay bounded well below POSIX NAME_MAX (255 bytes)
+    # while short feature lists retain their verbatim log filename.
+    short_log = fc._feature_log_path(Path("/tmp"), "list-", "hs_fixture", ("extra",))
+    assert short_log.name == "list-hs_fixture--extra.log", short_log
+    many_a = tuple(f"very-long-feature-name-{idx:02d}" for idx in range(15))
+    many_b = (*many_a[:-1], "very-long-feature-name-99")
+    long_a = fc._feature_log_path(Path("/tmp"), "list-", "fathomdb-engine", many_a)
+    long_b = fc._feature_log_path(Path("/tmp"), "list-", "fathomdb-engine", many_b)
+    assert len(long_a.name.encode("utf-8")) <= fc.MAX_LOG_FILENAME_BYTES, long_a
+    assert long_a.name.endswith(".log") and long_a.name != long_b.name, (long_a, long_b)
 
 
 def test_write_matrix_preserves_extras(tt: ModuleType) -> None:
@@ -1292,7 +1335,9 @@ def test_child_scopes(fc: ModuleType, tt: ModuleType) -> None:
     planned = {"hs_fixture::plain::runs", "hs_fixture::plain::worker"}
     # A worker that fails on its own run fails, even though its child run
     # passed first.
-    result = fc.scan_output(worker_first_output("ok", "FAILED", "FAILED"), crate, planned)
+    result = fc.scan_output(
+        worker_first_output("ok", "FAILED", "FAILED"), crate, planned
+    )
     assert result.status == {
         "hs_fixture::plain::runs": "ok",
         "hs_fixture::plain::worker": "FAILED",
@@ -1411,7 +1456,9 @@ def test_child_scopes(fc: ModuleType, tt: ModuleType) -> None:
     )
     result = fc.scan_output(prose, crate, {"hs_fixture::plain::runs"})
     assert result.status == {"hs_fixture::plain::runs": "ok"}, result.status
-    assert fc.run_failures("s", {"hs_fixture::plain::runs"}, result, 0, Path("/l")) == []
+    assert (
+        fc.run_failures("s", {"hs_fixture::plain::runs"}, result, 0, Path("/l")) == []
+    )
     # Inside a child scope only a test line's status text is scanned for
     # markers, so a child test whose name contains a marker word adds none.
     named = (
@@ -1439,8 +1486,12 @@ def test_status_rules(fc: ModuleType, tt: ModuleType) -> None:
 
     (crate,) = tt.read_workspace(FIXTURE_CRATE)
     runs = {"hs_fixture::plain::runs"}
-    head = "     Running tests/plain.rs (target/debug/deps/plain-0123)\nrunning 1 test\n"
-    summary = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n"
+    head = (
+        "     Running tests/plain.rs (target/debug/deps/plain-0123)\nrunning 1 test\n"
+    )
+    summary = (
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n"
+    )
     # A FAILED summary with every test line `ok` still fails the binary.
     result = fc.scan_output(
         head
@@ -1459,7 +1510,9 @@ def test_status_rules(fc: ModuleType, tt: ModuleType) -> None:
     assert fc.run_failures("s", runs, result, 0, Path("/l")) == []
     # The first bare status settles the pending test; a second one has no
     # pending owner, so it fails the last test seen without rewriting its status.
-    result = fc.scan_output(head + "test runs ... \nok\nFAILED\n" + summary, crate, runs)
+    result = fc.scan_output(
+        head + "test runs ... \nok\nFAILED\n" + summary, crate, runs
+    )
     assert result.status == {"hs_fixture::plain::runs": "ok"}, result.status
     assert result.failed == ["hs_fixture::plain::runs"], result.failed
     # A pending test's own bare status is final even after an unscoped line
@@ -1583,40 +1636,44 @@ def test_grouped_engine_tests_forbid_process_global_mutations(tt: ModuleType) ->
         repo = Path(tmp)
         tests_dir = repo / "src" / "rust" / "crates" / "fathomdb-engine" / "tests"
         (tests_dir / "clean_group").mkdir(parents=True)
-        (tests_dir / "clean_group" / "main.rs").write_text("mod ok;\n", encoding="utf-8")
+        (tests_dir / "clean_group" / "main.rs").write_text(
+            "mod ok;\n", encoding="utf-8"
+        )
         (tests_dir / "clean_group" / "ok.rs").write_text(
-            "// std::env::set_var(\"COMMENTED\", \"1\");\n"
+            '// std::env::set_var("COMMENTED", "1");\n'
             "#[test]\n"
             "fn pure_test() {\n"
-            "    let x = 1 + 1; // std::env::set_var(\"INLINE_COMMENT\", \"1\");\n"
+            '    let x = 1 + 1; // std::env::set_var("INLINE_COMMENT", "1");\n'
             "    assert_eq!(x, 2);\n"
             "}\n",
             encoding="utf-8",
         )
         # Standalone binary and support/fixtures helpers are allowed to mutate globals.
         (tests_dir / "standalone_env.rs").write_text(
-            "#[test]\nfn isolated() { unsafe { std::env::set_var(\"K\", \"V\"); } }\n",
+            '#[test]\nfn isolated() { unsafe { std::env::set_var("K", "V"); } }\n',
             encoding="utf-8",
         )
         (tests_dir / "support").mkdir(parents=True)
         (tests_dir / "support" / "helper.rs").write_text(
-            "pub fn helper() { std::env::set_var(\"K\", \"V\"); }\n",
+            'pub fn helper() { std::env::set_var("K", "V"); }\n',
             encoding="utf-8",
         )
         assert tt.check_grouped_test_isolation(repo) == []
 
         # Adding process-global mutations (qualified or imported unqualified) must fail with file:line + pattern.
         (tests_dir / "bad_group").mkdir(parents=True)
-        (tests_dir / "bad_group" / "main.rs").write_text("mod leaky;\n", encoding="utf-8")
+        (tests_dir / "bad_group" / "main.rs").write_text(
+            "mod leaky;\n", encoding="utf-8"
+        )
         (tests_dir / "bad_group" / "leaky.rs").write_text(
             "use std::env::set_var;\n"
             "#[test]\n"
             "fn leaks_globals() {\n"
-            "    unsafe { std::env::set_var(\"FOO\", \"BAR\"); }\n"
-            "    unsafe { env::remove_var(\"FOO\"); }\n"
+            '    unsafe { std::env::set_var("FOO", "BAR"); }\n'
+            '    unsafe { env::remove_var("FOO"); }\n'
             "    fathomdb_engine::configure_runtime(Default::default());\n"
-            "    let _ = std::env::set_current_dir(\"/tmp\");\n"
-            "    unsafe { set_var(\"IMPORTED\", \"1\"); }\n"
+            '    let _ = std::env::set_current_dir("/tmp");\n'
+            '    unsafe { set_var("IMPORTED", "1"); }\n'
             "}\n",
             encoding="utf-8",
         )

@@ -882,6 +882,25 @@ def _warm_embedder(env: dict[str, str], log: Path) -> None:
 Plan = list[tuple[str, tuple[str, ...], dict[str, list[str]]]]
 
 
+MAX_LOG_FILENAME_BYTES = 200
+
+
+def _feature_log_path(
+    scratch: Path, prefix: str, name: str, features: Sequence[str]
+) -> Path:
+    """Build a scratch log path bounded well below POSIX NAME_MAX (255 bytes)."""
+
+    joined = "+".join(features) or "none"
+    candidate = f"{prefix}{name}--{joined}.log"
+    if len(candidate.encode("utf-8")) <= MAX_LOG_FILENAME_BYTES:
+        return scratch / candidate
+    digest = hashlib.sha256(joined.encode("utf-8")).hexdigest()[:12]
+    stem = f"{prefix}{name}--{joined}"
+    budget = MAX_LOG_FILENAME_BYTES - len(f"--{digest}.log")
+    clipped = stem.encode("utf-8")[: max(1, budget)].decode("utf-8", errors="ignore")
+    return scratch / f"{clipped}--{digest}.log"
+
+
 def plan_runs(
     crates: Sequence[test_targets.Crate],
     workspace: dict[str, frozenset[str]],
@@ -933,7 +952,7 @@ def plan_runs(
                     name,
                     features,
                     env,
-                    scratch / f"list-{name}--{'+'.join(features) or 'none'}.log",
+                    _feature_log_path(scratch, "list-", name, features),
                 )
                 failures.extend(listing_failures(name, failed, features))
                 cache[features] = listing
@@ -1063,7 +1082,7 @@ def run_gate(scratch: Path, write_matrix: bool = False) -> int:
         tests = sorted({test for names in chosen.values() for test in names})
         command = test_command(package, features, selectors, tests)
         label = f"{package}[{','.join(features) or 'none'}]"
-        log = scratch / f"{package}--{'+'.join(features) or 'none'}.log"
+        log = _feature_log_path(scratch, "", package, features)
         print(f"==> {label}: {len(tests)} test(s) in {sorted(chosen)}", flush=True)
         started = time.monotonic()
         with open(log, "w", encoding="utf-8") as handle:

@@ -163,6 +163,21 @@ mod parity_0839_tests;
 #[cfg(target_os = "linux")]
 mod parity_0840_tests;
 
+#[cfg(test)]
+#[path = "../tests/integration/retrieval_lifecycle_0840.rs"]
+#[cfg(target_os = "linux")]
+mod retrieval_lifecycle_0840_tests;
+
+#[cfg(test)]
+#[path = "../tests/integration/diagnostics_deep_0840.rs"]
+#[cfg(target_os = "linux")]
+mod diagnostics_deep_0840_tests;
+
+#[cfg(test)]
+#[path = "../tests/integration/workspaces_and_export_0840.rs"]
+#[cfg(target_os = "linux")]
+mod workspaces_and_export_0840_tests;
+
 #[cfg(target_os = "linux")]
 mod failure;
 

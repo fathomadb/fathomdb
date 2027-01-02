@@ -79,6 +79,12 @@ enum Request {
     },
     Investigate {
         handle: String,
+        #[serde(default)]
+        section: Option<String>,
+        #[serde(default)]
+        derived_after: Option<String>,
+        #[serde(default)]
+        dependents_after: Option<String>,
     },
     Graph {
         handle: String,
@@ -93,6 +99,72 @@ enum Request {
     },
     Associations {
         handle: String,
+        #[serde(default)]
+        derived_after: Option<String>,
+        #[serde(default)]
+        derived_limit: Option<usize>,
+    },
+    ActuationReceipts {
+        #[serde(default)]
+        after: Option<String>,
+        #[serde(default)]
+        limit: Option<usize>,
+        #[serde(default)]
+        scope: Option<String>,
+        #[serde(default)]
+        outcome: Option<String>,
+    },
+    IntegrityCheck {
+        #[serde(default)]
+        full: bool,
+        #[serde(default)]
+        scope: Option<String>,
+    },
+    DataPlaneIntegrity {
+        #[serde(default)]
+        checks: Option<Vec<String>>,
+        #[serde(default)]
+        max_work_units: Option<u32>,
+        #[serde(default)]
+        max_findings: Option<u32>,
+        #[serde(default)]
+        cursor: Option<String>,
+        #[serde(default)]
+        scope: Option<String>,
+    },
+    Distributions {
+        class: Class,
+        #[serde(default)]
+        scope: Option<String>,
+        #[serde(default)]
+        kind: Option<String>,
+        #[serde(default)]
+        property_key: Option<String>,
+        #[serde(default)]
+        max_rows: Option<usize>,
+    },
+    VectorStageCompare {
+        handle: String,
+        vector_rowid: String,
+        #[serde(default)]
+        limit: Option<usize>,
+        #[serde(default)]
+        shortlist_k: Option<usize>,
+        #[serde(default)]
+        include_projection: bool,
+    },
+    LexicalStoredHistory {
+        table: String,
+        #[serde(default)]
+        query: Option<String>,
+        #[serde(default)]
+        scope: Option<String>,
+        #[serde(default)]
+        lifecycle: Option<String>,
+        #[serde(default)]
+        after: Option<String>,
+        #[serde(default)]
+        limit: Option<usize>,
     },
     Lexical {
         route: crate::storage::lexical::Route,
@@ -105,6 +177,8 @@ enum Request {
         #[serde(default)]
         scope: Option<String>,
         limit: usize,
+        #[serde(default)]
+        collapse: Option<crate::storage::lexical::CollapseWire>,
     },
     Neighborhood {
         handle: String,
@@ -121,6 +195,18 @@ enum Request {
         property_predicates: Vec<crate::storage::predicates::PredicateWire>,
         #[serde(default)]
         use_graph_arm: bool,
+        #[serde(default)]
+        filter: crate::storage::lexical::LexicalFilter,
+        #[serde(default)]
+        view: crate::storage::lexical::LexicalView,
+        #[serde(default)]
+        collapse: Option<crate::storage::lexical::CollapseWire>,
+        #[serde(default)]
+        graph_options: Option<crate::storage::vector::GraphArmWire>,
+        #[serde(default)]
+        include_snippets: bool,
+        #[serde(default)]
+        include_hints: bool,
     },
     Metrics {
         #[serde(default)]
@@ -139,6 +225,27 @@ enum Request {
         handle: String,
         destination: String,
     },
+    WorkspaceValidate {
+        workspace: Value,
+    },
+    #[cfg(test)]
+    WorkspaceSave {
+        destination: String,
+        #[serde(default)]
+        saved_queries: Value,
+        #[serde(default)]
+        bookmarks: Value,
+    },
+    #[cfg(test)]
+    FilteredExport {
+        destination: String,
+        format: String,
+        source: crate::storage::filtered_export::FilteredExportSource,
+        #[serde(default)]
+        include_body_preview: bool,
+        #[serde(default)]
+        max_rows: Option<usize>,
+    },
     Close {},
 }
 #[derive(Deserialize)]
@@ -149,6 +256,26 @@ enum Message {
         destination: String,
     },
     ExportSink {
+        nonce: String,
+    },
+    PrepareWorkspaceSave {
+        destination: String,
+        saved_queries: Value,
+        bookmarks: Value,
+    },
+    WorkspaceSaveSink {
+        nonce: String,
+    },
+    PrepareWorkspaceLoad {
+        path: String,
+    },
+    ValidateWorkspace {
+        workspace: Value,
+    },
+    PrepareFilteredExport {
+        request: Value,
+    },
+    FilteredExportSink {
         nonce: String,
     },
     PrepareDatabaseBackup {
@@ -306,9 +433,14 @@ pub(crate) fn dispatch_result(
                 )
                 .map_err(crate::failure::Failure::read)
         }
-        Request::Investigate { handle } => {
-            reader.investigate(&handle).map_err(crate::failure::Failure::read)
-        }
+        Request::Investigate { handle, section, derived_after, dependents_after } => reader
+            .investigate_with_options(
+                &handle,
+                section.as_deref(),
+                derived_after.as_deref(),
+                dependents_after.as_deref(),
+            )
+            .map_err(crate::failure::Failure::read),
         Request::Graph {
             handle,
             direction,
@@ -327,19 +459,81 @@ pub(crate) fn dispatch_result(
                 .graph_as_of(&handle, direction, kind, depth, expanded, as_of)
                 .map_err(crate::failure::Failure::read)
         }
-        Request::Associations { handle } => {
-            reader.associations(&handle).map_err(crate::failure::Failure::read)
+        Request::Associations { handle, derived_after, derived_limit } => reader
+            .associations_with_options(&handle, derived_after.as_deref(), derived_limit)
+            .map_err(crate::failure::Failure::read),
+        Request::ActuationReceipts { after, limit, scope, outcome } => reader
+            .actuation_receipts(after.as_deref(), limit, scope.as_deref(), outcome.as_deref())
+            .map_err(crate::failure::Failure::read),
+        Request::IntegrityCheck { full, scope } => {
+            reader.integrity_check(full, scope.as_deref()).map_err(crate::failure::Failure::read)
         }
-        Request::Lexical { route, query, property, filter, view, scope, limit } => reader
-            .lexical_result(crate::storage::lexical::Query {
-                route,
-                query,
-                property,
-                filter,
-                view,
-                scope,
+        Request::DataPlaneIntegrity { checks, max_work_units, max_findings, cursor, scope } => {
+            reader
+                .data_plane_integrity(
+                    checks,
+                    max_work_units,
+                    max_findings,
+                    cursor.as_deref(),
+                    scope.as_deref(),
+                )
+                .map_err(crate::failure::Failure::read)
+        }
+        Request::Distributions { class, scope, kind, property_key, max_rows } => reader
+            .distributions(
+                class,
+                scope.as_deref(),
+                kind.as_deref(),
+                property_key.as_deref(),
+                max_rows,
+            )
+            .map_err(crate::failure::Failure::read),
+        Request::VectorStageCompare {
+            handle,
+            vector_rowid,
+            limit,
+            shortlist_k,
+            include_projection,
+        } => reader
+            .vector_stage_compare(
+                &handle,
+                vector_rowid.parse().map_err(|_| crate::failure::Failure::read("invalid_range"))?,
                 limit,
-            }),
+                shortlist_k,
+                include_projection,
+            )
+            .map_err(crate::failure::Failure::read),
+        Request::LexicalStoredHistory { table, query, scope, lifecycle, after, limit } => {
+            let after_val = match after {
+                Some(ref s) => {
+                    s.parse::<i64>().map_err(|_| crate::failure::Failure::read("invalid_range"))?
+                }
+                None => 0,
+            };
+            reader
+                .lexical_stored_history(
+                    &table,
+                    query.as_deref(),
+                    scope.as_deref(),
+                    lifecycle.as_deref(),
+                    after_val,
+                    limit,
+                )
+                .map_err(crate::failure::Failure::read)
+        }
+        Request::Lexical { route, query, property, filter, view, scope, limit, collapse } => reader
+            .lexical_result_with_collapse(
+                crate::storage::lexical::Query {
+                    route,
+                    query,
+                    property,
+                    filter,
+                    view,
+                    scope,
+                    limit,
+                },
+                collapse,
+            ),
         Request::Neighborhood { handle, vector_rowid, after, limit } => reader
             .neighborhood(
                 &handle,
@@ -348,8 +542,31 @@ pub(crate) fn dispatch_result(
                 limit,
             )
             .map_err(crate::failure::Failure::read),
-        Request::Serving { query, limit, scope, property_predicates, use_graph_arm } => reader
-            .serving_result(&query, limit, scope.as_deref(), &property_predicates, use_graph_arm),
+        Request::Serving {
+            query,
+            limit,
+            scope,
+            property_predicates,
+            use_graph_arm,
+            filter,
+            view,
+            collapse,
+            graph_options,
+            include_snippets,
+            include_hints,
+        } => reader.serving_result(crate::storage::vector::ServingOptions {
+            query: &query,
+            limit,
+            scope: scope.as_deref(),
+            property_predicates: &property_predicates,
+            use_graph_arm,
+            filter,
+            view,
+            collapse,
+            graph_options,
+            include_snippets,
+            include_hints,
+        }),
         Request::Metrics { scope } => {
             reader.metrics(scope.as_deref()).map_err(crate::failure::Failure::read)
         }
@@ -367,6 +584,37 @@ pub(crate) fn dispatch_result(
         Request::Export { handle, destination } => reader
             .export_to(&handle, Path::new(&destination))
             .map_err(crate::failure::Failure::read),
+        Request::WorkspaceValidate { workspace } => reader.workspace_validate(workspace),
+        #[cfg(test)]
+        Request::WorkspaceSave { destination, saved_queries, bookmarks } => {
+            let queries: Vec<crate::storage::workspace::SavedQueryV1> = if saved_queries.is_null() {
+                Vec::new()
+            } else {
+                serde_json::from_value(saved_queries)
+                    .map_err(|_| crate::failure::Failure::read("invalid_workspace"))?
+            };
+            let bm: Vec<crate::storage::workspace::BookmarkSaveInput> = if bookmarks.is_null() {
+                Vec::new()
+            } else {
+                serde_json::from_value(bookmarks)
+                    .map_err(|_| crate::failure::Failure::read("invalid_workspace"))?
+            };
+            reader
+                .workspace_save_direct(&destination, queries, bm)
+                .map_err(crate::failure::Failure::read)
+        }
+        #[cfg(test)]
+        Request::FilteredExport { destination, format, source, include_body_preview, max_rows } => {
+            reader
+                .filtered_export_direct(crate::storage::filtered_export::FilteredExportRequest {
+                    destination,
+                    format,
+                    source,
+                    include_body_preview,
+                    max_rows,
+                })
+                .map_err(crate::failure::Failure::read)
+        }
         Request::Close {} => Err(crate::failure::Failure::read("close_required")),
     }
 }
@@ -447,7 +695,8 @@ pub(crate) fn run() -> Result<(), &'static str> {
             Err(failure.error)
         }
         Ok(mut session) => {
-            session.private_root = work.parent().map(std::path::Path::to_path_buf);
+            session.private_root =
+                work.parent().map(|p| p.canonicalize().unwrap_or_else(|_| p.to_path_buf()));
             session.source_cache = source_cache;
             session.source_cache_hint =
                 initial.model_cache.as_deref().map(std::path::PathBuf::from);
@@ -456,32 +705,47 @@ pub(crate) fn run() -> Result<(), &'static str> {
                 &mut stream,
                 &json!({"status":"complete","attachment":reader.attachment,"composition":if reader.session.cached_cpu{"sealed-cache-cpu-v1"}else{"cleared-env-v2"}}),
             )?;
+            enum PendingSink {
+                RetainedExport {
+                    nonce: String,
+                    handle: String,
+                    destination: String,
+                },
+                WorkspaceSave {
+                    nonce: String,
+                    prepared: crate::storage::workspace::PreparedWorkspaceSave,
+                },
+                FilteredExport {
+                    nonce: String,
+                    prepared: Box<crate::storage::filtered_export::PreparedFilteredExport>,
+                },
+            }
             #[cfg(feature = "fixture-control")]
             let mut pause = None;
-            let mut pending_export: Option<(String, String, String)> = None;
+            let mut pending_sink: Option<PendingSink> = None;
             loop {
                 let message: Message =
                     serde_json::from_value(receive(&mut stream)?).map_err(|_| "invalid_frame")?;
                 let request = match message {
                     Message::Read { request } => {
-                        pending_export = None;
+                        pending_sink = None;
                         request
                     }
                     Message::PrepareExport { handle, destination } => {
-                        pending_export = None;
+                        pending_sink = None;
                         let response =
                             match reader.authorize_export(&handle, Path::new(&destination)) {
                                 Ok(mut response) => {
                                     let nonce = crate::storage::nonce();
                                     response["nonce"] = json!(nonce);
-                                    pending_export = Some((
+                                    pending_sink = Some(PendingSink::RetainedExport {
                                         nonce,
                                         handle,
-                                        response["destination"]
+                                        destination: response["destination"]
                                             .as_str()
                                             .ok_or("invalid_destination")?
                                             .to_string(),
-                                    ));
+                                    });
                                     response
                                 }
                                 Err(code) => crate::failure::Failure::read(code).json(),
@@ -491,8 +755,12 @@ pub(crate) fn run() -> Result<(), &'static str> {
                     }
                     Message::ExportSink { nonce } => {
                         let file = crate::process::receive_fd(&stream)?;
-                        let response = match pending_export.take() {
-                            Some((expected, handle, destination)) if nonce == expected => reader
+                        let response = match pending_sink.take() {
+                            Some(PendingSink::RetainedExport {
+                                nonce: expected,
+                                handle,
+                                destination,
+                            }) if nonce == expected => reader
                                 .export_to_sink(&handle, Path::new(&destination), Some(file))
                                 .unwrap_or_else(|code| crate::failure::Failure::read(code).json()),
                             _ => crate::failure::Failure::read("invalid_sink").json(),
@@ -500,8 +768,106 @@ pub(crate) fn run() -> Result<(), &'static str> {
                         send(&mut stream, &response)?;
                         continue;
                     }
+                    Message::PrepareWorkspaceSave { destination, saved_queries, bookmarks } => {
+                        pending_sink = None;
+                        let response = (|| -> Result<Value, &'static str> {
+                            let queries: Vec<crate::storage::workspace::SavedQueryV1> =
+                                serde_json::from_value(saved_queries)
+                                    .map_err(|_| "invalid_workspace")?;
+                            let bm: Vec<crate::storage::workspace::BookmarkSaveInput> =
+                                serde_json::from_value(bookmarks)
+                                    .map_err(|_| "invalid_workspace")?;
+                            let prepared =
+                                reader.prepare_workspace_save(&destination, queries, bm)?;
+                            let nonce = crate::storage::nonce();
+                            let reply = json!({
+                                "status": "complete",
+                                "destination": prepared.destination,
+                                "parent_device": prepared.parent_device.to_string(),
+                                "parent_inode": prepared.parent_inode.to_string(),
+                                "nonce": nonce,
+                            });
+                            pending_sink = Some(PendingSink::WorkspaceSave { nonce, prepared });
+                            Ok(reply)
+                        })()
+                        .unwrap_or_else(|code| crate::failure::Failure::read(code).json());
+                        send(&mut stream, &response)?;
+                        continue;
+                    }
+                    Message::WorkspaceSaveSink { nonce } => {
+                        let file = crate::process::receive_fd(&stream)?;
+                        let response = match pending_sink.take() {
+                            Some(PendingSink::WorkspaceSave { nonce: expected, prepared })
+                                if nonce == expected =>
+                            {
+                                reader.workspace_save_to_sink(prepared, file).unwrap_or_else(
+                                    |code| crate::failure::Failure::read(code).json(),
+                                )
+                            }
+                            _ => crate::failure::Failure::read("invalid_sink").json(),
+                        };
+                        send(&mut stream, &response)?;
+                        continue;
+                    }
+                    Message::PrepareWorkspaceLoad { path } => {
+                        pending_sink = None;
+                        let response = reader
+                            .prepare_workspace_load(&path)
+                            .unwrap_or_else(|code| crate::failure::Failure::read(code).json());
+                        send(&mut stream, &response)?;
+                        continue;
+                    }
+                    Message::ValidateWorkspace { workspace } => {
+                        pending_sink = None;
+                        let response = match reader.workspace_validate(workspace) {
+                            Ok(value) => value,
+                            Err(failure) => failure.json(),
+                        };
+                        send(&mut stream, &response)?;
+                        continue;
+                    }
+                    Message::PrepareFilteredExport { request } => {
+                        pending_sink = None;
+                        let response = (|| -> Result<Value, &'static str> {
+                            let parsed: crate::storage::filtered_export::FilteredExportRequest =
+                                serde_json::from_value(request)
+                                    .map_err(|_| "unsupported_operation")?;
+                            let prepared = reader.prepare_filtered_export(parsed)?;
+                            let nonce = crate::storage::nonce();
+                            let reply = json!({
+                                "status": "complete",
+                                "destination": prepared.destination,
+                                "parent_device": prepared.parent_device.to_string(),
+                                "parent_inode": prepared.parent_inode.to_string(),
+                                "nonce": nonce,
+                            });
+                            pending_sink = Some(PendingSink::FilteredExport {
+                                nonce,
+                                prepared: Box::new(prepared),
+                            });
+                            Ok(reply)
+                        })()
+                        .unwrap_or_else(|code| crate::failure::Failure::read(code).json());
+                        send(&mut stream, &response)?;
+                        continue;
+                    }
+                    Message::FilteredExportSink { nonce } => {
+                        let file = crate::process::receive_fd(&stream)?;
+                        let response = match pending_sink.take() {
+                            Some(PendingSink::FilteredExport { nonce: expected, prepared })
+                                if nonce == expected =>
+                            {
+                                reader.filtered_export_to_sink(*prepared, file).unwrap_or_else(
+                                    |code| crate::failure::Failure::read(code).json(),
+                                )
+                            }
+                            _ => crate::failure::Failure::read("invalid_sink").json(),
+                        };
+                        send(&mut stream, &response)?;
+                        continue;
+                    }
                     Message::PrepareDatabaseBackup { destination } => {
-                        pending_export = None;
+                        pending_sink = None;
                         let response = reader
                             .prepare_database_backup(&destination)
                             .unwrap_or_else(|code| crate::failure::Failure::read(code).json());
@@ -514,7 +880,7 @@ pub(crate) fn run() -> Result<(), &'static str> {
                         include_vectors,
                         include_audit,
                     } => {
-                        pending_export = None;
+                        pending_sink = None;
                         let response = reader
                             .prepare_database_export(
                                 &destination,
@@ -527,7 +893,7 @@ pub(crate) fn run() -> Result<(), &'static str> {
                         continue;
                     }
                     Message::ResumeEngine {} => {
-                        pending_export = None;
+                        pending_sink = None;
                         let response = reader
                             .resume_engine()
                             .unwrap_or_else(|code| crate::failure::Failure::read(code).json());
@@ -536,6 +902,7 @@ pub(crate) fn run() -> Result<(), &'static str> {
                     }
                     #[cfg(feature = "fixture-control")]
                     Message::Fixture { control } => {
+                        pending_sink = None;
                         let response = fixture(&mut reader, &mut pause, control)
                             .unwrap_or_else(|code| crate::failure::Failure::read(code).json());
                         send(&mut stream, &response)?;

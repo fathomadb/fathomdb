@@ -754,7 +754,34 @@ impl Reader {
             revision_rowid: Some(revision_rowid),
         }))
     }
+    #[allow(dead_code)]
     pub(crate) fn investigate(&mut self, handle: &str) -> Result<Value, &'static str> {
+        self.investigate_with_options(handle, None, None, None)
+    }
+    pub(crate) fn investigate_with_options(
+        &mut self,
+        handle: &str,
+        section: Option<&str>,
+        derived_after: Option<&str>,
+        dependents_after: Option<&str>,
+    ) -> Result<Value, &'static str> {
+        let mode = match section {
+            None | Some("all") => "all",
+            Some("recorded_derived") => "recorded_derived",
+            Some("registered_dependency_to_dependents") => "registered_dependency_to_dependents",
+            Some(_) => return Err("invalid_range"),
+        };
+        if derived_after.is_some() && section != Some("recorded_derived") {
+            return Err("invalid_range");
+        }
+        if dependents_after.is_some() && section != Some("registered_dependency_to_dependents") {
+            return Err("invalid_range");
+        }
+        for after in [derived_after, dependents_after].into_iter().flatten() {
+            if after.is_empty() || after.len() > 65536 || after.contains('\0') {
+                return Err("invalid_range");
+            }
+        }
         let root = self.handles.get(handle).cloned().ok_or("reference_expired")?;
         if !root.class.canonical() {
             return Err("unsupported_constraint");
@@ -779,26 +806,34 @@ impl Reader {
         let mut revisions = vec![];
         let mut links = vec![];
         let root_scope = Self::graph_text(&c, &root, "scope")?.unwrap_or_default();
-        let id = Self::graph_text(&c, &root, "logical_id")?;
-        let mut history_complete;
-        if let Some(id) = id {
-            let (candidates, complete) =
-                Self::graph_scan(&c, root.class, &root_scope, &BTreeSet::from([id]), &mut budget)?;
-            history_complete = complete;
-            for locator in candidates {
-                if let Some(target) = self.graph_record(&c, &locator, &mut budget)? {
-                    if !budget.include(&target, revisions.len() + links.len()) {
+        let mut history_complete = false;
+        if mode == "all" {
+            let id = Self::graph_text(&c, &root, "logical_id")?;
+            if let Some(id) = id {
+                let (candidates, complete) = Self::graph_scan(
+                    &c,
+                    root.class,
+                    &root_scope,
+                    &BTreeSet::from([id]),
+                    &mut budget,
+                )?;
+                history_complete = complete;
+                for locator in candidates {
+                    if let Some(target) = self.graph_record(&c, &locator, &mut budget)? {
+                        if !budget.include(&target, revisions.len() + links.len()) {
+                            history_complete = false;
+                            break;
+                        }
+                        revisions.push(target);
+                    } else {
                         history_complete = false;
-                        break;
                     }
-                    revisions.push(target);
-                } else {
-                    history_complete = false;
                 }
             }
-        } else {
-            history_complete = false;
         }
+        let mut derived_continuation: Option<String> = None;
+        let mut dependents_continuation: Option<String> = None;
+        let mut oversized_reason = false;
         if let Some(revision_rowid) = root.revision_rowid {
             let (revision, scope): (String, String) = c
                 .query_row(
@@ -807,131 +842,297 @@ impl Reader {
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .map_err(|_| "budget_exhausted")?;
-            for (kind,sql) in [
-                ("recorded_source","SELECT source_revision_id, NULL, NULL, locator_kind, start_byte, end_byte, hash_algorithm, hash_digest FROM _fathomdb_source_links WHERE scope=?1 AND artifact_revision_id=?2 AND source_revision_id!=artifact_revision_id LIMIT ?3"),
-                ("recorded_derived","SELECT artifact_revision_id, NULL, NULL, locator_kind, start_byte, end_byte, hash_algorithm, hash_digest FROM _fathomdb_source_links INDEXED BY _fathomdb_source_links_source_derived_idx WHERE scope=?1 AND source_revision_id=?2 AND artifact_revision_id!=source_revision_id ORDER BY artifact_revision_id LIMIT ?3"),
-                ("registered_dependency_to_source","SELECT l.source_revision_id, d.dependency_id, d.registered_dependency_generation, l.locator_kind, l.start_byte,l.end_byte,l.hash_algorithm,l.hash_digest FROM _fathomdb_source_dependencies d JOIN _fathomdb_source_links l ON l.scope=d.scope AND l.artifact_revision_id=d.derived_revision_id WHERE d.scope=?1 AND d.derived_revision_id=?2 LIMIT ?3"),
-                ("registered_dependency_to_dependents","SELECT l.artifact_revision_id, d.dependency_id, d.registered_dependency_generation, l.locator_kind,l.start_byte,l.end_byte,l.hash_algorithm,l.hash_digest FROM _fathomdb_source_links l INDEXED BY _fathomdb_source_links_source_derived_idx JOIN _fathomdb_source_dependencies d ON d.scope=l.scope AND d.derived_revision_id=l.artifact_revision_id WHERE l.scope=?1 AND l.source_revision_id=?2 ORDER BY l.artifact_revision_id LIMIT ?3"),
-            ]{
-                let (columns,from)=sql.strip_prefix("SELECT ").unwrap().split_once(" FROM ").unwrap();
-                let columns=columns.split(',').map(str::trim).collect::<Vec<_>>();
-                let sql=format!("SELECT CASE WHEN octet_length({target})<=65536 THEN {target} END,substr({dep},1,4096),{generation},{locator},{start},{end},{algorithm},substr({digest},1,4096),octet_length({dep}) FROM {from}",target=columns[0],dep=columns[1],generation=columns[2],locator=columns[3],start=columns[4],end=columns[5],algorithm=columns[6],digest=columns[7]);
-                let mut statement=c.prepare(&sql).map_err(|_|"storage")?;
-                let mut rows=statement.query(params![scope,revision,budget.work]).map_err(|_|"storage")?;
-                while let Some(row)=rows.next().map_err(|_|"budget_exhausted")?{
-                    if !budget.charge(){break;}
-                    budget.incident+=1;
-                    let target_revision:Option<String>=row.get(0).map_err(|_|"storage")?;
-                    let mut target=None;
-                    if let Some(revision)=target_revision.as_deref(){if let Some(locator)=Self::revision_locator(&c,&scope,revision)?{target=self.graph_record(&c,&locator,&mut budget)?;}}
-                    let metadata=if target.is_some(){json!({"dependency_id":row.get::<_,Option<String>>(1).map_err(|_|"storage")?,"registered_generation":row.get::<_,Option<i64>>(2).map_err(|_|"storage")?.map(|n|n.to_string()),"locator_kind":row.get::<_,String>(3).map_err(|_|"storage")?,"start_byte":row.get::<_,Option<i64>>(4).map_err(|_|"storage")?.map(|n|n.to_string()),"end_byte":row.get::<_,Option<i64>>(5).map_err(|_|"storage")?.map(|n|n.to_string()),"hash_algorithm":row.get::<_,String>(6).map_err(|_|"storage")?,"hash_digest":row.get::<_,String>(7).map_err(|_|"storage")?,"dependency_id_bytes":row.get::<_,Option<usize>>(8).map_err(|_|"storage")?})}else{Value::Null};
-                    let link=json!({"kind":kind,"resolution":if target.is_some(){"exact_revision"}else{"unavailable_or_withheld"},"target":target,"metadata":metadata});
-                    if !budget.include(&link,revisions.len()+links.len()){break;}
-                    links.push(link);
+            let all_queries: Vec<(&str, &str, Option<&str>)> = match mode {
+                "recorded_derived" => vec![(
+                    "recorded_derived",
+                    if derived_after.is_some() {
+                        "SELECT artifact_revision_id, NULL, NULL, locator_kind, start_byte, end_byte, hash_algorithm, hash_digest FROM _fathomdb_source_links INDEXED BY _fathomdb_source_links_source_derived_idx WHERE scope=?1 AND source_revision_id=?2 AND artifact_revision_id!=source_revision_id AND artifact_revision_id>?3 ORDER BY artifact_revision_id LIMIT ?4"
+                    } else {
+                        "SELECT artifact_revision_id, NULL, NULL, locator_kind, start_byte, end_byte, hash_algorithm, hash_digest FROM _fathomdb_source_links INDEXED BY _fathomdb_source_links_source_derived_idx WHERE scope=?1 AND source_revision_id=?2 AND artifact_revision_id!=source_revision_id ORDER BY artifact_revision_id LIMIT ?3"
+                    },
+                    derived_after,
+                )],
+                "registered_dependency_to_dependents" => vec![(
+                    "registered_dependency_to_dependents",
+                    if dependents_after.is_some() {
+                        "SELECT l.artifact_revision_id, d.dependency_id, d.registered_dependency_generation, l.locator_kind,l.start_byte,l.end_byte,l.hash_algorithm,l.hash_digest FROM _fathomdb_source_links l INDEXED BY _fathomdb_source_links_source_derived_idx JOIN _fathomdb_source_dependencies d ON d.scope=l.scope AND d.derived_revision_id=l.artifact_revision_id WHERE l.scope=?1 AND l.source_revision_id=?2 AND l.artifact_revision_id>?3 ORDER BY l.artifact_revision_id LIMIT ?4"
+                    } else {
+                        "SELECT l.artifact_revision_id, d.dependency_id, d.registered_dependency_generation, l.locator_kind,l.start_byte,l.end_byte,l.hash_algorithm,l.hash_digest FROM _fathomdb_source_links l INDEXED BY _fathomdb_source_links_source_derived_idx JOIN _fathomdb_source_dependencies d ON d.scope=l.scope AND d.derived_revision_id=l.artifact_revision_id WHERE l.scope=?1 AND l.source_revision_id=?2 ORDER BY l.artifact_revision_id LIMIT ?3"
+                    },
+                    dependents_after,
+                )],
+                _ => vec![
+                    (
+                        "recorded_source",
+                        "SELECT source_revision_id, NULL, NULL, locator_kind, start_byte, end_byte, hash_algorithm, hash_digest FROM _fathomdb_source_links WHERE scope=?1 AND artifact_revision_id=?2 AND source_revision_id!=artifact_revision_id LIMIT ?3",
+                        None,
+                    ),
+                    (
+                        "recorded_derived",
+                        "SELECT artifact_revision_id, NULL, NULL, locator_kind, start_byte, end_byte, hash_algorithm, hash_digest FROM _fathomdb_source_links INDEXED BY _fathomdb_source_links_source_derived_idx WHERE scope=?1 AND source_revision_id=?2 AND artifact_revision_id!=source_revision_id ORDER BY artifact_revision_id LIMIT ?3",
+                        None,
+                    ),
+                    (
+                        "registered_dependency_to_source",
+                        "SELECT l.source_revision_id, d.dependency_id, d.registered_dependency_generation, l.locator_kind, l.start_byte,l.end_byte,l.hash_algorithm,l.hash_digest FROM _fathomdb_source_dependencies d JOIN _fathomdb_source_links l ON l.scope=d.scope AND l.artifact_revision_id=d.derived_revision_id WHERE d.scope=?1 AND d.derived_revision_id=?2 LIMIT ?3",
+                        None,
+                    ),
+                    (
+                        "registered_dependency_to_dependents",
+                        "SELECT l.artifact_revision_id, d.dependency_id, d.registered_dependency_generation, l.locator_kind,l.start_byte,l.end_byte,l.hash_algorithm,l.hash_digest FROM _fathomdb_source_links l INDEXED BY _fathomdb_source_links_source_derived_idx JOIN _fathomdb_source_dependencies d ON d.scope=l.scope AND d.derived_revision_id=l.artifact_revision_id WHERE l.scope=?1 AND l.source_revision_id=?2 ORDER BY l.artifact_revision_id LIMIT ?3",
+                        None,
+                    ),
+                ],
+            };
+            for (kind, sql, after_cursor) in all_queries {
+                let is_paginated_section =
+                    matches!(kind, "recorded_derived" | "registered_dependency_to_dependents");
+                let (columns, from) =
+                    sql.strip_prefix("SELECT ").unwrap().split_once(" FROM ").unwrap();
+                let columns = columns.split(',').map(str::trim).collect::<Vec<_>>();
+                let sql = format!(
+                    "SELECT CASE WHEN octet_length({target})<=65536 THEN {target} END,substr({dep},1,4096),{generation},{locator},{start},{end},{algorithm},substr({digest},1,4096),octet_length({dep}) FROM {from}",
+                    target = columns[0],
+                    dep = columns[1],
+                    generation = columns[2],
+                    locator = columns[3],
+                    start = columns[4],
+                    end = columns[5],
+                    algorithm = columns[6],
+                    digest = columns[7]
+                );
+                let query_limit = budget.work.max(1);
+                let mut statement = c.prepare(&sql).map_err(|_| "storage")?;
+                let mut rows = if let Some(after) = after_cursor {
+                    statement.query(params![scope, revision, after, query_limit])
+                } else {
+                    statement.query(params![scope, revision, query_limit])
                 }
-                if budget.work==0 || revisions.len()+links.len()>=200 {budget.partial=true;break;}
+                .map_err(|_| "storage")?;
+                let mut last_processed: Option<String> = None;
+                let mut section_truncated = false;
+                let mut section_oversized = false;
+                let mut rows_seen = 0usize;
+                while let Some(row) = rows.next().map_err(|_| "budget_exhausted")? {
+                    rows_seen += 1;
+                    if revisions.len() + links.len() >= 200 {
+                        section_truncated = true;
+                        budget.partial = true;
+                        break;
+                    }
+                    if !budget.charge() {
+                        section_truncated = true;
+                        break;
+                    }
+                    budget.incident += 1;
+                    let target_revision: Option<String> = row.get(0).map_err(|_| "storage")?;
+                    if is_paginated_section && target_revision.is_none() {
+                        section_oversized = true;
+                        oversized_reason = true;
+                        section_truncated = true;
+                        budget.partial = true;
+                        break;
+                    }
+                    let mut target = None;
+                    let mut record_truncated = false;
+                    if let Some(rev) = target_revision.as_deref() {
+                        if let Some(locator) = Self::revision_locator(&c, &scope, rev)? {
+                            target = self.graph_record_checked(
+                                &c,
+                                &locator,
+                                &mut budget,
+                                &mut record_truncated,
+                            )?;
+                        }
+                    }
+                    if record_truncated {
+                        section_truncated = true;
+                        budget.partial = true;
+                        break;
+                    }
+                    let metadata = if target.is_some() {
+                        json!({"dependency_id":row.get::<_,Option<String>>(1).map_err(|_|"storage")?,"registered_generation":row.get::<_,Option<i64>>(2).map_err(|_|"storage")?.map(|n|n.to_string()),"locator_kind":row.get::<_,String>(3).map_err(|_|"storage")?,"start_byte":row.get::<_,Option<i64>>(4).map_err(|_|"storage")?.map(|n|n.to_string()),"end_byte":row.get::<_,Option<i64>>(5).map_err(|_|"storage")?.map(|n|n.to_string()),"hash_algorithm":row.get::<_,String>(6).map_err(|_|"storage")?,"hash_digest":row.get::<_,String>(7).map_err(|_|"storage")?,"dependency_id_bytes":row.get::<_,Option<usize>>(8).map_err(|_|"storage")?})
+                    } else {
+                        Value::Null
+                    };
+                    let link = json!({"kind":kind,"resolution":if target.is_some(){"exact_revision"}else{"unavailable_or_withheld"},"target":target,"metadata":metadata});
+                    if !budget.include(&link, revisions.len() + links.len()) {
+                        section_truncated = true;
+                        break;
+                    }
+                    links.push(link);
+                    if is_paginated_section {
+                        last_processed = target_revision;
+                    }
+                }
+                if !section_truncated && rows_seen == query_limit {
+                    section_truncated = true;
+                    budget.partial = true;
+                }
+                if section_truncated && !section_oversized {
+                    match kind {
+                        "recorded_derived" => derived_continuation = last_processed,
+                        "registered_dependency_to_dependents" => {
+                            dependents_continuation = last_processed
+                        }
+                        _ => {}
+                    }
+                }
+                if mode == "all" && (budget.work == 0 || revisions.len() + links.len() >= 200) {
+                    budget.partial = true;
+                    break;
+                }
             }
         }
+        let reason = if oversized_reason {
+            Some("oversized_artifact_revision_id")
+        } else if budget.partial {
+            Some("item_or_work_or_byte_cap")
+        } else {
+            None
+        };
         Ok(
-            json!({"status":if budget.partial{"partial"}else{"complete"},"record":record,"revisions":revisions,"links":links,"context":Self::finished(context),"scope":{"route":"retained_history_recorded_links","history_complete":history_complete,"revision_order":"retained_write_cursor; not_a_proven_causal_successor_chain","examined_links":budget.incident,"work_units":1000-budget.work,"examined_canonical_rows":budget.scanned,"item_cap":200,"work_cap":1000,"retrieval_absence_cause":"undetermined","policy":self.session.policy}}),
+            json!({"status":if budget.partial{"partial"}else{"complete"},"record":record,"revisions":revisions,"links":links,"context":Self::finished(context),"scope":{"route":"retained_history_recorded_links","section":mode,"history_complete":history_complete,"revision_order":"retained_write_cursor; not_a_proven_causal_successor_chain","examined_links":budget.incident,"work_units":1000-budget.work,"examined_canonical_rows":budget.scanned,"item_cap":200,"work_cap":1000,"derived_continuation":derived_continuation,"dependents_continuation":dependents_continuation,"reason":reason,"retrieval_absence_cause":"undetermined","policy":self.session.policy}}),
         )
     }
 }
 
+pub(crate) const GRAPH_ADMISSION_NODES_SQL: &str = "\
+    SELECT COUNT(*), \
+           COALESCE(SUM(payload_bytes + meta_bytes + 640), 0), \
+           COALESCE(MAX(payload_bytes), 0), \
+           COALESCE(MAX(source_body_bytes), 0), \
+           COALESCE(MAX(meta_bytes), 0) \
+    FROM ( \
+        SELECT (b + p) AS payload_bytes, \
+               (k + l + s) AS meta_bytes, \
+               CASE WHEN is_source THEN b ELSE 0 END AS source_body_bytes \
+        FROM ( \
+            SELECT COALESCE(octet_length(body),0) AS b, \
+                   COALESCE(octet_length(properties),0) AS p, \
+                   COALESCE(octet_length(kind),0) AS k, \
+                   COALESCE(octet_length(logical_id),0) AS l, \
+                   COALESCE(octet_length(source_id),0) AS s, \
+                   EXISTS(SELECT 1 FROM _fathomdb_artifact_revisions a WHERE a.scope=canonical_nodes.scope AND a.artifact_class='node' AND a.write_cursor=canonical_nodes.write_cursor AND a.artifact_role='canonical_source') AS is_source \
+            FROM canonical_nodes \
+        ) \
+    )";
+
 impl Reader {
     fn graph_admission(&mut self) -> Result<Value, &'static str> {
-        let c = self.session.connection()?;
+        use crate::admission::{decode_sql_aggregate_u64, map_admission_query_err};
+        const BASE_RESERVE: u64 = 32 * 1024 * 1024;
+        const BYTE_CAP: u64 = 64 * 1024 * 1024;
+
+        let c = self.session.admission_connection()?;
         let context = self.context(&c)?;
-        let deadline = std::time::Instant::now() + WORK_TIME;
-        let mut count = 0u64;
-        let mut total = 0u64;
-        let mut node_max = 0u64;
-        let mut edge_max = 0u64;
-        let mut source_max = 0u64;
-        let mut key_max = 0u64;
-        for (table, columns) in [
-            ("canonical_nodes", &["body", "properties", "kind", "logical_id", "source_id"][..]),
-            (
-                "canonical_edges",
-                &[
-                    "body",
-                    "properties",
-                    "kind",
-                    "logical_id",
-                    "source_id",
-                    "from_id",
-                    "to_id",
-                    "extractor_model_id",
-                ][..],
-            ),
-            (
-                "_fathomdb_artifact_revisions",
-                &["revision_id", "artifact_class", "artifact_role", "completeness"][..],
-            ),
-            (
-                "_fathomdb_source_links",
-                &[
-                    "artifact_revision_id",
-                    "source_id",
-                    "source_version_id",
-                    "source_revision_id",
-                    "locator_kind",
-                    "hash_algorithm",
-                    "hash_digest",
-                ][..],
-            ),
-        ] {
-            let lengths = columns
-                .iter()
-                .map(|v| format!("COALESCE(octet_length({v}),0)"))
-                .collect::<Vec<_>>()
-                .join(",");
-            let source = if table == "canonical_nodes" {
-                ",EXISTS(SELECT 1 FROM _fathomdb_artifact_revisions a WHERE a.scope=canonical_nodes.scope AND a.artifact_class='node' AND a.write_cursor=canonical_nodes.write_cursor AND a.artifact_role='canonical_source')"
-            } else {
-                ""
-            };
-            let mut statement = c
-                .prepare(&format!("SELECT {lengths}{source} FROM {table} LIMIT 100001"))
-                .map_err(|_| "storage")?;
-            let mut rows = statement.query([]).map_err(|_| "storage")?;
-            while let Some(row) = rows.next().map_err(|_| "budget_exhausted")? {
-                count += 1;
-                if count > 100000 || std::time::Instant::now() >= deadline {
-                    return Err("budget_exhausted");
-                }
-                let mut metadata = 0u64;
-                let mut node_payload = 0u64;
-                let mut edge_payload = 0u64;
-                for index in 0..columns.len() {
-                    let n: u64 = row.get(index).map_err(|_| "storage")?;
-                    total = total.checked_add(n + 128).ok_or("budget_exhausted")?;
-                    if (index == 0 || index == 1) && table == "canonical_nodes" {
-                        node_payload = node_payload.checked_add(n).ok_or("budget_exhausted")?;
-                        if index == 0 && row.get::<_, bool>(columns.len()).map_err(|_| "storage")? {
-                            source_max = source_max.max(n);
-                        }
-                    } else if (index == 0 || index == 1) && table == "canonical_edges" {
-                        edge_payload = edge_payload.checked_add(n).ok_or("budget_exhausted")?;
-                    } else {
-                        metadata = metadata.checked_add(n).ok_or("budget_exhausted")?;
-                    }
-                }
-                node_max = node_max.max(node_payload);
-                edge_max = edge_max.max(edge_payload);
-                key_max = key_max.max(metadata);
-                if total > 32 * 1024 * 1024 {
-                    return Err("budget_exhausted");
-                }
-            }
-        }
-        let charged =
-            32 * 1024 * 1024 + node_max * 50 + edge_max * 50 + source_max * 100 + key_max * 1000;
-        if charged > 64 * 1024 * 1024 {
+
+        let (node_rows, node_bytes, node_max, source_max, node_key_max) = c
+            .query_row(GRAPH_ADMISSION_NODES_SQL, [], |row| {
+                Ok((|| -> Result<_, &'static str> {
+                    Ok((
+                        decode_sql_aggregate_u64(row, 0)?,
+                        decode_sql_aggregate_u64(row, 1)?,
+                        decode_sql_aggregate_u64(row, 2)?,
+                        decode_sql_aggregate_u64(row, 3)?,
+                        decode_sql_aggregate_u64(row, 4)?,
+                    ))
+                })())
+            })
+            .map_err(map_admission_query_err)??;
+
+        let (edge_rows, edge_bytes, edge_max, edge_key_max) = c
+            .query_row(
+                "SELECT COUNT(*), \
+                        COALESCE(SUM(payload_bytes + meta_bytes + 1024), 0), \
+                        COALESCE(MAX(payload_bytes), 0), \
+                        COALESCE(MAX(meta_bytes), 0) \
+                 FROM ( \
+                     SELECT (COALESCE(octet_length(body),0) + COALESCE(octet_length(properties),0)) AS payload_bytes, \
+                            (COALESCE(octet_length(kind),0) + COALESCE(octet_length(logical_id),0) + COALESCE(octet_length(source_id),0) + COALESCE(octet_length(from_id),0) + COALESCE(octet_length(to_id),0) + COALESCE(octet_length(extractor_model_id),0)) AS meta_bytes \
+                     FROM canonical_edges \
+                 )",
+                [],
+                |row| {
+                    Ok((|| -> Result<_, &'static str> {
+                        Ok((
+                            decode_sql_aggregate_u64(row, 0)?,
+                            decode_sql_aggregate_u64(row, 1)?,
+                            decode_sql_aggregate_u64(row, 2)?,
+                            decode_sql_aggregate_u64(row, 3)?,
+                        ))
+                    })())
+                },
+            )
+            .map_err(map_admission_query_err)??;
+
+        let (rev_rows, rev_bytes, rev_key_max) = c
+            .query_row(
+                "SELECT COUNT(*), \
+                        COALESCE(SUM(meta_bytes + 512), 0), \
+                        COALESCE(MAX(meta_bytes), 0) \
+                 FROM ( \
+                     SELECT (COALESCE(octet_length(revision_id),0) + COALESCE(octet_length(artifact_class),0) + COALESCE(octet_length(artifact_role),0) + COALESCE(octet_length(completeness),0)) AS meta_bytes \
+                     FROM _fathomdb_artifact_revisions \
+                 )",
+                [],
+                |row| {
+                    Ok((|| -> Result<_, &'static str> {
+                        Ok((
+                            decode_sql_aggregate_u64(row, 0)?,
+                            decode_sql_aggregate_u64(row, 1)?,
+                            decode_sql_aggregate_u64(row, 2)?,
+                        ))
+                    })())
+                },
+            )
+            .map_err(map_admission_query_err)??;
+
+        let (link_rows, link_bytes, link_key_max) = c
+            .query_row(
+                "SELECT COUNT(*), \
+                        COALESCE(SUM(meta_bytes + 896), 0), \
+                        COALESCE(MAX(meta_bytes), 0) \
+                 FROM ( \
+                     SELECT (COALESCE(octet_length(artifact_revision_id),0) + COALESCE(octet_length(source_id),0) + COALESCE(octet_length(source_version_id),0) + COALESCE(octet_length(source_revision_id),0) + COALESCE(octet_length(locator_kind),0) + COALESCE(octet_length(hash_algorithm),0) + COALESCE(octet_length(hash_digest),0)) AS meta_bytes \
+                     FROM _fathomdb_source_links \
+                 )",
+                [],
+                |row| {
+                    Ok((|| -> Result<_, &'static str> {
+                        Ok((
+                            decode_sql_aggregate_u64(row, 0)?,
+                            decode_sql_aggregate_u64(row, 1)?,
+                            decode_sql_aggregate_u64(row, 2)?,
+                        ))
+                    })())
+                },
+            )
+            .map_err(map_admission_query_err)??;
+
+        let count = node_rows
+            .checked_add(edge_rows)
+            .and_then(|v| v.checked_add(rev_rows))
+            .and_then(|v| v.checked_add(link_rows))
+            .ok_or("budget_exhausted")?;
+        let total = node_bytes
+            .checked_add(edge_bytes)
+            .and_then(|v| v.checked_add(rev_bytes))
+            .and_then(|v| v.checked_add(link_bytes))
+            .ok_or("budget_exhausted")?;
+        let key_max = node_key_max.max(edge_key_max).max(rev_key_max).max(link_key_max);
+
+        let charged = BASE_RESERVE
+            .checked_add(node_max.checked_mul(50).ok_or("budget_exhausted")?)
+            .and_then(|v| edge_max.checked_mul(50).and_then(|e| v.checked_add(e)))
+            .and_then(|v| source_max.checked_mul(100).and_then(|s| v.checked_add(s)))
+            .and_then(|v| key_max.checked_mul(1000).and_then(|k| v.checked_add(k)))
+            .ok_or("budget_exhausted")?;
+        if charged > BYTE_CAP {
             return Err("budget_exhausted");
         }
         Ok(
-            json!({"scope":"before_native_call; separate_read","rows":count,"scanned_bytes":total,"charged_bytes":charged,"byte_cap":64*1024*1024,"source_hydration_multiplicity":100,"target_body_multiplicity":50,"terminal_body_multiplicity":50,"whole_payload_preload":false,"context":Self::finished(context)}),
+            json!({"scope":"before_native_call; separate_read","rows":count,"scanned_bytes":total,"charged_bytes":charged,"byte_cap":BYTE_CAP,"source_hydration_multiplicity":100,"target_body_multiplicity":50,"terminal_body_multiplicity":50,"whole_payload_preload":false,"context":Self::finished(context)}),
         )
     }
     #[allow(dead_code)]

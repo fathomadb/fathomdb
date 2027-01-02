@@ -1188,3 +1188,539 @@ fn worker_tree_properties_and_historical_as_of_validation_preserve_session() {
     assert_eq!(hist_serving["items"].as_array().unwrap().len(), 1);
     w.close().unwrap();
 }
+
+#[test]
+fn parity_0840_active_only_database_export_honors_d01_and_roundtrips_vector_retention() {
+    use fathomdb_engine::{
+        decode_manifest_v2, import_logical_archive_v2, EmbedderChoice, Engine, EngineConfig,
+        ImportAutoVacuum, LogicalImportV2Options, PhysicalErasurePolicy, PhysicalErasureSelector,
+        QueueResult, VectorRetentionMode,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = fixtures::parity_0840(dir.path());
+    let scratch = tempfile::tempdir().unwrap();
+    let out_dir = tempfile::tempdir().unwrap();
+    let exe = Path::new(env!("CARGO_BIN_EXE_fathomdb-inspector"));
+    let default_policy =
+        json!({"no_show_inactive": false, "show_erased": false, "show_payloads": false});
+
+    let mut worker = OwnedWorker::spawn(
+        exe,
+        scratch.path(),
+        json!({"path": path.to_string_lossy(), "policy": default_policy}),
+    )
+    .expect("spawn inspector worker on parity_0840");
+
+    // (a1) D-01 guard: include_audit: true must be refused without --show-erased.
+    let audit_dest = out_dir.path().join("refused-audit");
+    let audit_err = worker
+        .call(json!({
+            "op": "database_export",
+            "destination": audit_dest.to_string_lossy(),
+            "format": "dir",
+            "include_vectors": false,
+            "include_audit": true,
+        }))
+        .unwrap_err();
+    assert_eq!(audit_err.error, "refused", "include_audit must be refused without --show-erased");
+    assert!(!audit_dest.exists());
+
+    // (b) Both include_vectors: true and false emit "vector_retention": "active_only" in
+    //     both the database_export response and the decoded manifest.json.
+    for (include_vectors, reuse_vectors, label) in
+        [(true, true, "with-vectors"), (false, false, "without-vectors")]
+    {
+        let dest = out_dir.path().join(format!("export-{label}"));
+        let resp = worker
+            .call(json!({
+                "op": "database_export",
+                "destination": dest.to_string_lossy(),
+                "format": "dir",
+                "include_vectors": include_vectors,
+                "include_audit": false,
+            }))
+            .unwrap_or_else(|e| panic!("database_export ({label}) failed: {e:?}"));
+        assert_eq!(resp["status"], "complete");
+        assert_eq!(
+            resp["vector_retention"], "active_only",
+            "database_export response ({label}) must report vector_retention=active_only: {resp}"
+        );
+        let vectors_exported = resp["vectors_exported"].as_u64().expect("vectors_exported u64");
+        if include_vectors {
+            assert!(
+                vectors_exported > 0,
+                "expected vectors_exported > 0 for include_vectors=true, got {resp}"
+            );
+        } else {
+            assert_eq!(
+                vectors_exported, 0,
+                "expected vectors_exported == 0 for include_vectors=false, got {resp}"
+            );
+        }
+
+        let manifest_bytes = std::fs::read(dest.join("manifest.json")).unwrap();
+        let manifest = decode_manifest_v2(&manifest_bytes).expect("decode manifest.json");
+        assert_eq!(
+            manifest.embedder_identity.as_ref().map(|id| id.vector_retention.as_str()),
+            Some("active_only"),
+            "decoded manifest.json ({label}) must report vector_retention=active_only"
+        );
+
+        // (c) Offline import_logical_archive_v2 round-trip reopens in Inspector with "active_only".
+        let import_dir = tempfile::tempdir().unwrap();
+        let imported_db = import_dir.path().join(format!("imported-{label}.sqlite"));
+        let import_report = import_logical_archive_v2(
+            &dest,
+            &imported_db,
+            LogicalImportV2Options {
+                reuse_vectors,
+                auto_vacuum: ImportAutoVacuum::Incremental,
+                expected_embedder: None,
+            },
+        )
+        .unwrap_or_else(|e| panic!("import_logical_archive_v2 ({label}) failed: {e:?}"));
+        assert_eq!(import_report.target_schema_version, fathomdb_schema::SCHEMA_VERSION);
+
+        let mut reopened = OwnedWorker::spawn(
+            exe,
+            scratch.path(),
+            json!({"path": imported_db.to_string_lossy(), "policy": default_policy}),
+        )
+        .expect("spawn inspector worker on imported active-only DB");
+        let cat = reopened.call(json!({"op": "catalog"})).expect("catalog on imported DB");
+        assert_eq!(
+            cat["database"]["vector_retention"], "active_only",
+            "reopened imported DB ({label}) must report vector_retention=active_only"
+        );
+        reopened.close().unwrap();
+    }
+    worker.close().unwrap();
+
+    // (a2) D-01 / HITL-3 guard: queued erasure on an ActiveOnly DB refuses database_export.
+    let queued_dir = tempfile::tempdir().unwrap();
+    let queued_db = queued_dir.path().join("active-only-queued.sqlite");
+    {
+        let cfg = EngineConfig {
+            physical_erasure_policy: Some(PhysicalErasurePolicy::ExplicitMaintenance),
+            ..EngineConfig::default().with_vector_retention(VectorRetentionMode::ActiveOnly)
+        };
+        let engine = std::sync::Arc::new(
+            Engine::open_with_choice_and_config(&queued_db, EmbedderChoice::None, cfg)
+                .unwrap()
+                .engine,
+        );
+        engine.write(&[fixtures::node("queued-ao", "queued active-only body")]).unwrap();
+        let mut maint = engine.begin_erasure_maintenance(1000).unwrap();
+        match maint
+            .queue_physical_erasure(
+                PhysicalErasureSelector::SourceAllAtCut { source_id: "fixture:source".into() },
+                "abcdef0123456789abcdef0123456789",
+            )
+            .unwrap()
+        {
+            QueueResult::Accepted { .. } => {}
+            other => panic!("expected Accepted queue result, got {other:?}"),
+        }
+        maint.close().unwrap();
+        drop(maint);
+        engine.close().unwrap();
+    }
+    let mut queued_worker = OwnedWorker::spawn(
+        exe,
+        scratch.path(),
+        json!({"path": queued_db.to_string_lossy(), "policy": default_policy}),
+    )
+    .expect("spawn inspector worker on active-only queued DB");
+    let queued_dest = out_dir.path().join("refused-queued");
+    let queued_err = queued_worker
+        .call(json!({
+            "op": "database_export",
+            "destination": queued_dest.to_string_lossy(),
+            "format": "dir",
+            "include_vectors": false,
+            "include_audit": false,
+        }))
+        .unwrap_err();
+    assert_eq!(queued_err.error, "queued_erasure_pending");
+    assert!(!queued_dest.exists());
+    queued_worker.close().unwrap();
+}
+
+#[test]
+fn is40_03_worker_workspace_save_load_confinement_fifo_hardlink_and_unlink() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = fixtures::database(dir.path());
+    fixtures::add_related(&db_path);
+    let scratch = tempfile::tempdir().unwrap();
+    let out_dir = tempfile::tempdir().unwrap();
+    let exe = Path::new(env!("CARGO_BIN_EXE_fathomdb-inspector"));
+    let policy = json!({"no_show_inactive": false, "show_erased": false, "show_payloads": false});
+
+    let mut worker = OwnedWorker::spawn(
+        exe,
+        scratch.path(),
+        json!({"path": db_path.to_string_lossy(), "policy": policy}),
+    )
+    .expect("spawn inspector worker");
+
+    let page = worker
+        .call(json!({"op": "page", "class": "node", "after": "0", "limit": 20, "filter": {}}))
+        .unwrap();
+    let derived_h =
+        page["items"].as_array().unwrap().iter().find(|i| i["logical_id"] == "derived").unwrap()
+            ["handle"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+    // 1. workspace_save via supervisor creates 0o600 file.
+    let ws_path = out_dir.path().join("saved-ws.json");
+    let saved = worker
+        .call(json!({
+            "op": "workspace_save",
+            "destination": ws_path.to_string_lossy(),
+            "saved_queries": [
+                {"id": "q1", "label": "All nodes", "op": "page", "request": {"op": "page", "class": "node", "after": "0", "limit": 20, "filter": {}}}
+            ],
+            "bookmarks": [
+                {"id": "b1", "label": "Derived", "handle": derived_h}
+            ]
+        }))
+        .expect("workspace_save via OwnedWorker");
+    assert_eq!(saved["status"], "complete");
+    assert_eq!(std::fs::metadata(&ws_path).unwrap().permissions().mode() & 0o777, 0o600);
+
+    // 2. O_EXCL no-clobber on existing file, symlink, DB/sidecar, and traversal.
+    assert_eq!(
+        worker
+            .call(json!({
+                "op": "workspace_save",
+                "destination": ws_path.to_string_lossy(),
+                "saved_queries": [],
+                "bookmarks": []
+            }))
+            .unwrap_err()
+            .error,
+        "destination_unavailable"
+    );
+    let sym_out = out_dir.path().join("sym-out.json");
+    std::os::unix::fs::symlink(out_dir.path().join("real-target.json"), &sym_out).unwrap();
+    assert_eq!(
+        worker
+            .call(json!({
+                "op": "workspace_save",
+                "destination": sym_out.to_string_lossy(),
+                "saved_queries": [],
+                "bookmarks": []
+            }))
+            .unwrap_err()
+            .error,
+        "invalid_destination"
+    );
+    assert_eq!(
+        worker
+            .call(json!({
+                "op": "workspace_save",
+                "destination": db_path.to_string_lossy(),
+                "saved_queries": [],
+                "bookmarks": []
+            }))
+            .unwrap_err()
+            .error,
+        "invalid_destination"
+    );
+    // Refused workspace_save (expired handle) must not leave any stub file behind.
+    let stub = out_dir.path().join("should-not-exist.json");
+    assert_eq!(
+        worker
+            .call(json!({
+                "op": "workspace_save",
+                "destination": stub.to_string_lossy(),
+                "saved_queries": [],
+                "bookmarks": [{"id": "b-bad", "label": "Bad", "handle": "0000000000000000"}]
+            }))
+            .unwrap_err()
+            .error,
+        "reference_expired"
+    );
+    assert!(!stub.exists(), "refused workspace_save must leave zero stub files");
+
+    // 3. workspace_load succeeds on the saved workspace.
+    let loaded = worker
+        .call(json!({"op": "workspace_load", "path": ws_path.to_string_lossy()}))
+        .expect("workspace_load via OwnedWorker");
+    assert_eq!(loaded["status"], "complete");
+    assert_eq!(loaded["summary"]["valid"], 1);
+    assert_eq!(loaded["summary"]["saved_queries"], 1);
+    assert!(loaded["bookmarks"][0]["handle"].as_str().is_some());
+
+    // 4. workspace_load refuses a POSIX FIFO immediately without blocking (O_NONBLOCK + is_file()).
+    let fifo_path = out_dir.path().join("hang.fifo");
+    let fifo_c = std::ffi::CString::new(fifo_path.as_os_str().as_encoded_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(fifo_c.as_ptr(), 0o600) }, 0);
+    let started = std::time::Instant::now();
+    let fifo_err = worker
+        .call(json!({"op": "workspace_load", "path": fifo_path.to_string_lossy()}))
+        .unwrap_err();
+    assert_eq!(fifo_err.error, "invalid_destination");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(3),
+        "FIFO load refusal must return immediately without hanging"
+    );
+
+    // 5. workspace_load refuses a hardlink pointing at the live database file ((dev, ino) check).
+    let hardlink_path = dir.path().join("db-hardlink.json");
+    std::fs::hard_link(&db_path, &hardlink_path).unwrap();
+    let hardlink_err = worker
+        .call(json!({"op": "workspace_load", "path": hardlink_path.to_string_lossy()}))
+        .unwrap_err();
+    assert_eq!(hardlink_err.error, "invalid_destination");
+
+    // 6. workspace_load refuses symlinks, duplicate JSON keys, malformed JSON, and >512 KiB files.
+    let sym_in = out_dir.path().join("sym-in.json");
+    std::os::unix::fs::symlink(&ws_path, &sym_in).unwrap();
+    assert_eq!(
+        worker
+            .call(json!({"op": "workspace_load", "path": sym_in.to_string_lossy()}))
+            .unwrap_err()
+            .error,
+        "invalid_destination"
+    );
+    let dup_path = out_dir.path().join("dup.json");
+    std::fs::write(&dup_path, b"{\"format\":\"a\",\"format\":\"b\"}").unwrap();
+    assert_eq!(
+        worker
+            .call(json!({"op": "workspace_load", "path": dup_path.to_string_lossy()}))
+            .unwrap_err()
+            .error,
+        "invalid_workspace"
+    );
+    let bad_json_path = out_dir.path().join("bad.json");
+    std::fs::write(&bad_json_path, b"SECRET_SHOULD_NOT_ECHO {{{{").unwrap();
+    let bad_err = worker
+        .call(json!({"op": "workspace_load", "path": bad_json_path.to_string_lossy()}))
+        .unwrap_err();
+    assert_eq!(bad_err.error, "invalid_workspace");
+    assert!(!format!("{bad_err:?}").contains("SECRET_SHOULD_NOT_ECHO"));
+
+    let oversize_path = out_dir.path().join("oversize.json");
+    std::fs::write(&oversize_path, vec![b' '; 513 * 1024]).unwrap();
+    assert_eq!(
+        worker
+            .call(json!({"op": "workspace_load", "path": oversize_path.to_string_lossy()}))
+            .unwrap_err()
+            .error,
+        "budget_exhausted"
+    );
+
+    worker.close().unwrap();
+}
+
+#[test]
+fn is40_03_worker_filtered_export_confinement_no_clobber_and_modes() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = fixtures::database(dir.path());
+    fixtures::add_related(&db_path);
+    let scratch = tempfile::tempdir().unwrap();
+    let out_dir = tempfile::tempdir().unwrap();
+    let exe = Path::new(env!("CARGO_BIN_EXE_fathomdb-inspector"));
+    let policy = json!({"no_show_inactive": false, "show_erased": false, "show_payloads": false});
+
+    let mut worker = OwnedWorker::spawn(
+        exe,
+        scratch.path(),
+        json!({"path": db_path.to_string_lossy(), "policy": policy}),
+    )
+    .expect("spawn inspector worker");
+
+    let page = worker
+        .call(json!({"op": "page", "class": "node", "after": "0", "limit": 20, "filter": {}}))
+        .unwrap();
+    let handles: Vec<String> = page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["handle"].as_str().unwrap().to_string())
+        .collect();
+    assert!(!handles.is_empty());
+
+    // 1. Export NDJSON, JSON, CSV via OwnedWorker SCM_RIGHTS FD-passing with 0o600 permissions.
+    for (fmt, mode_source) in [
+        ("ndjson", json!({"mode": "browse", "class": "node", "filter": {}})),
+        ("json", json!({"mode": "handles", "handles": handles})),
+        ("csv", json!({"mode": "browse", "class": "node", "filter": {}})),
+    ] {
+        let dest = out_dir.path().join(format!("worker-export.{fmt}"));
+        let res = worker
+            .call(json!({
+                "op": "filtered_export",
+                "destination": dest.to_string_lossy(),
+                "format": fmt,
+                "source": mode_source,
+                "include_body_preview": true
+            }))
+            .expect("filtered_export via OwnedWorker");
+        assert_eq!(res["status"], "complete");
+        assert_eq!(std::fs::metadata(&dest).unwrap().permissions().mode() & 0o777, 0o600);
+        assert!(res["rows_exported"].as_u64().unwrap() >= 1);
+    }
+
+    // 2. O_EXCL no-clobber, symlink, DB/sidecar, traversal, and attribute-handle refusal leave no stubs.
+    let existing = out_dir.path().join("worker-export.json");
+    assert_eq!(
+        worker
+            .call(json!({
+                "op": "filtered_export",
+                "destination": existing.to_string_lossy(),
+                "format": "json",
+                "source": {"mode": "browse", "class": "node", "filter": {}}
+            }))
+            .unwrap_err()
+            .error,
+        "destination_unavailable"
+    );
+    let sym = out_dir.path().join("export-sym.json");
+    std::os::unix::fs::symlink(out_dir.path().join("sym-dest.json"), &sym).unwrap();
+    assert_eq!(
+        worker
+            .call(json!({
+                "op": "filtered_export",
+                "destination": sym.to_string_lossy(),
+                "format": "json",
+                "source": {"mode": "browse", "class": "node", "filter": {}}
+            }))
+            .unwrap_err()
+            .error,
+        "invalid_destination"
+    );
+    assert_eq!(
+        worker
+            .call(json!({
+                "op": "filtered_export",
+                "destination": format!("{}-wal", db_path.display()),
+                "format": "json",
+                "source": {"mode": "browse", "class": "node", "filter": {}}
+            }))
+            .unwrap_err()
+            .error,
+        "invalid_destination"
+    );
+    let stub = out_dir.path().join("bad-handle-export.json");
+    assert_eq!(
+        worker
+            .call(json!({
+                "op": "filtered_export",
+                "destination": stub.to_string_lossy(),
+                "format": "json",
+                "source": {"mode": "handles", "handles": ["nonexistent"]}
+            }))
+            .unwrap_err()
+            .error,
+        "reference_expired"
+    );
+    assert!(!stub.exists(), "refused filtered_export must leave zero stub file");
+
+    // 3. FIX-1 regressions: symlinked scratch/private_root exclusion, huggingface & fathomdb/embedders
+    //    exclusion, and -wal sidecar hardlink refusal on workspace_load.
+    let hf_dir = out_dir.path().join("huggingface");
+    let emb_dir = out_dir.path().join("fathomdb").join("embedders");
+    std::fs::create_dir_all(&hf_dir).unwrap();
+    std::fs::create_dir_all(&emb_dir).unwrap();
+    for forbidden_dir in [&hf_dir, &emb_dir] {
+        let save_target = forbidden_dir.join("ws.json");
+        assert_eq!(
+            worker
+                .call(json!({
+                    "op": "workspace_save",
+                    "destination": save_target.to_string_lossy(),
+                    "saved_queries": [],
+                    "bookmarks": []
+                }))
+                .unwrap_err()
+                .error,
+            "invalid_destination"
+        );
+        let export_target = forbidden_dir.join("exp.ndjson");
+        assert_eq!(
+            worker
+                .call(json!({
+                    "op": "filtered_export",
+                    "destination": export_target.to_string_lossy(),
+                    "format": "ndjson",
+                    "source": {"mode": "browse", "class": "node", "filter": {}}
+                }))
+                .unwrap_err()
+                .error,
+            "invalid_destination"
+        );
+        std::fs::write(&save_target, b"{}").unwrap();
+        assert_eq!(
+            worker
+                .call(json!({"op": "workspace_load", "path": save_target.to_string_lossy()}))
+                .unwrap_err()
+                .error,
+            "invalid_destination"
+        );
+    }
+
+    // Locate the worker's live private session dir under scratch and test symlinked access into it.
+    let session_dir = std::fs::read_dir(scratch.path())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| {
+            p.is_dir() && p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("session-"))
+        })
+        .expect("worker session private root");
+    let sym_scratch = out_dir.path().join("scratch-alias");
+    std::os::unix::fs::symlink(scratch.path(), &sym_scratch).unwrap();
+    let priv_via_sym = sym_scratch.join(session_dir.file_name().unwrap()).join("leak.json");
+    assert_eq!(
+        worker
+            .call(json!({
+                "op": "workspace_save",
+                "destination": priv_via_sym.to_string_lossy(),
+                "saved_queries": [],
+                "bookmarks": []
+            }))
+            .unwrap_err()
+            .error,
+        "invalid_destination"
+    );
+    assert_eq!(
+        worker
+            .call(json!({
+                "op": "filtered_export",
+                "destination": sym_scratch.join(session_dir.file_name().unwrap()).join("leak.ndjson").to_string_lossy(),
+                "format": "ndjson",
+                "source": {"mode": "browse", "class": "node", "filter": {}}
+            }))
+            .unwrap_err()
+            .error,
+        "invalid_destination"
+    );
+
+    // Ensure a live -wal sidecar exists via a coexisting writer, then hardlink it and verify workspace_load refuses it.
+    let writer =
+        fathomdb_engine::Engine::open_with_choice(&db_path, fathomdb_engine::EmbedderChoice::None)
+            .expect("coexisting writer");
+    writer.engine.write(&[fixtures::node("wal-trigger", "create live wal")]).unwrap();
+    let wal_path = std::path::PathBuf::from(format!("{}-wal", db_path.display()));
+    assert!(wal_path.exists(), "coexisting writer must produce -wal sidecar");
+    let wal_hardlink = dir.path().join("wal-hardlink.json");
+    std::fs::hard_link(&wal_path, &wal_hardlink).unwrap();
+    assert_eq!(
+        worker
+            .call(json!({"op": "workspace_load", "path": wal_hardlink.to_string_lossy()}))
+            .unwrap_err()
+            .error,
+        "invalid_destination"
+    );
+    writer.engine.close().unwrap();
+
+    worker.close().unwrap();
+}

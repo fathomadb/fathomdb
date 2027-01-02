@@ -59,7 +59,7 @@ impl AssociationBudget {
         Ok(true)
     }
 }
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Class {
     Node,
@@ -126,7 +126,7 @@ impl Class {
         }
     }
 }
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Filter {
     pub(crate) kind: Option<String>,
@@ -137,6 +137,10 @@ pub(crate) struct Filter {
     pub(crate) attribute: Option<String>,
     #[serde(default)]
     pub(crate) scope: Option<String>,
+    #[serde(default)]
+    pub(crate) state: Option<String>,
+    #[serde(default)]
+    pub(crate) property_predicates: Vec<predicates::PredicateWire>,
 }
 
 pub(crate) fn browse_query_for_plan(
@@ -217,6 +221,8 @@ struct AttributeLocator {
     generation: String,
 }
 pub(crate) const MAX_GRAPH_CURSORS: usize = 64;
+pub(crate) const MAX_RECEIPT_CURSORS: usize = 64;
+pub(crate) const MAX_INTEGRITY_CURSORS: usize = 32;
 
 pub(crate) struct GraphCursorEntry {
     pub(crate) raw_cursor: String,
@@ -224,6 +230,29 @@ pub(crate) struct GraphCursorEntry {
     pub(crate) engine_scope: String,
     pub(crate) policy: crate::policy::Policy,
     pub(crate) request_fingerprint: [u8; 32],
+}
+
+pub(crate) struct ReceiptCursorEntry {
+    pub(crate) scope_filter: Option<String>,
+    pub(crate) outcome_filter: Option<String>,
+    pub(crate) policy: crate::policy::Policy,
+    pub(crate) after_scope: String,
+    pub(crate) after_operation_id: String,
+}
+
+pub(crate) struct IntegrityCursorEntry {
+    pub(crate) engine_cursor: String,
+    pub(crate) checks: Vec<String>,
+    pub(crate) max_work_units: u32,
+    pub(crate) max_findings: u32,
+    pub(crate) policy: crate::policy::Policy,
+}
+
+pub(crate) struct SafeReadPath {
+    pub(crate) path: std::path::PathBuf,
+    pub(crate) parent_device: u64,
+    pub(crate) parent_inode: u64,
+    pub(crate) db_identities: Vec<(u64, u64)>,
 }
 
 pub(crate) struct Reader {
@@ -234,6 +263,10 @@ pub(crate) struct Reader {
     handle_order: VecDeque<String>,
     pub(crate) graph_cursors: HashMap<String, GraphCursorEntry>,
     graph_cursor_order: VecDeque<String>,
+    pub(crate) receipt_cursors: HashMap<String, ReceiptCursorEntry>,
+    receipt_cursor_order: VecDeque<String>,
+    pub(crate) integrity_cursors: HashMap<String, IntegrityCursorEntry>,
+    integrity_cursor_order: VecDeque<String>,
     sequence: u64,
 }
 pub(crate) fn nonce() -> String {
@@ -251,8 +284,40 @@ impl Reader {
             handle_order: VecDeque::new(),
             graph_cursors: HashMap::new(),
             graph_cursor_order: VecDeque::new(),
+            receipt_cursors: HashMap::new(),
+            receipt_cursor_order: VecDeque::new(),
+            integrity_cursors: HashMap::new(),
+            integrity_cursor_order: VecDeque::new(),
             sequence: 0,
         }
+    }
+    pub(crate) fn clear_integrity_cursors(&mut self) {
+        self.integrity_cursors.clear();
+        self.integrity_cursor_order.clear();
+    }
+    pub(crate) fn insert_integrity_cursor_with_handle(
+        &mut self,
+        handle: String,
+        entry: IntegrityCursorEntry,
+    ) {
+        self.integrity_cursors.insert(handle.clone(), entry);
+        self.integrity_cursor_order.push_back(handle);
+        while self.integrity_cursors.len() > MAX_INTEGRITY_CURSORS {
+            if let Some(old) = self.integrity_cursor_order.pop_front() {
+                self.integrity_cursors.remove(&old);
+            }
+        }
+    }
+    pub(crate) fn insert_receipt_cursor(&mut self, entry: ReceiptCursorEntry) -> String {
+        let handle = format!("r{}", &nonce()[..32]);
+        self.receipt_cursors.insert(handle.clone(), entry);
+        self.receipt_cursor_order.push_back(handle.clone());
+        while self.receipt_cursors.len() > MAX_RECEIPT_CURSORS {
+            if let Some(old) = self.receipt_cursor_order.pop_front() {
+                self.receipt_cursors.remove(&old);
+            }
+        }
+        handle
     }
     pub(crate) fn clear_graph_cursors(&mut self) {
         self.graph_cursors.clear();
@@ -278,6 +343,7 @@ impl Reader {
         }
         if self.session.engine_scope != target_scope {
             self.clear_graph_cursors();
+            self.clear_integrity_cursors();
         }
         self.session.ensure_engine_scope(target_scope)
     }
@@ -762,6 +828,44 @@ impl Reader {
     ) -> Result<Value, &'static str> {
         self.browse(class, after, 10, filter, true)
     }
+    pub(crate) fn validate_browse_filter_shape(
+        class: Class,
+        filter: &Filter,
+    ) -> Result<Vec<fathomdb_engine::PropertyPredicate>, &'static str> {
+        if filter.scope.as_ref().is_some_and(|s| s.len() > 65536)
+            || (class.canonical() && filter.collection.is_some())
+            || (!class.canonical()
+                && (filter.kind.is_some()
+                    || filter.role.is_some()
+                    || filter.source.is_some()
+                    || !filter.property_predicates.is_empty()))
+            || (class != Class::Node
+                && (filter.role.is_some() || filter.attribute.is_some() || filter.state.is_some()))
+        {
+            return Err("unsupported_constraint");
+        }
+        if let Some(ref state) = filter.state {
+            if !matches!(state.as_str(), "active" | "pending" | "deleted") {
+                return Err("invalid_range");
+            }
+        }
+        predicates::parse_predicates(&filter.property_predicates)
+    }
+    pub(crate) fn validate_browse_filter(
+        &self,
+        class: Class,
+        filter: &Filter,
+    ) -> Result<Vec<fathomdb_engine::PropertyPredicate>, &'static str> {
+        let parsed = Self::validate_browse_filter_shape(class, filter)?;
+        if !class.canonical()
+            && !self.session.policy.show_payloads
+            && filter.identity.is_some()
+            && filter.collection.as_deref() == Some("erasure_pending_redaction")
+        {
+            return Err("refused");
+        }
+        Ok(parsed)
+    }
     fn browse(
         &mut self,
         class: Class,
@@ -771,24 +875,10 @@ impl Reader {
         sample: bool,
     ) -> Result<Value, &'static str> {
         let deadline = std::time::Instant::now() + WORK_TIME;
-        if after < 0
-            || limit == 0
-            || limit > 200
-            || filter.scope.as_ref().is_some_and(|s| s.len() > 65536)
-            || (class.canonical() && filter.collection.is_some())
-            || (!class.canonical()
-                && (filter.kind.is_some() || filter.role.is_some() || filter.source.is_some()))
-            || (class != Class::Node && (filter.role.is_some() || filter.attribute.is_some()))
-        {
+        if after < 0 || limit == 0 || limit > 200 {
             return Err("unsupported_constraint");
         }
-        if !class.canonical()
-            && !self.session.policy.show_payloads
-            && filter.identity.is_some()
-            && filter.collection.as_deref() == Some("erasure_pending_redaction")
-        {
-            return Err("refused");
-        }
+        let parsed_property_predicates = self.validate_browse_filter(class, &filter)?;
         let c = self.session.connection()?;
         let context = self.context(&c)?;
         let (browse_sql, browse_params) = browse_query_for_plan(class, after, &filter);
@@ -845,6 +935,12 @@ impl Reader {
                 last = position;
                 continue;
             }
+            if let Some(ref target_state) = filter.state {
+                if item["state"].as_str() != Some(target_state.as_str()) {
+                    last = position;
+                    continue;
+                }
+            }
             if classification.telemetry
                 && !self.session.policy.show_payloads
                 && filter.identity.is_some()
@@ -885,6 +981,34 @@ impl Reader {
                     Err("budget_exhausted") => {
                         status = "partial";
                         attribute_budget_exhausted = true;
+                        break;
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            if !parsed_property_predicates.is_empty() {
+                if !self.session.policy.permits(classification) {
+                    last = position;
+                    continue;
+                }
+                match Self::property_predicates_match(
+                    &c,
+                    class,
+                    cursor,
+                    &parsed_property_predicates,
+                    deadline,
+                    &mut examined,
+                ) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        last = position;
+                        continue;
+                    }
+                    Err("budget_exhausted") => {
+                        status = "partial";
+                        if std::time::Instant::now() >= deadline {
+                            time_capped = true;
+                        }
                         break;
                     }
                     Err(error) => return Err(error),
@@ -943,8 +1067,87 @@ impl Reader {
             status = "partial";
         }
         Ok(
-            json!({"status":status,"items":items,"context":Self::finished(context),"scope":{"class":class,"filter":filter,"identity_lookup_excluded_namespaces":if !class.canonical()&&!self.session.policy.show_payloads&&filter.identity.is_some(){vec!["erasure_pending_redaction"]}else{vec![]},"sample":if sample{Some(json!({"selection":"first_matching_retained_records","record_limit":10,"field_limit":20,"content_per_record_bytes":65536,"content_bytes_inspected":10*65536-content_budget,"payloads_inspected":inspected,"payloads_skipped":skipped,"absence_proof":false,"meaning":"observed content fields; not a registered schema"}))}else{None},"policy":self.session.policy,"ordering":if class==Class::Log{"entry_id_ascending"}else{"write_cursor_ascending"},"limit":limit,"examined":examined,"attribute_examined":attribute_examined,"attribute_constraint_meaning":if filter.attribute.is_some(){Some("stored_scalar_materialization_presence; no body-field absence or readiness proof")}else{None},"unknown_classification":unknown_classification,"returned":items.len(),"continuation":continuation,"work_deadline_millis":WORK_TIME.as_millis(),"reason":if time_capped{Some("operation_work_deadline")}else if attribute_budget_exhausted{Some("attribute_scan_budget_exhausted")}else if unknown_classification>0{Some("unknown_classification")}else if status=="partial"{Some("page_or_work_or_byte_cap")}else{None}}}),
+            json!({"status":status,"items":items,"context":Self::finished(context),"scope":{"class":class,"filter":filter,"identity_lookup_excluded_namespaces":if !class.canonical()&&!self.session.policy.show_payloads&&filter.identity.is_some(){vec!["erasure_pending_redaction"]}else{vec![]},"sample":if sample{Some(json!({"selection":"first_matching_retained_records","record_limit":10,"field_limit":20,"content_per_record_bytes":65536,"content_bytes_inspected":10*65536-content_budget,"payloads_inspected":inspected,"payloads_skipped":skipped,"absence_proof":false,"meaning":"observed content fields; not a registered schema"}))}else{None},"policy":self.session.policy,"ordering":if class==Class::Log{"entry_id_ascending"}else{"write_cursor_ascending"},"limit":limit,"examined":examined,"attribute_examined":attribute_examined,"attribute_constraint_meaning":if filter.attribute.is_some(){Some("stored_scalar_materialization_presence; no body-field absence or readiness proof")}else{None},"property_predicate_meaning":if !parsed_property_predicates.is_empty(){Some("projected_filterable_canonical_property_values_only")}else{None},"unknown_classification":unknown_classification,"returned":items.len(),"continuation":continuation,"work_deadline_millis":WORK_TIME.as_millis(),"reason":if time_capped{Some("operation_work_deadline")}else if attribute_budget_exhausted{Some("attribute_scan_budget_exhausted")}else if unknown_classification>0{Some("unknown_classification")}else if status=="partial"{Some("page_or_work_or_byte_cap")}else{None}}}),
         )
+    }
+    fn property_predicates_match(
+        c: &crate::session::ReadConnection,
+        class: Class,
+        cursor: i64,
+        preds: &[fathomdb_engine::PropertyPredicate],
+        deadline: std::time::Instant,
+        examined: &mut usize,
+    ) -> Result<bool, &'static str> {
+        use fathomdb_engine::PropertyValue;
+        use rusqlite::types::ValueRef;
+        let map_err = |err: rusqlite::Error| {
+            if err.sqlite_error_code() == Some(rusqlite::ErrorCode::OperationInterrupted) {
+                "budget_exhausted"
+            } else {
+                "storage"
+            }
+        };
+        let mut stmt = c
+            .prepare_cached(
+                "SELECT CASE WHEN octet_length(attr_name)<=4096 THEN attr_name END, \
+                        value_type, \
+                        CASE WHEN text_val IS NULL OR octet_length(text_val)<=65536 THEN text_val END, \
+                        octet_length(text_val), \
+                        num_val, \
+                        bool_val \
+                 FROM canonical_property_values \
+                 WHERE entity_class=?1 AND write_cursor=?2",
+            )
+            .map_err(map_err)?;
+        let mut rows = stmt.query(params![class.label(), cursor]).map_err(map_err)?;
+        let mut props = std::collections::BTreeMap::<String, PropertyValue>::new();
+        while let Some(row) = rows.next().map_err(map_err)? {
+            if std::time::Instant::now() >= deadline || *examined >= 100000 {
+                return Err("budget_exhausted");
+            }
+            *examined += 1;
+            let attr_name: Option<String> = row.get(0).map_err(map_err)?;
+            let Some(attr_name) = attr_name else {
+                continue;
+            };
+            let value_type: String = row.get(1).map_err(map_err)?;
+            match value_type.as_str() {
+                "string" => {
+                    let text_val: Option<String> = row.get(2).map_err(map_err)?;
+                    let text_len: Option<i64> = row.get(3).map_err(map_err)?;
+                    if text_len.is_some_and(|n| n > 65536) {
+                        return Err("budget_exhausted");
+                    }
+                    if let Some(s) = text_val {
+                        props.insert(attr_name, PropertyValue::String(s));
+                    }
+                }
+                "integer" => {
+                    if let ValueRef::Integer(i) = row.get_ref(4).map_err(map_err)? {
+                        props.insert(attr_name, PropertyValue::Int(i));
+                    }
+                }
+                "float" => match row.get_ref(4).map_err(map_err)? {
+                    ValueRef::Real(f) if f.is_finite() => {
+                        props.insert(
+                            attr_name,
+                            PropertyValue::Float(if f == 0.0 { 0.0 } else { f }),
+                        );
+                    }
+                    ValueRef::Integer(i) => {
+                        props.insert(attr_name, PropertyValue::Float(i as f64));
+                    }
+                    _ => {}
+                },
+                "boolean" => {
+                    if let Some(b) = row.get::<_, Option<i64>>(5).map_err(map_err)? {
+                        props.insert(attr_name, PropertyValue::Bool(b != 0));
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(preds.iter().all(|p| predicates::eval_property_predicate(&props, p)))
     }
     pub(crate) fn check_many(
         &mut self,
@@ -1603,7 +1806,25 @@ impl Reader {
         result["context"] = Self::finished(context);
         Ok(result)
     }
+    #[allow(dead_code)]
     pub(crate) fn associations(&mut self, handle: &str) -> Result<Value, &'static str> {
+        self.associations_with_options(handle, None, None)
+    }
+    pub(crate) fn associations_with_options(
+        &mut self,
+        handle: &str,
+        derived_after: Option<&str>,
+        derived_limit: Option<usize>,
+    ) -> Result<Value, &'static str> {
+        let d_limit = derived_limit.unwrap_or(200);
+        if !(1..=200).contains(&d_limit) {
+            return Err("invalid_range");
+        }
+        if let Some(after) = derived_after {
+            if after.is_empty() || after.len() > 65536 || after.contains('\0') {
+                return Err("invalid_range");
+            }
+        }
         let locator = self.handles.get(handle).cloned().ok_or("reference_expired")?;
         let c = self.session.connection()?;
         let context = self.context(&c)?;
@@ -1619,6 +1840,8 @@ impl Reader {
         let mut attributes_complete = true;
         let mut property_values_complete = true;
         let mut projections_complete = true;
+        let mut oversized_reason = false;
+        let derived_only = derived_after.is_some();
         if locator.class.canonical() {
             let root_rev_scope: Option<(String, String)> = match locator.revision_rowid {
                 Some(revision) => c
@@ -1631,30 +1854,206 @@ impl Reader {
                     .map_err(|_| "storage")?,
                 None => None,
             };
-            for (kind,sql) in [
-                ("recorded_source","SELECT a.artifact_class,a.write_cursor,a.rowid FROM _fathomdb_artifact_revisions a JOIN _fathomdb_source_links l ON a.scope=l.scope AND l.source_revision_id=a.revision_id WHERE l.scope=?1 AND l.artifact_revision_id=?2 ORDER BY a.rowid LIMIT 201"),
-                ("recorded_derived","SELECT a.artifact_class,a.write_cursor,a.rowid FROM _fathomdb_artifact_revisions a JOIN _fathomdb_source_links l ON a.scope=l.scope AND l.artifact_revision_id=a.revision_id WHERE l.scope=?1 AND l.source_revision_id=?2 AND l.artifact_revision_id!=l.source_revision_id ORDER BY a.rowid LIMIT 201")
-            ] {
-                let mut targets=vec![];let mut withheld=false;let mut truncated=false;let mut unavailable=false;let mut examined=0;
+            if !derived_only {
+                let mut targets = vec![];
+                let mut withheld = false;
+                let mut truncated = false;
+                let mut unavailable = false;
+                let mut examined = 0;
                 if let Some((ref rev_id, ref root_scope)) = root_rev_scope {
-                    let mut statement=c.prepare(sql).map_err(|_|"storage")?;let mut rows=statement.query(params![root_scope, rev_id]).map_err(|_|"storage")?;
-                    while let Some(row)=rows.next().map_err(|_|"budget_exhausted")? {
-                        budget.examined+=1;examined+=1;if examined>200{truncated=true;break;}
-                        let class:String=row.get(0).map_err(|_|"storage")?;
-                        let class=match class.as_str(){"node"=>Class::Node,"edge"=>Class::Edge,_=>return Err("unknown_classification")};
-                        let cursor:i64=row.get(1).map_err(|_|"storage")?;let revision_rowid=Some(row.get(2).map_err(|_|"storage")?);
-                        let rowid:Option<i64>=c.query_row(&format!("SELECT rowid FROM {} WHERE scope=?1 AND write_cursor=?2",class.table()),params![root_scope, cursor],|r|r.get(0)).optional().map_err(|_|"storage")?;
-                        if let Some(rowid)=rowid {
-                            let target=Locator{class,rowid,cursor,revision_rowid};let(mut record,policy)=Self::summary(&c,&target,self.session.policy)?;
-                            if self.session.policy.permits(policy){if !budget.include(&record)?{truncated=true;break;}record["handle"]=json!(self.mint(target));targets.push(record);}else{withheld=true;}
-                        }else{unavailable=true;}
+                    let mut statement = c
+                        .prepare(
+                            "SELECT a.artifact_class,a.write_cursor,a.rowid \
+                             FROM _fathomdb_artifact_revisions a \
+                             JOIN _fathomdb_source_links l \
+                               ON a.scope=l.scope AND l.source_revision_id=a.revision_id \
+                             WHERE l.scope=?1 AND l.artifact_revision_id=?2 \
+                             ORDER BY a.rowid LIMIT 201",
+                        )
+                        .map_err(|_| "storage")?;
+                    let mut rows =
+                        statement.query(params![root_scope, rev_id]).map_err(|_| "storage")?;
+                    while let Some(row) = rows.next().map_err(|_| "budget_exhausted")? {
+                        budget.examined += 1;
+                        examined += 1;
+                        if examined > 200 {
+                            truncated = true;
+                            break;
+                        }
+                        let class: String = row.get(0).map_err(|_| "storage")?;
+                        let class = match class.as_str() {
+                            "node" => Class::Node,
+                            "edge" => Class::Edge,
+                            _ => return Err("unknown_classification"),
+                        };
+                        let cursor: i64 = row.get(1).map_err(|_| "storage")?;
+                        let revision_rowid = Some(row.get(2).map_err(|_| "storage")?);
+                        let rowid: Option<i64> = c
+                            .query_row(
+                                &format!(
+                                    "SELECT rowid FROM {} WHERE scope=?1 AND write_cursor=?2",
+                                    class.table()
+                                ),
+                                params![root_scope, cursor],
+                                |r| r.get(0),
+                            )
+                            .optional()
+                            .map_err(|_| "storage")?;
+                        if let Some(rowid) = rowid {
+                            let target = Locator { class, rowid, cursor, revision_rowid };
+                            let (mut record, policy) =
+                                Self::summary(&c, &target, self.session.policy)?;
+                            if self.session.policy.permits(policy) {
+                                if !budget.include(&record)? {
+                                    truncated = true;
+                                    break;
+                                }
+                                record["handle"] = json!(self.mint(target));
+                                targets.push(record);
+                            } else {
+                                withheld = true;
+                            }
+                        } else {
+                            unavailable = true;
+                        }
                     }
                 }
-                budget.partial|=truncated;
-                let resolution=if withheld{"refused"}else if truncated||unavailable{"partial_or_unknown"}else if targets.len()==1{"unique"}else if targets.len()>1{"choices"}else{"unknown_or_unavailable"};
-                links.push(json!({"kind":kind,"resolution":resolution,"cardinality":targets.len(),"cardinality_scope":"returned_visible_targets","targets":targets,"truncated":truncated,"unavailable":unavailable,"examined":examined}));
+                budget.partial |= truncated;
+                let resolution = if withheld {
+                    "refused"
+                } else if truncated || unavailable {
+                    "partial_or_unknown"
+                } else if targets.len() == 1 {
+                    "unique"
+                } else if targets.len() > 1 {
+                    "choices"
+                } else {
+                    "unknown_or_unavailable"
+                };
+                links.push(json!({"kind":"recorded_source","resolution":resolution,"cardinality":targets.len(),"cardinality_scope":"returned_visible_targets","targets":targets,"truncated":truncated,"unavailable":unavailable,"examined":examined}));
             }
-            if locator.class == Class::Node {
+            {
+                let mut targets = vec![];
+                let mut withheld = false;
+                let mut truncated = false;
+                let mut unavailable = false;
+                let mut examined = 0;
+                let mut last_processed: Option<String> = None;
+                let mut oversized_continuation = false;
+                if let Some((ref rev_id, ref root_scope)) = root_rev_scope {
+                    let (sql, has_after) = if derived_after.is_some() {
+                        (
+                            "SELECT a.artifact_class,a.write_cursor,a.rowid,\
+                                    CASE WHEN octet_length(l.artifact_revision_id)<=65536 THEN l.artifact_revision_id END \
+                             FROM _fathomdb_source_links l INDEXED BY _fathomdb_source_links_source_derived_idx \
+                             JOIN _fathomdb_artifact_revisions a \
+                               ON a.scope=l.scope AND a.revision_id=l.artifact_revision_id \
+                             WHERE l.scope=?1 AND l.source_revision_id=?2 \
+                               AND l.artifact_revision_id!=l.source_revision_id \
+                               AND l.artifact_revision_id>?3 \
+                             ORDER BY l.artifact_revision_id LIMIT 201",
+                            true,
+                        )
+                    } else {
+                        (
+                            "SELECT a.artifact_class,a.write_cursor,a.rowid,\
+                                    CASE WHEN octet_length(l.artifact_revision_id)<=65536 THEN l.artifact_revision_id END \
+                             FROM _fathomdb_source_links l INDEXED BY _fathomdb_source_links_source_derived_idx \
+                             JOIN _fathomdb_artifact_revisions a \
+                               ON a.scope=l.scope AND a.revision_id=l.artifact_revision_id \
+                             WHERE l.scope=?1 AND l.source_revision_id=?2 \
+                               AND l.artifact_revision_id!=l.source_revision_id \
+                             ORDER BY l.artifact_revision_id LIMIT 201",
+                            false,
+                        )
+                    };
+                    let mut statement = c.prepare(sql).map_err(|_| "storage")?;
+                    let mut rows = if has_after {
+                        statement
+                            .query(params![root_scope, rev_id, derived_after.unwrap()])
+                            .map_err(|_| "storage")?
+                    } else {
+                        statement.query(params![root_scope, rev_id]).map_err(|_| "storage")?
+                    };
+                    while let Some(row) = rows.next().map_err(|_| "budget_exhausted")? {
+                        if targets.len() >= d_limit {
+                            truncated = true;
+                            break;
+                        }
+                        budget.examined += 1;
+                        examined += 1;
+                        if examined > 200 {
+                            truncated = true;
+                            break;
+                        }
+                        let art_rev_id: Option<String> = row.get(3).map_err(|_| "storage")?;
+                        let Some(art_rev_id) = art_rev_id else {
+                            oversized_continuation = true;
+                            oversized_reason = true;
+                            truncated = true;
+                            break;
+                        };
+                        let class: String = row.get(0).map_err(|_| "storage")?;
+                        let class = match class.as_str() {
+                            "node" => Class::Node,
+                            "edge" => Class::Edge,
+                            _ => return Err("unknown_classification"),
+                        };
+                        let cursor: i64 = row.get(1).map_err(|_| "storage")?;
+                        let revision_rowid = Some(row.get(2).map_err(|_| "storage")?);
+                        let rowid: Option<i64> = c
+                            .query_row(
+                                &format!(
+                                    "SELECT rowid FROM {} WHERE scope=?1 AND write_cursor=?2",
+                                    class.table()
+                                ),
+                                params![root_scope, cursor],
+                                |r| r.get(0),
+                            )
+                            .optional()
+                            .map_err(|_| "storage")?;
+                        if let Some(rowid) = rowid {
+                            let target = Locator { class, rowid, cursor, revision_rowid };
+                            let (mut record, policy) =
+                                Self::summary(&c, &target, self.session.policy)?;
+                            if self.session.policy.permits(policy) {
+                                if !budget.include(&record)? {
+                                    truncated = true;
+                                    break;
+                                }
+                                record["handle"] = json!(self.mint(target));
+                                targets.push(record);
+                            } else {
+                                withheld = true;
+                            }
+                        } else {
+                            unavailable = true;
+                        }
+                        last_processed = Some(art_rev_id);
+                    }
+                }
+                budget.partial |= truncated;
+                let continuation =
+                    if truncated && !oversized_continuation { last_processed } else { None };
+                let continuation_reason = if oversized_continuation {
+                    Some("oversized_artifact_revision_id")
+                } else {
+                    None
+                };
+                let resolution = if withheld {
+                    "refused"
+                } else if truncated || unavailable {
+                    "partial_or_unknown"
+                } else if targets.len() == 1 {
+                    "unique"
+                } else if targets.len() > 1 {
+                    "choices"
+                } else {
+                    "unknown_or_unavailable"
+                };
+                links.push(json!({"kind":"recorded_derived","resolution":resolution,"cardinality":targets.len(),"cardinality_scope":"returned_visible_targets","targets":targets,"truncated":truncated,"unavailable":unavailable,"examined":examined,"continuation":continuation,"continuation_reason":continuation_reason}));
+            }
+            if !derived_only && locator.class == Class::Node {
                 let mut statement=c.prepare("SELECT rowid,octet_length(attr_value) FROM canonical_attributes WHERE write_cursor=?1 ORDER BY rowid LIMIT 201").map_err(|_|"storage")?;
                 let mut rows = statement.query([locator.cursor]).map_err(|_| "storage")?;
                 while let Some(row) = rows.next().map_err(|_| "budget_exhausted")? {
@@ -1702,130 +2101,1200 @@ impl Reader {
                     attributes.push(item);
                 }
             }
-            let entity_class = locator.class.label();
-            let mut statement = c
-                .prepare(
-                    "SELECT substr(CAST(attr_name AS BLOB),1,16384),\
-                     value_type,octet_length(text_val),typeof(num_val),bool_val,\
-                     CASE WHEN value_type='string' THEN substr(CAST(text_val AS BLOB),1,16384) END,\
-                     CASE WHEN value_type IN ('integer','float') THEN num_val END \
-                     FROM canonical_property_values \
-                     WHERE entity_class=?1 AND write_cursor=?2 \
-                     ORDER BY attr_name LIMIT 201",
-                )
-                .map_err(|_| "storage")?;
-            let mut rows =
-                statement.query(params![entity_class, locator.cursor]).map_err(|_| "storage")?;
-            while let Some(row) = rows.next().map_err(|_| "budget_exhausted")? {
-                budget.examined += 1;
-                let name_bytes: Vec<u8> = row.get(0).map_err(|_| "storage")?;
-                let (name_prefix, _) = utf8_prefix(&name_bytes, name_bytes.len())?;
-                let name: String = name_prefix.chars().take(4096).collect();
-                let value_type: String = row.get(1).map_err(|_| "storage")?;
-                let text_bytes: Option<i64> = row.get(2).map_err(|_| "storage")?;
-                let num_type: String = row.get(3).map_err(|_| "storage")?;
-                let bool_val: Option<i64> = row.get(4).map_err(|_| "storage")?;
-                let value = match value_type.as_str() {
-                    "string" => {
-                        let bytes: Option<Vec<u8>> = row.get(5).map_err(|_| "storage")?;
-                        bytes
-                            .map(|bytes| {
-                                utf8_prefix(&bytes, bytes.len())
-                                    .map(|(text, _)| text.chars().take(4096).collect())
-                            })
-                            .transpose()?
-                    }
-                    "integer" => {
-                        if num_type == "integer" {
-                            let n: i64 = row.get(6).map_err(|_| "storage")?;
-                            Some(n.to_string())
-                        } else {
+            if !derived_only {
+                let entity_class = locator.class.label();
+                let mut statement = c
+                    .prepare(
+                        "SELECT substr(CAST(attr_name AS BLOB),1,16384),\
+                         value_type,octet_length(text_val),typeof(num_val),bool_val,\
+                         CASE WHEN value_type='string' THEN substr(CAST(text_val AS BLOB),1,16384) END,\
+                         CASE WHEN value_type IN ('integer','float') THEN num_val END \
+                         FROM canonical_property_values \
+                         WHERE entity_class=?1 AND write_cursor=?2 \
+                         ORDER BY attr_name LIMIT 201",
+                    )
+                    .map_err(|_| "storage")?;
+                let mut rows = statement
+                    .query(params![entity_class, locator.cursor])
+                    .map_err(|_| "storage")?;
+                while let Some(row) = rows.next().map_err(|_| "budget_exhausted")? {
+                    budget.examined += 1;
+                    let name_bytes: Vec<u8> = row.get(0).map_err(|_| "storage")?;
+                    let (name_prefix, _) = utf8_prefix(&name_bytes, name_bytes.len())?;
+                    let name: String = name_prefix.chars().take(4096).collect();
+                    let value_type: String = row.get(1).map_err(|_| "storage")?;
+                    let text_bytes: Option<i64> = row.get(2).map_err(|_| "storage")?;
+                    let num_type: String = row.get(3).map_err(|_| "storage")?;
+                    let bool_val: Option<i64> = row.get(4).map_err(|_| "storage")?;
+                    let value = match value_type.as_str() {
+                        "string" => {
+                            let bytes: Option<Vec<u8>> = row.get(5).map_err(|_| "storage")?;
+                            bytes
+                                .map(|bytes| {
+                                    utf8_prefix(&bytes, bytes.len())
+                                        .map(|(text, _)| text.chars().take(4096).collect())
+                                })
+                                .transpose()?
+                        }
+                        "integer" => {
+                            if num_type == "integer" {
+                                let n: i64 = row.get(6).map_err(|_| "storage")?;
+                                Some(n.to_string())
+                            } else {
+                                let f: f64 = row.get(6).map_err(|_| "storage")?;
+                                Some(f.to_string())
+                            }
+                        }
+                        "float" => {
                             let f: f64 = row.get(6).map_err(|_| "storage")?;
                             Some(f.to_string())
                         }
+                        "boolean" => bool_val.map(|b| {
+                            if b != 0 {
+                                "true".to_string()
+                            } else {
+                                "false".to_string()
+                            }
+                        }),
+                        _ => None,
+                    };
+                    let item = json!({"entity_class":entity_class,"name":name,"value_type":value_type,"value":value,"total_bytes":text_bytes.map(|n|n.to_string()),"origin":"this_exact_canonical_cursor","preview_limit":4096});
+                    if !budget.include(&item)? {
+                        property_values_complete = false;
+                        break;
                     }
-                    "float" => {
-                        let f: f64 = row.get(6).map_err(|_| "storage")?;
-                        Some(f.to_string())
-                    }
-                    "boolean" => {
-                        bool_val
-                            .map(|b| if b != 0 { "true".to_string() } else { "false".to_string() })
-                    }
-                    _ => None,
-                };
-                let item = json!({"entity_class":entity_class,"name":name,"value_type":value_type,"value":value,"total_bytes":text_bytes.map(|n|n.to_string()),"origin":"this_exact_canonical_cursor","preview_limit":4096});
-                if !budget.include(&item)? {
-                    property_values_complete = false;
-                    break;
+                    property_values.push(item);
                 }
-                property_values.push(item);
-            }
-            let mut statement = c
-                .prepare(
-                    "SELECT p.rowid,\
-                     CASE WHEN ?2='node' AND octet_length(p.name)<=65536 THEN EXISTS(SELECT 1 FROM canonical_attributes a WHERE CASE WHEN octet_length(a.attr_name)=octet_length(p.name) THEN a.attr_name=p.name ELSE 0 END AND a.write_cursor=?1) END,\
-                     CASE WHEN octet_length(p.name)<=65536 THEN EXISTS(SELECT 1 FROM canonical_property_values pv WHERE pv.entity_class=?2 AND pv.write_cursor=?1 AND CASE WHEN octet_length(pv.attr_name)=octet_length(p.name) THEN pv.attr_name=p.name ELSE 0 END) END,\
-                     p.vector_declared \
-                     FROM _fathomdb_projection_registry p \
-                     WHERE p.entity_class=?2 \
-                     ORDER BY p.name LIMIT 201",
-                )
-                .map_err(|_| "storage")?;
-            let mut rows =
-                statement.query(params![locator.cursor, entity_class]).map_err(|_| "storage")?;
-            while let Some(row) = rows.next().map_err(|_| "budget_exhausted")? {
-                budget.examined += 1;
-                let rowid: i64 = row.get(0).map_err(|_| "storage")?;
-                let name = Self::preview(&c, "_fathomdb_projection_registry", "name", rowid, 4096)?
-                    .ok_or("storage")?;
-                let roles =
-                    Self::preview(&c, "_fathomdb_projection_registry", "roles", rowid, 4096)?
-                        .ok_or("storage")?;
-                let vector_kinds = Self::preview(
-                    &c,
-                    "_fathomdb_projection_registry",
-                    "vector_kinds",
-                    rowid,
-                    4096,
-                )?;
-                let materialized: Option<bool> = row.get(1).map_err(|_| "storage")?;
-                let materialized_property_value: Option<bool> =
-                    row.get(2).map_err(|_| "storage")?;
-                let vector: bool = row.get(3).map_err(|_| "storage")?;
-                let item = json!({"name":name,"entity_class":entity_class,"roles":roles,"declared":true,"materialized_attribute":materialized,"materialized_property_value":materialized_property_value,"vector_declared":vector,"vector_kinds":vector_kinds,"query_runtime":if self.session.cached_cpu{"available_cached_cpu"}else{"unavailable_without_loaded_model"},"readiness":"unknown; declaration is not a ready proof"});
-                if !budget.include(&item)? {
-                    projections_complete = false;
-                    break;
+                let mut statement = c
+                    .prepare(
+                        "SELECT p.rowid,\
+                         CASE WHEN ?2='node' AND octet_length(p.name)<=65536 THEN EXISTS(SELECT 1 FROM canonical_attributes a WHERE CASE WHEN octet_length(a.attr_name)=octet_length(p.name) THEN a.attr_name=p.name ELSE 0 END AND a.write_cursor=?1) END,\
+                         CASE WHEN octet_length(p.name)<=65536 THEN EXISTS(SELECT 1 FROM canonical_property_values pv WHERE pv.entity_class=?2 AND pv.write_cursor=?1 AND CASE WHEN octet_length(pv.attr_name)=octet_length(p.name) THEN pv.attr_name=p.name ELSE 0 END) END,\
+                         p.vector_declared \
+                         FROM _fathomdb_projection_registry p \
+                         WHERE p.entity_class=?2 \
+                         ORDER BY p.name LIMIT 201",
+                    )
+                    .map_err(|_| "storage")?;
+                let mut rows = statement
+                    .query(params![locator.cursor, entity_class])
+                    .map_err(|_| "storage")?;
+                while let Some(row) = rows.next().map_err(|_| "budget_exhausted")? {
+                    budget.examined += 1;
+                    let rowid: i64 = row.get(0).map_err(|_| "storage")?;
+                    let name =
+                        Self::preview(&c, "_fathomdb_projection_registry", "name", rowid, 4096)?
+                            .ok_or("storage")?;
+                    let roles =
+                        Self::preview(&c, "_fathomdb_projection_registry", "roles", rowid, 4096)?
+                            .ok_or("storage")?;
+                    let vector_kinds = Self::preview(
+                        &c,
+                        "_fathomdb_projection_registry",
+                        "vector_kinds",
+                        rowid,
+                        4096,
+                    )?;
+                    let materialized: Option<bool> = row.get(1).map_err(|_| "storage")?;
+                    let materialized_property_value: Option<bool> =
+                        row.get(2).map_err(|_| "storage")?;
+                    let vector: bool = row.get(3).map_err(|_| "storage")?;
+                    let item = json!({"name":name,"entity_class":entity_class,"roles":roles,"declared":true,"materialized_attribute":materialized,"materialized_property_value":materialized_property_value,"vector_declared":vector,"vector_kinds":vector_kinds,"query_runtime":if self.session.cached_cpu{"available_cached_cpu"}else{"unavailable_without_loaded_model"},"readiness":"unknown; declaration is not a ready proof"});
+                    if !budget.include(&item)? {
+                        projections_complete = false;
+                        break;
+                    }
+                    projections.push(item);
                 }
-                projections.push(item);
             }
         }
         Ok(
-            json!({"status":if budget.partial{"partial"}else{"complete"},"links":links,"attributes":attributes,"property_values":property_values,"projections":projections,"attributes_complete":attributes_complete,"property_values_complete":property_values_complete,"projections_complete":projections_complete,"context":Self::finished(context),"scope":{"limit":200,"returned":budget.returned,"examined":budget.examined,"item_bytes_with_handle_reserve":budget.bytes,"reason":if budget.partial{Some("shared_item_or_byte_or_link_scan_cap")}else{None},"ordering":"recorded_links_then_attribute_rowid_then_property_value_name_then_declaration_name","policy":self.session.policy}}),
+            json!({"status":if budget.partial{"partial"}else{"complete"},"links":links,"attributes":attributes,"property_values":property_values,"projections":projections,"attributes_complete":attributes_complete,"property_values_complete":property_values_complete,"projections_complete":projections_complete,"context":Self::finished(context),"scope":{"limit":200,"derived_limit":d_limit,"derived_after":derived_after,"derived_page_only":derived_only,"returned":budget.returned,"examined":budget.examined,"item_bytes_with_handle_reserve":budget.bytes,"reason":if oversized_reason{Some("oversized_artifact_revision_id")}else if budget.partial{Some("shared_item_or_byte_or_link_scan_cap")}else{None},"ordering":"recorded_links_then_attribute_rowid_then_property_value_name_then_declaration_name","policy":self.session.policy}}),
         )
     }
-    fn export_destination(
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn classify_receipt_row(
+        c: &crate::session::ReadConnection,
+        row_scope: &str,
+        operation_id: &str,
+        policy: crate::policy::Policy,
+        deadline: std::time::Instant,
+        scope_erasure_cache: &mut HashMap<String, bool>,
+    ) -> Result<bool, &'static str> {
+        const MAX_SOURCE_REFS: usize = 1024;
+        let map_err = |err: rusqlite::Error| {
+            if err.sqlite_error_code() == Some(rusqlite::ErrorCode::OperationInterrupted) {
+                "budget_exhausted"
+            } else {
+                "storage"
+            }
+        };
+        if std::time::Instant::now() >= deadline {
+            return Err("budget_exhausted");
+        }
+        let fetched: Option<(
+            Option<String>,
+            Option<i64>,
+            Option<i64>,
+            String,
+            Option<i64>,
+            Option<String>,
+            Option<i64>,
+            Option<String>,
+            Option<String>,
+            Option<i64>,
+            Option<i64>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<i64>,
+        )> = c
+            .query_row(
+                "SELECT \
+                    CASE WHEN request_sha256 IS NULL OR octet_length(request_sha256)<=128 THEN request_sha256 END,\
+                    octet_length(request_sha256),\
+                    operations_count,\
+                    outcome,\
+                    refused_operation_index,\
+                    CASE WHEN refused_field_path IS NULL OR octet_length(refused_field_path)<=65536 THEN refused_field_path END,\
+                    octet_length(refused_field_path),\
+                    CASE WHEN octet_length(reason_codes_json)<=1048576 THEN reason_codes_json END,\
+                    CASE WHEN octet_length(affected_revision_ids_json)<=1048576 THEN affected_revision_ids_json END,\
+                    resulting_write_boundary,\
+                    resulting_dependency_generation,\
+                    CASE WHEN octet_length(pending_projection_write_cursors_json)<=1048576 THEN pending_projection_write_cursors_json END,\
+                    CASE WHEN octet_length(closure_operation_ids_json)<=1048576 THEN closure_operation_ids_json END,\
+                    CASE WHEN projection_generation_id IS NULL OR octet_length(projection_generation_id)<=65536 THEN projection_generation_id END,\
+                    octet_length(projection_generation_id) \
+                 FROM _fathomdb_actuation_receipts \
+                 WHERE scope=?1 AND operation_id=?2",
+                params![row_scope, operation_id],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                        r.get(7)?,
+                        r.get(8)?,
+                        r.get(9)?,
+                        r.get(10)?,
+                        r.get(11)?,
+                        r.get(12)?,
+                        r.get(13)?,
+                        r.get(14)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|_| "storage")?;
+        let Some((
+            request_sha256,
+            request_sha256_len,
+            operations_count,
+            row_outcome,
+            refused_operation_index,
+            refused_field_path,
+            refused_field_path_len,
+            reason_codes_json,
+            affected_revision_ids_json,
+            resulting_write_boundary,
+            resulting_dependency_generation,
+            pending_cursors_json,
+            closure_ops_json,
+            projection_generation_id,
+            projection_generation_id_len,
+        )) = fetched
+        else {
+            return Ok(false);
+        };
+
+        if row_outcome == "erased" {
+            let child_exists: bool = c
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM _fathomdb_actuation_receipt_source_refs WHERE scope=?1 AND operation_id=?2)",
+                    params![row_scope, operation_id],
+                    |r| r.get(0),
+                )
+                .map_err(|_| "storage")?;
+            let empty_array = |raw: &Option<String>| -> bool { raw.as_deref() == Some("[]") };
+            let valid_tombstone = !child_exists
+                && request_sha256_len.is_none()
+                && request_sha256.is_none()
+                && operations_count.is_none()
+                && refused_operation_index.is_none()
+                && refused_field_path_len.is_none()
+                && refused_field_path.is_none()
+                && empty_array(&reason_codes_json)
+                && empty_array(&affected_revision_ids_json)
+                && resulting_write_boundary.is_none()
+                && resulting_dependency_generation.is_none()
+                && empty_array(&pending_cursors_json)
+                && empty_array(&closure_ops_json)
+                && projection_generation_id_len.is_none()
+                && projection_generation_id.is_none();
+            return Ok(policy.show_erased && valid_tombstone);
+        }
+
+        if !matches!(row_outcome.as_str(), "committed" | "committed_closure_pending" | "refused")
+            || request_sha256_len.is_some_and(|n| n > 128)
+            || refused_field_path_len.is_some_and(|n| n > 65536)
+            || projection_generation_id_len.is_some_and(|n| n > 65536)
+        {
+            return Ok(false);
+        }
+
+        let parse_str_vec = |raw: Option<String>| -> Option<Vec<String>> {
+            raw.and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+        };
+        let (
+            Some(_reason_codes),
+            Some(affected_revision_ids),
+            Some(pending_cursors),
+            Some(closure_ops),
+        ) = (
+            parse_str_vec(reason_codes_json),
+            parse_str_vec(affected_revision_ids_json),
+            parse_str_vec(pending_cursors_json),
+            parse_str_vec(closure_ops_json),
+        )
+        else {
+            return Ok(false);
+        };
+
+        let mut all_source_refs: Vec<(String, String)> = Vec::new();
+        {
+            let mut ref_stmt = c
+                .prepare_cached(
+                    "SELECT ref_kind, CASE WHEN octet_length(ref_value)<=65536 THEN ref_value END \
+                     FROM _fathomdb_actuation_receipt_source_refs \
+                     WHERE scope=?1 AND operation_id=?2 \
+                     ORDER BY ref_kind, ref_value LIMIT 1025",
+                )
+                .map_err(map_err)?;
+            let mut ref_rows = ref_stmt.query(params![row_scope, operation_id]).map_err(map_err)?;
+            while let Some(r) = ref_rows.next().map_err(map_err)? {
+                if std::time::Instant::now() >= deadline {
+                    return Err("budget_exhausted");
+                }
+                let kind: String = r.get(0).map_err(|_| "storage")?;
+                let val: Option<String> = r.get(1).map_err(|_| "storage")?;
+                let Some(val) = val else {
+                    return Ok(false);
+                };
+                if !matches!(
+                    kind.as_str(),
+                    "source_id" | "source_revision_id" | "artifact_revision_id"
+                ) {
+                    return Ok(false);
+                }
+                all_source_refs.push((kind, val));
+                if all_source_refs.len() > MAX_SOURCE_REFS {
+                    return Ok(false);
+                }
+            }
+        }
+
+        if !policy.show_erased
+            && (!all_source_refs.is_empty()
+                || !affected_revision_ids.is_empty()
+                || !pending_cursors.is_empty()
+                || !closure_ops.is_empty())
+            && scope_has_active_erasure_or_sanitation(c, row_scope, scope_erasure_cache)?
+        {
+            return Ok(false);
+        }
+
+        let check_closure = |root_kind: &str,
+                             root_value: &str|
+         -> Result<Classification, &'static str> {
+            let mut stmt = c
+                .prepare_cached(
+                    "SELECT cause FROM _fathomdb_dependency_closures \
+                     WHERE scope=?1 AND phase!='complete' AND root_kind=?2 AND root_value=?3 LIMIT 1001",
+                )
+                .map_err(|_| "storage")?;
+            let mut cls =
+                Classification { inactive: false, erased: false, telemetry: false, known: true };
+            let mut count = 0usize;
+            let mut r = stmt.query(params![row_scope, root_kind, root_value]).map_err(map_err)?;
+            while let Some(row) = r.next().map_err(map_err)? {
+                count += 1;
+                if count > 1000 {
+                    cls.known = false;
+                    break;
+                }
+                let cause: String = row.get(0).map_err(|_| "storage")?;
+                match cause.as_str() {
+                    "purged" | "source_erased" => cls.erased = true,
+                    "soft_deleted" | "superseded" => cls.inactive = true,
+                    _ => cls.known = false,
+                }
+            }
+            Ok(cls)
+        };
+
+        let resolve_revision = |rev_id: &str| -> Result<Option<Classification>, &'static str> {
+            let rev_row: Option<(String, i64, i64)> = c
+                .query_row(
+                    "SELECT artifact_class, write_cursor, rowid \
+                     FROM _fathomdb_artifact_revisions \
+                     WHERE scope=?1 AND revision_id=?2",
+                    params![row_scope, rev_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()
+                .map_err(|_| "storage")?;
+            let Some((class_str, cursor, revision_rowid)) = rev_row else {
+                return Ok(None);
+            };
+            let class = match class_str.as_str() {
+                "node" => Class::Node,
+                "edge" => Class::Edge,
+                _ => return Ok(None),
+            };
+            let rowid: Option<i64> = c
+                .query_row(
+                    &format!(
+                        "SELECT rowid FROM {} WHERE scope=?1 AND write_cursor=?2",
+                        class.table()
+                    ),
+                    params![row_scope, cursor],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|_| "storage")?;
+            let Some(rowid) = rowid else {
+                return Ok(None);
+            };
+            let locator = Locator { class, rowid, cursor, revision_rowid: Some(revision_rowid) };
+            let (_, cls) = Self::summary(c, &locator, policy)?;
+            Ok(Some(cls))
+        };
+
+        for raw_cursor in &pending_cursors {
+            if std::time::Instant::now() >= deadline {
+                return Err("budget_exhausted");
+            }
+            let Some(cursor_val) = parse_canonical_positive_i64(raw_cursor) else {
+                return Ok(false);
+            };
+            let mut cur_stmt = c
+                .prepare_cached(
+                    "SELECT artifact_class, rowid FROM _fathomdb_artifact_revisions \
+                     WHERE scope=?1 AND write_cursor=?2 LIMIT 2",
+                )
+                .map_err(|_| "storage")?;
+            let found: Vec<(String, i64)> = cur_stmt
+                .query_map(params![row_scope, cursor_val], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+                })
+                .map_err(|_| "storage")?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(|_| "storage")?;
+            if found.len() != 1 {
+                return Ok(false);
+            }
+            let class = match found[0].0.as_str() {
+                "node" => Class::Node,
+                "edge" => Class::Edge,
+                _ => return Ok(false),
+            };
+            let rowid: Option<i64> = c
+                .query_row(
+                    &format!(
+                        "SELECT rowid FROM {} WHERE scope=?1 AND write_cursor=?2",
+                        class.table()
+                    ),
+                    params![row_scope, cursor_val],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|_| "storage")?;
+            let Some(rowid) = rowid else {
+                return Ok(false);
+            };
+            let loc =
+                Locator { class, rowid, cursor: cursor_val, revision_rowid: Some(found[0].1) };
+            let (_, cls) = Self::summary(c, &loc, policy)?;
+            if !policy.permits(cls) {
+                return Ok(false);
+            }
+        }
+
+        for rev_id in &affected_revision_ids {
+            if std::time::Instant::now() >= deadline {
+                return Err("budget_exhausted");
+            }
+            let Some(cls) = resolve_revision(rev_id)? else {
+                return Ok(false);
+            };
+            if !policy.permits(cls) || !policy.permits(check_closure("source_revision", rev_id)?) {
+                return Ok(false);
+            }
+        }
+
+        for (ref_kind, ref_value) in &all_source_refs {
+            if std::time::Instant::now() >= deadline {
+                return Err("budget_exhausted");
+            }
+            match ref_kind.as_str() {
+                "artifact_revision_id" | "source_revision_id" => {
+                    let Some(cls) = resolve_revision(ref_value)? else {
+                        return Ok(false);
+                    };
+                    if !policy.permits(cls)
+                        || !policy.permits(check_closure("source_revision", ref_value)?)
+                    {
+                        return Ok(false);
+                    }
+                }
+                "source_id" => {
+                    if !policy.permits(check_closure("source_bucket", ref_value)?) {
+                        return Ok(false);
+                    }
+                }
+                _ => return Ok(false),
+            }
+        }
+
+        Ok(true)
+    }
+    pub(crate) fn actuation_receipts(
+        &mut self,
+        after: Option<&str>,
+        limit: Option<usize>,
+        scope: Option<&str>,
+        outcome: Option<&str>,
+    ) -> Result<Value, &'static str> {
+        const MAX_EXAMINED_ROWS: usize = 100_000;
+        const MAX_SOURCE_REFS: usize = 1024;
+        const MAX_DISPLAY_SOURCE_REFS: usize = 256;
+
+        let limit = limit.unwrap_or(50);
+        if !(1..=200).contains(&limit) {
+            return Err("invalid_range");
+        }
+        if let Some(s) = scope {
+            if !crate::session::valid_engine_scope(s) {
+                return Err("invalid_range");
+            }
+        }
+        if let Some(o) = outcome {
+            if !matches!(o, "committed" | "committed_closure_pending" | "refused" | "erased") {
+                return Err("invalid_range");
+            }
+        }
+        let after_key: Option<(String, String)> = if let Some(cursor_handle) = after {
+            let valid_shape = cursor_handle.len() == 33
+                && cursor_handle.starts_with('r')
+                && cursor_handle[1..].bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+            if !valid_shape {
+                return Err("reference_expired");
+            }
+            let entry = self.receipt_cursors.get(cursor_handle).ok_or("reference_expired")?;
+            if entry.scope_filter.as_deref() != scope
+                || entry.outcome_filter.as_deref() != outcome
+                || entry.policy != self.session.policy
+            {
+                return Err("reference_expired");
+            }
+            Some((entry.after_scope.clone(), entry.after_operation_id.clone()))
+        } else {
+            None
+        };
+
+        let deadline = std::time::Instant::now() + WORK_TIME;
+        let c = self.session.connection()?;
+        let context = self.context(&c)?;
+        let policy = self.session.policy;
+
+        let select_cols = "\
+            CASE WHEN octet_length(scope)<=65536 THEN scope END,\
+            CASE WHEN octet_length(operation_id)<=65536 THEN operation_id END,\
+            CASE WHEN request_sha256 IS NULL OR octet_length(request_sha256)<=128 THEN request_sha256 END,\
+            octet_length(request_sha256),\
+            operations_count,\
+            outcome,\
+            refused_operation_index,\
+            CASE WHEN refused_field_path IS NULL OR octet_length(refused_field_path)<=65536 THEN refused_field_path END,\
+            octet_length(refused_field_path),\
+            CASE WHEN octet_length(reason_codes_json)<=1048576 THEN reason_codes_json END,\
+            CASE WHEN octet_length(affected_revision_ids_json)<=1048576 THEN affected_revision_ids_json END,\
+            resulting_write_boundary,\
+            resulting_dependency_generation,\
+            CASE WHEN octet_length(pending_projection_write_cursors_json)<=1048576 THEN pending_projection_write_cursors_json END,\
+            CASE WHEN octet_length(closure_operation_ids_json)<=1048576 THEN closure_operation_ids_json END,\
+            CASE WHEN projection_generation_id IS NULL OR octet_length(projection_generation_id)<=65536 THEN projection_generation_id END,\
+            octet_length(projection_generation_id)";
+
+        let (sql, sql_params): (String, Vec<rusqlite::types::Value>) = match (scope, &after_key) {
+            (Some(s), None) => (
+                format!(
+                    "SELECT {select_cols} FROM _fathomdb_actuation_receipts \
+                     WHERE scope=?1 ORDER BY operation_id LIMIT 100001"
+                ),
+                vec![rusqlite::types::Value::Text(s.to_string())],
+            ),
+            (Some(s), Some((_, after_op))) => (
+                format!(
+                    "SELECT {select_cols} FROM _fathomdb_actuation_receipts \
+                     WHERE scope=?1 AND operation_id>?2 ORDER BY operation_id LIMIT 100001"
+                ),
+                vec![
+                    rusqlite::types::Value::Text(s.to_string()),
+                    rusqlite::types::Value::Text(after_op.clone()),
+                ],
+            ),
+            (None, None) => (
+                format!(
+                    "SELECT {select_cols} FROM _fathomdb_actuation_receipts \
+                     ORDER BY scope, operation_id LIMIT 100001"
+                ),
+                vec![],
+            ),
+            (None, Some((after_s, after_op))) => (
+                format!(
+                    "SELECT {select_cols} FROM _fathomdb_actuation_receipts \
+                     WHERE (scope, operation_id) > (?1, ?2) ORDER BY scope, operation_id LIMIT 100001"
+                ),
+                vec![
+                    rusqlite::types::Value::Text(after_s.clone()),
+                    rusqlite::types::Value::Text(after_op.clone()),
+                ],
+            ),
+        };
+
+        let mut statement = c.prepare(&sql).map_err(|_| "storage")?;
+        let mut rows = statement
+            .query(rusqlite::params_from_iter(sql_params.iter()))
+            .map_err(|_| "storage")?;
+
+        const MAX_REF_WORK: usize = 50_000;
+        let mut scope_erasure_cache: HashMap<String, bool> = HashMap::new();
+        let mut items = Vec::new();
+        let mut bytes = 16384_usize;
+        let mut examined = 0_usize;
+        let mut ref_work = 0_usize;
+        let mut withheld = 0_usize;
+        let mut redacted = 0_usize;
+        let mut partial = false;
+        let mut time_capped = false;
+        let mut last_processed: Option<(String, String)> = None;
+
+        let map_err = |err: rusqlite::Error| {
+            if err.sqlite_error_code() == Some(rusqlite::ErrorCode::OperationInterrupted) {
+                "budget_exhausted"
+            } else {
+                "storage"
+            }
+        };
+        let check_closure = |root_kind: &str,
+                             row_scope: &str,
+                             root_value: &str|
+         -> Result<Classification, &'static str> {
+            let mut stmt = c
+                .prepare_cached(
+                    "SELECT cause FROM _fathomdb_dependency_closures \
+                     WHERE scope=?1 AND phase!='complete' AND root_kind=?2 AND root_value=?3 LIMIT 1001",
+                )
+                .map_err(|_| "storage")?;
+            let mut cls =
+                Classification { inactive: false, erased: false, telemetry: false, known: true };
+            let mut count = 0usize;
+            let mut r = stmt.query(params![row_scope, root_kind, root_value]).map_err(map_err)?;
+            while let Some(row) = r.next().map_err(map_err)? {
+                count += 1;
+                if count > 1000 {
+                    cls.known = false;
+                    break;
+                }
+                let cause: String = row.get(0).map_err(|_| "storage")?;
+                match cause.as_str() {
+                    "purged" | "source_erased" => cls.erased = true,
+                    "soft_deleted" | "superseded" => cls.inactive = true,
+                    _ => cls.known = false,
+                }
+            }
+            Ok(cls)
+        };
+
+        let resolve_revision =
+            |row_scope: &str,
+             rev_id: &str|
+             -> Result<Option<(Locator, Value, Classification)>, &'static str> {
+                let rev_row: Option<(String, i64, i64)> = c
+                    .query_row(
+                        "SELECT artifact_class, write_cursor, rowid \
+                         FROM _fathomdb_artifact_revisions \
+                         WHERE scope=?1 AND revision_id=?2",
+                        params![row_scope, rev_id],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    )
+                    .optional()
+                    .map_err(|_| "storage")?;
+                let Some((class_str, cursor, revision_rowid)) = rev_row else {
+                    return Ok(None);
+                };
+                let class = match class_str.as_str() {
+                    "node" => Class::Node,
+                    "edge" => Class::Edge,
+                    _ => return Ok(None),
+                };
+                let rowid: Option<i64> = c
+                    .query_row(
+                        &format!(
+                            "SELECT rowid FROM {} WHERE scope=?1 AND write_cursor=?2",
+                            class.table()
+                        ),
+                        params![row_scope, cursor],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(|_| "storage")?;
+                let Some(rowid) = rowid else {
+                    return Ok(None);
+                };
+                let locator =
+                    Locator { class, rowid, cursor, revision_rowid: Some(revision_rowid) };
+                let (record, cls) = Self::summary(&c, &locator, policy)?;
+                Ok(Some((locator, record, cls)))
+            };
+
+        while let Some(row) = rows.next().map_err(|_| "budget_exhausted")? {
+            if std::time::Instant::now() >= deadline {
+                partial = true;
+                time_capped = true;
+                break;
+            }
+            if examined >= MAX_EXAMINED_ROWS {
+                partial = true;
+                break;
+            }
+            examined += 1;
+            let row_scope: Option<String> = row.get(0).map_err(|_| "storage")?;
+            let operation_id: Option<String> = row.get(1).map_err(|_| "storage")?;
+            let (Some(row_scope), Some(operation_id)) = (row_scope, operation_id) else {
+                return Err("budget_exhausted");
+            };
+            let request_sha256: Option<String> = row.get(2).map_err(|_| "storage")?;
+            let request_sha256_len: Option<i64> = row.get(3).map_err(|_| "storage")?;
+            let operations_count: Option<i64> = row.get(4).map_err(|_| "storage")?;
+            let row_outcome: String = row.get(5).map_err(|_| "storage")?;
+            let refused_operation_index: Option<i64> = row.get(6).map_err(|_| "storage")?;
+            let refused_field_path: Option<String> = row.get(7).map_err(|_| "storage")?;
+            let refused_field_path_len: Option<i64> = row.get(8).map_err(|_| "storage")?;
+            let reason_codes_json: Option<String> = row.get(9).map_err(|_| "storage")?;
+            let affected_revision_ids_json: Option<String> = row.get(10).map_err(|_| "storage")?;
+            let resulting_write_boundary: Option<i64> = row.get(11).map_err(|_| "storage")?;
+            let resulting_dependency_generation: Option<i64> =
+                row.get(12).map_err(|_| "storage")?;
+            let pending_cursors_json: Option<String> = row.get(13).map_err(|_| "storage")?;
+            let closure_ops_json: Option<String> = row.get(14).map_err(|_| "storage")?;
+            let projection_generation_id: Option<String> = row.get(15).map_err(|_| "storage")?;
+            let projection_generation_id_len: Option<i64> = row.get(16).map_err(|_| "storage")?;
+
+            if outcome.is_some_and(|wanted| wanted != row_outcome) {
+                last_processed = Some((row_scope, operation_id));
+                continue;
+            }
+
+            if row_outcome == "erased" {
+                let child_exists: bool = c
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM _fathomdb_actuation_receipt_source_refs WHERE scope=?1 AND operation_id=?2)",
+                        params![&row_scope, &operation_id],
+                        |r| r.get(0),
+                    )
+                    .map_err(|_| "storage")?;
+                let empty_array = |raw: &Option<String>| -> bool { raw.as_deref() == Some("[]") };
+                let valid_tombstone = !child_exists
+                    && request_sha256_len.is_none()
+                    && request_sha256.is_none()
+                    && operations_count.is_none()
+                    && refused_operation_index.is_none()
+                    && refused_field_path_len.is_none()
+                    && refused_field_path.is_none()
+                    && empty_array(&reason_codes_json)
+                    && empty_array(&affected_revision_ids_json)
+                    && resulting_write_boundary.is_none()
+                    && resulting_dependency_generation.is_none()
+                    && empty_array(&pending_cursors_json)
+                    && empty_array(&closure_ops_json)
+                    && projection_generation_id_len.is_none()
+                    && projection_generation_id.is_none();
+                if !policy.show_erased || !valid_tombstone {
+                    withheld += 1;
+                    last_processed = Some((row_scope, operation_id));
+                    continue;
+                }
+                if items.len() == limit {
+                    partial = true;
+                    break;
+                }
+                let item = json!({
+                    "scope": row_scope,
+                    "operation_id": operation_id,
+                    "outcome": "erased",
+                    "operations_count": Value::Null,
+                    "request_sha256": Value::Null,
+                    "refused_operation_index": Value::Null,
+                    "refused_field_path": Value::Null,
+                    "reason_codes": [],
+                    "affected_revision_ids": [],
+                    "affected_targets": [],
+                    "resulting_write_boundary": Value::Null,
+                    "resulting_dependency_generation": Value::Null,
+                    "pending_projection_write_cursors": [],
+                    "closure_operation_ids": [],
+                    "projection_generation_id": Value::Null,
+                    "source_refs": [],
+                    "source_refs_total": 0,
+                    "source_refs_truncated": false,
+                    "redacted_by_policy": false,
+                });
+                let size = serde_json::to_vec(&item).map_err(|_| "storage")?.len() + 100;
+                if bytes + size > RESPONSE - 16384 {
+                    if items.is_empty() {
+                        return Err("budget_exhausted");
+                    }
+                    partial = true;
+                    break;
+                }
+                bytes += size;
+                last_processed = Some((row_scope, operation_id));
+                items.push(item);
+                continue;
+            }
+
+            if items.len() == limit {
+                partial = true;
+                break;
+            }
+
+            let mut permitted = matches!(
+                row_outcome.as_str(),
+                "committed" | "committed_closure_pending" | "refused"
+            );
+            if request_sha256_len.is_some_and(|n| n > 128)
+                || refused_field_path_len.is_some_and(|n| n > 65536)
+                || projection_generation_id_len.is_some_and(|n| n > 65536)
+            {
+                permitted = false;
+            }
+            let parse_str_vec = |raw: Option<String>| -> Option<Vec<String>> {
+                raw.and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+            };
+            let reason_codes = parse_str_vec(reason_codes_json);
+            let affected_revision_ids = parse_str_vec(affected_revision_ids_json);
+            let pending_cursors = parse_str_vec(pending_cursors_json);
+            let closure_ops = parse_str_vec(closure_ops_json);
+            if reason_codes.is_none()
+                || affected_revision_ids.is_none()
+                || pending_cursors.is_none()
+                || closure_ops.is_none()
+            {
+                permitted = false;
+            }
+
+            let mut all_source_refs: Vec<(String, String)> = Vec::new();
+            let mut inner_budget_hit = false;
+            if permitted {
+                let mut ref_stmt = c
+                    .prepare_cached(
+                        "SELECT ref_kind, CASE WHEN octet_length(ref_value)<=65536 THEN ref_value END \
+                         FROM _fathomdb_actuation_receipt_source_refs \
+                         WHERE scope=?1 AND operation_id=?2 \
+                         ORDER BY ref_kind, ref_value LIMIT 1025",
+                    )
+                    .map_err(|_| "storage")?;
+                let mut ref_rows =
+                    ref_stmt.query(params![&row_scope, &operation_id]).map_err(|_| "storage")?;
+                while let Some(r) = ref_rows.next().map_err(|_| "budget_exhausted")? {
+                    if std::time::Instant::now() >= deadline {
+                        time_capped = true;
+                        inner_budget_hit = true;
+                        break;
+                    }
+                    ref_work += 1;
+                    if ref_work > MAX_REF_WORK {
+                        inner_budget_hit = true;
+                        break;
+                    }
+                    let kind: String = r.get(0).map_err(|_| "storage")?;
+                    let val: Option<String> = r.get(1).map_err(|_| "storage")?;
+                    let Some(val) = val else {
+                        permitted = false;
+                        break;
+                    };
+                    if !matches!(
+                        kind.as_str(),
+                        "source_id" | "source_revision_id" | "artifact_revision_id"
+                    ) {
+                        permitted = false;
+                        break;
+                    }
+                    all_source_refs.push((kind, val));
+                    if all_source_refs.len() > MAX_SOURCE_REFS {
+                        permitted = false;
+                        break;
+                    }
+                }
+            }
+            if inner_budget_hit {
+                partial = true;
+                break;
+            }
+
+            // P2-4 / IS-50: When !show_erased, any non-erased receipt referencing any
+            // artifact/source/cursor/closure fails closed while a non-terminal erasure exists in
+            // the receipt's scope or while active physical erasure / FTS sanitation is present.
+            if permitted
+                && !policy.show_erased
+                && (!all_source_refs.is_empty()
+                    || !affected_revision_ids.as_deref().unwrap_or(&[]).is_empty()
+                    || !pending_cursors.as_deref().unwrap_or(&[]).is_empty()
+                    || !closure_ops.as_deref().unwrap_or(&[]).is_empty())
+                && scope_has_active_erasure_or_sanitation(&c, &row_scope, &mut scope_erasure_cache)?
+            {
+                permitted = false;
+            }
+
+            // Classify pending_projection_write_cursors_json.
+            if permitted {
+                for raw_cursor in pending_cursors.as_deref().unwrap_or(&[]) {
+                    if std::time::Instant::now() >= deadline {
+                        time_capped = true;
+                        inner_budget_hit = true;
+                        break;
+                    }
+                    ref_work += 1;
+                    if ref_work > MAX_REF_WORK {
+                        inner_budget_hit = true;
+                        break;
+                    }
+                    let Some(cursor_val) = parse_canonical_positive_i64(raw_cursor) else {
+                        permitted = false;
+                        break;
+                    };
+                    let mut cur_stmt = c
+                        .prepare_cached(
+                            "SELECT artifact_class, rowid FROM _fathomdb_artifact_revisions \
+                             WHERE scope=?1 AND write_cursor=?2 LIMIT 2",
+                        )
+                        .map_err(|_| "storage")?;
+                    let found: Vec<(String, i64)> = cur_stmt
+                        .query_map(params![&row_scope, cursor_val], |r| {
+                            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+                        })
+                        .map_err(|_| "storage")?
+                        .collect::<rusqlite::Result<Vec<_>>>()
+                        .map_err(|_| "storage")?;
+                    if found.len() != 1 {
+                        permitted = false;
+                        break;
+                    }
+                    let class = match found[0].0.as_str() {
+                        "node" => Class::Node,
+                        "edge" => Class::Edge,
+                        _ => {
+                            permitted = false;
+                            break;
+                        }
+                    };
+                    let rowid: Option<i64> = c
+                        .query_row(
+                            &format!(
+                                "SELECT rowid FROM {} WHERE scope=?1 AND write_cursor=?2",
+                                class.table()
+                            ),
+                            params![&row_scope, cursor_val],
+                            |r| r.get(0),
+                        )
+                        .optional()
+                        .map_err(|_| "storage")?;
+                    let Some(rowid) = rowid else {
+                        permitted = false;
+                        break;
+                    };
+                    let loc = Locator {
+                        class,
+                        rowid,
+                        cursor: cursor_val,
+                        revision_rowid: Some(found[0].1),
+                    };
+                    let (_, cls) = Self::summary(&c, &loc, policy)?;
+                    if !policy.permits(cls) {
+                        permitted = false;
+                        break;
+                    }
+                }
+            }
+            if inner_budget_hit {
+                partial = true;
+                break;
+            }
+
+            // Classify affected_revision_ids_json and cache resolved targets for handle minting.
+            let mut resolved_affected: Vec<(String, Locator, Value)> = Vec::new();
+            if permitted {
+                for rev_id in affected_revision_ids.as_deref().unwrap_or(&[]) {
+                    if std::time::Instant::now() >= deadline {
+                        time_capped = true;
+                        inner_budget_hit = true;
+                        break;
+                    }
+                    ref_work += 1;
+                    if ref_work > MAX_REF_WORK {
+                        inner_budget_hit = true;
+                        break;
+                    }
+                    let Some((loc, rec, cls)) = resolve_revision(&row_scope, rev_id)? else {
+                        permitted = false;
+                        break;
+                    };
+                    if !policy.permits(cls) {
+                        permitted = false;
+                        break;
+                    }
+                    let dep_cls = check_closure("source_revision", &row_scope, rev_id)?;
+                    if !policy.permits(dep_cls) {
+                        permitted = false;
+                        break;
+                    }
+                    resolved_affected.push((rev_id.clone(), loc, rec));
+                }
+            }
+            if inner_budget_hit {
+                partial = true;
+                break;
+            }
+
+            // Classify ALL <= 1024 source_refs before any display truncation.
+            if permitted {
+                for (ref_kind, ref_value) in &all_source_refs {
+                    if std::time::Instant::now() >= deadline {
+                        time_capped = true;
+                        inner_budget_hit = true;
+                        break;
+                    }
+                    ref_work += 1;
+                    if ref_work > MAX_REF_WORK {
+                        inner_budget_hit = true;
+                        break;
+                    }
+                    match ref_kind.as_str() {
+                        "artifact_revision_id" | "source_revision_id" => {
+                            let Some((_, _, cls)) = resolve_revision(&row_scope, ref_value)? else {
+                                permitted = false;
+                                break;
+                            };
+                            if !policy.permits(cls) {
+                                permitted = false;
+                                break;
+                            }
+                            let dep_cls = check_closure("source_revision", &row_scope, ref_value)?;
+                            if !policy.permits(dep_cls) {
+                                permitted = false;
+                                break;
+                            }
+                        }
+                        "source_id" => {
+                            let dep_cls = check_closure("source_bucket", &row_scope, ref_value)?;
+                            if !policy.permits(dep_cls) {
+                                permitted = false;
+                                break;
+                            }
+                        }
+                        _ => {
+                            permitted = false;
+                            break;
+                        }
+                    }
+                }
+            }
+            if inner_budget_hit {
+                partial = true;
+                break;
+            }
+
+            let item = if permitted {
+                let total_refs = all_source_refs.len();
+                let displayed_refs: Vec<Value> = all_source_refs
+                    .into_iter()
+                    .take(MAX_DISPLAY_SOURCE_REFS)
+                    .map(|(k, v)| json!({"ref_kind": k, "ref_value": v}))
+                    .collect();
+                let mut affected_targets = Vec::with_capacity(resolved_affected.len());
+                // Estimate size with placeholder handle first so we only mint handles if item fits.
+                let placeholder_handle = "0".repeat(64);
+                for (rev_id, _, rec) in &resolved_affected {
+                    affected_targets.push(json!({
+                        "revision_id": rev_id,
+                        "handle": placeholder_handle,
+                        "record": rec,
+                    }));
+                }
+                let mut candidate = json!({
+                    "scope": row_scope,
+                    "operation_id": operation_id,
+                    "outcome": row_outcome,
+                    "operations_count": operations_count,
+                    "request_sha256": request_sha256,
+                    "refused_operation_index": refused_operation_index,
+                    "refused_field_path": refused_field_path,
+                    "reason_codes": reason_codes.unwrap_or_default(),
+                    "affected_revision_ids": affected_revision_ids.unwrap_or_default(),
+                    "affected_targets": affected_targets,
+                    "resulting_write_boundary": resulting_write_boundary.map(|v| v.to_string()),
+                    "resulting_dependency_generation": resulting_dependency_generation.map(|v| v.to_string()),
+                    "pending_projection_write_cursors": pending_cursors.unwrap_or_default(),
+                    "closure_operation_ids": closure_ops.unwrap_or_default(),
+                    "projection_generation_id": projection_generation_id,
+                    "source_refs": displayed_refs,
+                    "source_refs_total": total_refs,
+                    "source_refs_truncated": total_refs > MAX_DISPLAY_SOURCE_REFS,
+                    "redacted_by_policy": false,
+                });
+                let size = serde_json::to_vec(&candidate).map_err(|_| "storage")?.len() + 100;
+                if bytes + size > RESPONSE - 16384 {
+                    if items.is_empty() {
+                        return Err("budget_exhausted");
+                    }
+                    partial = true;
+                    break;
+                }
+                if let Some(arr) = candidate["affected_targets"].as_array_mut() {
+                    for (entry, (_, loc, _)) in arr.iter_mut().zip(resolved_affected) {
+                        entry["handle"] = json!(self.mint(loc));
+                    }
+                }
+                bytes += size;
+                candidate
+            } else {
+                let candidate = json!({
+                    "scope": if scope.is_none() { Value::Null } else { json!(row_scope) },
+                    "operation_id": operation_id,
+                    "outcome": row_outcome,
+                    "operations_count": operations_count,
+                    "resulting_write_boundary": resulting_write_boundary.map(|v| v.to_string()),
+                    "request_sha256": Value::Null,
+                    "refused_operation_index": Value::Null,
+                    "refused_field_path": Value::Null,
+                    "reason_codes": [],
+                    "affected_revision_ids": [],
+                    "affected_targets": [],
+                    "source_refs": [],
+                    "source_refs_total": 0,
+                    "source_refs_truncated": false,
+                    "pending_projection_write_cursors": [],
+                    "closure_operation_ids": [],
+                    "projection_generation_id": Value::Null,
+                    "resulting_dependency_generation": Value::Null,
+                    "redacted_by_policy": true,
+                });
+                let size = serde_json::to_vec(&candidate).map_err(|_| "storage")?.len() + 100;
+                if bytes + size > RESPONSE - 16384 {
+                    if items.is_empty() {
+                        return Err("budget_exhausted");
+                    }
+                    partial = true;
+                    break;
+                }
+                bytes += size;
+                redacted += 1;
+                candidate
+            };
+
+            last_processed = Some((row_scope, operation_id));
+            items.push(item);
+        }
+
+        let continuation = if partial {
+            last_processed.map(|(after_scope, after_operation_id)| {
+                self.insert_receipt_cursor(ReceiptCursorEntry {
+                    scope_filter: scope.map(str::to_string),
+                    outcome_filter: outcome.map(str::to_string),
+                    policy,
+                    after_scope,
+                    after_operation_id,
+                })
+            })
+        } else {
+            None
+        };
+        let reason = if time_capped {
+            Some("operation_work_deadline")
+        } else if partial {
+            Some("page_or_work_or_byte_cap")
+        } else {
+            None
+        };
+        let result = json!({
+            "status": if partial { "partial" } else { "complete" },
+            "items": items,
+            "context": Self::finished(context),
+            "scope": {
+                "scope_filter": scope,
+                "outcome_filter": outcome,
+                "limit": limit,
+                "examined": examined,
+                "returned": items.len(),
+                "withheld": withheld,
+                "redacted": redacted,
+                "continuation": continuation,
+                "ordering": if scope.is_some() { "operation_id_ascending" } else { "scope_then_operation_id_ascending" },
+                "policy": policy,
+                "response_byte_cap": RESPONSE,
+                "work_deadline_millis": WORK_TIME.as_millis(),
+                "reason": reason,
+            },
+        });
+        if serde_json::to_vec(&result).map_err(|_| "storage")?.len() > RESPONSE {
+            return Err("budget_exhausted");
+        }
+        Ok(result)
+    }
+    pub(crate) fn validate_path_exclusions(
         &self,
-        destination: &std::path::Path,
-    ) -> Result<std::path::PathBuf, &'static str> {
-        if !destination.is_absolute()
-            || destination.components().any(|c| matches!(c, std::path::Component::ParentDir))
+        raw: &str,
+    ) -> Result<(std::path::PathBuf, u64, u64), &'static str> {
+        use std::os::unix::fs::MetadataExt;
+        if raw.is_empty()
+            || raw.contains('\0')
+            || raw.ends_with('/')
+            || raw.ends_with('\\')
+            || raw.split(['/', '\\']).any(|seg| seg == "." || seg == "..")
         {
             return Err("invalid_destination");
         }
-        let parent = destination
+        let raw_path = std::path::Path::new(raw);
+        if !raw_path.is_absolute() {
+            return Err("invalid_destination");
+        }
+        let file_name = raw_path.file_name().ok_or("invalid_destination")?;
+        let parent = raw_path
             .parent()
             .ok_or("invalid_destination")?
             .canonicalize()
             .map_err(|_| "invalid_destination")?;
-        let destination = parent.join(destination.file_name().ok_or("invalid_destination")?);
-        let product = self.session.path.as_os_str().to_string_lossy();
-        if ["", ".lock", ".rlock", "-wal", "-shm", "-journal"]
-            .iter()
-            .any(|suffix| destination == std::path::Path::new(&format!("{product}{suffix}")))
-        {
+        if !parent.is_dir() {
             return Err("invalid_destination");
+        }
+        let destination = parent.join(file_name);
+        let live_db =
+            self.session.path.canonicalize().unwrap_or_else(|_| self.session.path.clone());
+        for base in [&self.session.path, &live_db] {
+            let product = base.as_os_str().to_string_lossy();
+            if ["", ".lock", ".rlock", "-wal", "-shm", "-journal"]
+                .iter()
+                .any(|suffix| destination == std::path::Path::new(&format!("{product}{suffix}")))
+            {
+                return Err("invalid_destination");
+            }
         }
         let components = destination
             .components()
@@ -1836,15 +3305,61 @@ impl Reader {
         {
             return Err("invalid_destination");
         }
+        let canon_private = self.session.private_root.as_ref().and_then(|p| p.canonicalize().ok());
+        let canon_source_cache =
+            self.session.source_cache.as_ref().and_then(|p| p.canonicalize().ok());
         let current_cache =
             self.session.source_cache_hint.as_ref().and_then(|p| p.canonicalize().ok());
         if self.session.private_root.as_ref().is_some_and(|p| destination.starts_with(p))
+            || canon_private.as_ref().is_some_and(|p| destination.starts_with(p))
             || self.session.source_cache.as_ref().is_some_and(|p| destination.starts_with(p))
+            || canon_source_cache.as_ref().is_some_and(|p| destination.starts_with(p))
             || current_cache.as_ref().is_some_and(|p| destination.starts_with(p))
         {
             return Err("invalid_destination");
         }
-        Ok(destination)
+        let parent_meta = parent.metadata().map_err(|_| "invalid_destination")?;
+        Ok((destination, parent_meta.dev(), parent_meta.ino()))
+    }
+    pub(crate) fn export_destination(
+        &self,
+        destination: &std::path::Path,
+    ) -> Result<std::path::PathBuf, &'static str> {
+        let raw = destination.to_str().ok_or("invalid_destination")?;
+        let (canonical, _, _) = self.validate_path_exclusions(raw)?;
+        Ok(canonical)
+    }
+    pub(crate) fn check_destination_safe_for_read(
+        &self,
+        raw: &str,
+    ) -> Result<SafeReadPath, &'static str> {
+        use std::os::unix::fs::MetadataExt;
+        let (canonical, parent_dev, parent_ino) = self.validate_path_exclusions(raw)?;
+        let mut db_identities = Vec::new();
+        let live_db =
+            self.session.path.canonicalize().unwrap_or_else(|_| self.session.path.clone());
+        for base in [&self.session.path, &live_db] {
+            let product = base.as_os_str().to_string_lossy();
+            for suffix in ["", ".lock", ".rlock", "-wal", "-shm", "-journal"] {
+                let candidate = format!("{product}{suffix}");
+                for meta in
+                    [std::fs::symlink_metadata(&candidate).ok(), std::fs::metadata(&candidate).ok()]
+                        .into_iter()
+                        .flatten()
+                {
+                    let id = (meta.dev(), meta.ino());
+                    if !db_identities.contains(&id) {
+                        db_identities.push(id);
+                    }
+                }
+            }
+        }
+        Ok(SafeReadPath {
+            path: canonical,
+            parent_device: parent_dev,
+            parent_inode: parent_ino,
+            db_identities,
+        })
     }
     pub(crate) fn authorize_export(
         &mut self,
@@ -2035,7 +3550,7 @@ impl Reader {
         }
         let active_physical: bool = c
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM _fathomdb_open_state WHERE key='_fathomdb_physical_erasure' OR (key='_fathomdb_fts_sanitation' AND json_extract(value,'$.phase') IN ('cleaning','finalizing')))",
+                "SELECT EXISTS(SELECT 1 FROM _fathomdb_open_state WHERE key='_fathomdb_physical_erasure' OR (key='_fathomdb_fts_sanitation' AND COALESCE(json_extract(value,'$.phase'), '') NOT IN ('clean','dirty')))",
                 [],
                 |r| r.get(0),
             )
@@ -2062,7 +3577,7 @@ impl Reader {
             .map_err(map_err)?;
         Ok(pending_redactions)
     }
-    fn check_nonexistent_path(path: &std::path::Path) -> Result<(), &'static str> {
+    pub(crate) fn check_nonexistent_path(path: &std::path::Path) -> Result<(), &'static str> {
         match std::fs::symlink_metadata(path) {
             Ok(meta) if meta.file_type().is_symlink() => Err("invalid_destination"),
             Ok(_) => Err("destination_unavailable"),
@@ -2119,10 +3634,15 @@ impl Reader {
         {
             return Err("invalid_destination");
         }
+        let canon_private = self.session.private_root.as_ref().and_then(|p| p.canonicalize().ok());
+        let canon_source_cache =
+            self.session.source_cache.as_ref().and_then(|p| p.canonicalize().ok());
         let current_cache =
             self.session.source_cache_hint.as_ref().and_then(|p| p.canonicalize().ok());
         if self.session.private_root.as_ref().is_some_and(|p| destination.starts_with(p))
+            || canon_private.as_ref().is_some_and(|p| destination.starts_with(p))
             || self.session.source_cache.as_ref().is_some_and(|p| destination.starts_with(p))
+            || canon_source_cache.as_ref().is_some_and(|p| destination.starts_with(p))
             || current_cache.as_ref().is_some_and(|p| destination.starts_with(p))
         {
             return Err("invalid_destination");
@@ -2439,6 +3959,50 @@ fn utf8_prefix(bytes: &[u8], limit: usize) -> Result<(String, usize), &'static s
     Ok((std::str::from_utf8(&bytes[..n]).map_err(|_| "invalid_utf8")?.to_string(), n))
 }
 
+fn parse_canonical_positive_i64(raw: &str) -> Option<i64> {
+    let bytes = raw.as_bytes();
+    if bytes.is_empty() || !matches!(bytes[0], b'1'..=b'9') || !bytes.iter().all(u8::is_ascii_digit)
+    {
+        return None;
+    }
+    raw.parse::<i64>().ok().filter(|&v| v > 0)
+}
+
+pub(crate) fn scope_has_active_erasure_or_sanitation(
+    c: &crate::session::ReadConnection,
+    scope: &str,
+    cache: &mut HashMap<String, bool>,
+) -> Result<bool, &'static str> {
+    if let Some(&cached) = cache.get(scope) {
+        return Ok(cached);
+    }
+    let map_err = |err: rusqlite::Error| {
+        if err.sqlite_error_code() == Some(rusqlite::ErrorCode::OperationInterrupted) {
+            "budget_exhausted"
+        } else {
+            "storage"
+        }
+    };
+    let exists: bool = c
+        .query_row(
+            "SELECT EXISTS(\
+                SELECT 1 FROM _fathomdb_erasure_requests \
+                WHERE phase NOT IN ('complete','withdrawn_before_removal') \
+                  AND scope=?1\
+            ) OR EXISTS(\
+                SELECT 1 FROM _fathomdb_open_state \
+                WHERE key='_fathomdb_physical_erasure' \
+                   OR (key='_fathomdb_fts_sanitation' \
+                       AND COALESCE(json_extract(value,'$.phase'), '') NOT IN ('clean','dirty'))\
+            )",
+            [scope],
+            |r| r.get(0),
+        )
+        .map_err(map_err)?;
+    cache.insert(scope.to_string(), exists);
+    Ok(exists)
+}
+
 #[cfg(test)]
 #[path = "../tests/integration/eligibility.rs"]
 mod eligibility_tests;
@@ -2454,3 +4018,15 @@ pub(crate) mod vector;
 
 #[path = "graph.rs"]
 pub(crate) mod graph;
+
+#[path = "diagnostics.rs"]
+pub(crate) mod diagnostics;
+
+#[path = "distributions.rs"]
+pub(crate) mod distributions;
+
+#[path = "workspace.rs"]
+pub(crate) mod workspace;
+
+#[path = "filtered_export.rs"]
+pub(crate) mod filtered_export;

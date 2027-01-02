@@ -4443,5 +4443,5 @@ FROM canonical_property_values \
 WHERE (entity_class, write_cursor, attr_name) > (?1, ?2, ?3) \
 ORDER BY entity_class, write_cursor, attr_name LIMIT 1";
 
-#[cfg(test)]
+#[cfg(all(test, feature = "operator"))]
 mod tests;

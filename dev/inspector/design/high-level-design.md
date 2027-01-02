@@ -1,56 +1,87 @@
 ---
 title: FathomDB Inspector — high-level design
-date: 2026-12-14
+date: 2026-12-31
 product: FathomDB Inspector
-target_release: 0.3.0
-desc: Inspector-owned composition, operation contracts, capability evidence and evolution boundaries through FathomDB 0.8.39 / Schema 41
+target_release: 0.4.0
+desc: Inspector-owned composition, operation contracts, capability evidence and evolution boundaries through FathomDB 0.8.40 / Schema 42
 status: ACTIVE
-blast_radius: Inspector-owned composition and feature handoffs; dependency source remains unchanged
+blast_radius: Inspector-owned composition and feature handoffs plus surgical read-only fathomdb-engine/integrity-check feature split (D-IS-03)
 ---
 
 # FathomDB Inspector — high-level design
 
-Current delivery scope is Inspector `0.3.0` targeting FathomDB `0.8.39`
-(compiled Schema `41`, unchanged from `0.8.36` Path A packed-BLOB vector storage without `sqlite-vec`, with `0.8.38` `Engine::open_readonly` live-writer/snapshot coexistence and WAL health telemetry).
-Original v0.1/0.2.0 mandatory obligations and qualification baselines carry
-forward unchanged; historical source/design baselines and V01 identifiers
-retain their meaning.
+Current delivery scope is Inspector `0.4.0` targeting FathomDB `0.8.40`
+(compiled Schema `42` Path A packed-BLOB vector storage without `sqlite-vec`,
+with `Engine::open_readonly` live-writer/snapshot coexistence, WAL health
+telemetry, scale-safe SQL admission, `0.8.40` retrieval/lifecycle parity,
+read-only `integrity-check` diagnostics, bounded distributions, vector stage
+compare + 2D PCA, stored FTS history, portable DB-bound workspaces, and
+bounded filtered export). Original v0.1/0.2.0/0.3.0 mandatory obligations and
+qualification baselines carry forward unchanged; historical source/design
+baselines and V01 identifiers retain their meaning.
 
-## Current 0.3.0 / FathomDB 0.8.39 execution and release design
+## Current 0.4.0 / FathomDB 0.8.40 execution and release design
 
-Inspector builds on the completed `0.2.0` / `0.2.1` record, lexical, vector,
-graph, provenance, and A/B comparison foundation, carrying forward:
+Inspector `0.4.0` (`plan-0.4.0.md`, `IS-10`..`IS-50`) builds on the completed
+`0.2.0` / `0.2.1` / `0.3.0` foundation, adding and carrying forward:
 
-- **Schema `41` Path A `40`-table `TABLE_MANIFEST` admission (`0.8.36`):**
+- **Schema `42` Path A `40`-table `TABLE_MANIFEST` admission & scale-safe SQL admission (`IS-10`):**
   Validates all `40` tables in `fathomdb_schema::TABLE_MANIFEST` (including the
-  five Path A vector tables `_fathomdb_vector_chunks`,
-  `_fathomdb_vector_chunk_sq8`, `_fathomdb_vector_chunk_attrs`,
-  `_fathomdb_vector_row_loc`, and `_fathomdb_vector_f32`, plus
-  `_fathomdb_schema_migrations` and `_fathomdb_embedder_profiles.{chunk_rows,quant_mode,model_blob}`),
-  refuses rogue `vector_default*` tables, out-of-range `chunk_rows`, invalid
-  `quant_mode`, non-`NULL` `model_blob`, and Schema `40` (`0.8.35`) and older,
-  with zero `sqlite-vec` / `vec0` linkage.
-- **Outside-`body` `properties`, active-`scope` UI, and historical `as_of` graph (`0.8.31`–`0.8.32`):**
-  Inspects structured JSON `properties` on nodes and edges (`detail_field`,
-  `chunk`, `tree`), enforces `D-01`-subordinate multi-scope discovery and
-  per-view scope isolation, and supports mutually exclusive
-  `as_of_write_cursor` / `as_of_epoch_ms` stored and native graph traversals.
-- **Whole-database hot backup & `fathomdb.logical-export/v2` (`0.8.34`):**
-  Exposes explicit `op: "database_backup"` (`Engine::backup` `VACUUM INTO` hot
-  snapshot with streaming `64 KiB` SHA-256 + `.sha256` sidecar and
-  `PRAGMA integrity_check`) and `op: "database_export"`
-  (`fathomdb.logical-export/v2` directory or `.tar`, optional
-  `include_vectors`, `--show-erased`-gated `include_audit`) under non-overwrite,
-  symlink, `D-01`, and `HITL-3` queued-erasure guards.
-- **`D4 = B` Ubuntu 24.04 qualification & GitHub Release delivery:**
-  Native Ubuntu 24.04 (`glibc 2.39`) Chromium + bundled SQLite qualification
-  (zero Docker, `openbox`, `xdotool`, or `sudo`), hosted
-  `inspector-browser-smoke` Playwright CI in `.github/workflows/ci.yml`,
-  automated GitHub Release packaging via `.github/workflows/release.yml`
-  (`build-inspector`), and unsigned local verification/promotion via
-  `src/inspector/tools/local-release.py`. `INS-020-LOCAL-RELEASE` removes the
-  unperformed five-person human study; T-01–T-05 and High functional goals
-  remain.
+  five Path A vector tables, `_fathomdb_schema_migrations`, and
+  `_fathomdb_embedder_profiles.{chunk_rows,quant_mode,model_blob}`), refuses
+  rogue `vector_default*` tables and Schema `41` (`0.8.39`) and older with zero
+  `sqlite-vec` linkage, and replaces legacy `100k`-row admission caps with
+  single-pass SQL aggregate `lexical_admission` / `graph_admission` over a
+  `2_000_000`-tick / 30 s admission connection while preserving `VALUE_CAP`
+  (`16 MiB`) and `BYTE_CAP` (`64 MiB`).
+- **`0.8.40` retrieval parity & staged lifecycle (`IS-20`):**
+  Wires `CollapseOptions` + `GroupingDiagnostics` into `lexical` and `serving`
+  (`search_frozen_with_ce_options`, `rerank_depth = 0`, preserving `D-IS-02`
+  zero-CE exclusion); exposes full `ReadView`, `SearchFilter`,
+  `GraphArmOptions`, `SnippetOptions`, `hints`, and live `SoftFallback` on
+  `serving`; adds strict `absent_under_active_only_retention_policy`
+  attribution in `vectors()`; adds Browse lifecycle `state` filtering,
+  read-only `op: "actuation_receipts"` (opaque `r<32-hex>` pagination, full
+  `D-01` redaction matrix sharing `scope_has_active_erasure_or_sanitation`),
+  and keyset-paginated derived children in `associations` and `investigate`.
+- **Read-only `integrity-check` split (`D-IS-03`), diagnostics, distributions & deep views (`IS-30`):**
+  Splits read-only `integrity-check` out of `fathomdb-engine/operator`
+  (`operator = ["logical-export-v2", "integrity-check"]`) so
+  `fathomdb-inspector` links zero `operator`-only recovery/admin symbols
+  (enforced on both debug and packaged release binaries via
+  `src/inspector/tools/check-no-operator-symbols.sh`). Adds five bounded
+  read-only ops: `integrity_check` (via `check_integrity_bounded_on_connection`
+  on a `25 s` interruptible connection), resumable `data_plane_integrity`
+  (opaque `i<32-hex>` cursors, whole-DB scoped redaction, finding-level `D-01`
+  redaction), `distributions` (`D-01`-filtered facets, `body_bytes_summary`,
+  `WITHOUT ROWID`-safe `canonical_property_values`) + Browse
+  `property_predicates`, `vector_stage_compare` (Binary Hamming / optional SQ8
+  / exact f32 L2 + optional zero-CDN deterministic 2D Gram-matrix PCA inline
+  SVG), and `lexical_stored_history` (all four Schema `42` FTS shadow tables).
+- **In-session history, portable DB-bound workspaces & supervisor-brokered filtered export (`IS-40`):**
+  Keeps session query history (`<= 50`), saved queries (`<= 64`), and bookmarks
+  (`<= 100`) strictly in JS memory (zero `localStorage`/`sessionStorage`/
+  `IndexedDB`). Adds supervisor `SCM_RIGHTS` FD-brokered `workspace_save` /
+  `workspace_load` / `workspace_validate` (`fathomdb-inspector-workspace-v1`,
+  `<= 512 KiB`, server-side handle-derived bookmark metadata, `database_id` +
+  Schema `42` binding, live `D-01` oracle-free re-validation) and
+  `filtered_export` (JSON / NDJSON / RFC 4180 formula-neutralized CSV,
+  `<= 32 MiB`, `FOOTER_RESERVE`, `0o600`, `O_CREAT | O_EXCL | O_NOFOLLOW`,
+  FIFO/hardlink refusal, `fstat == 0` unlink on refusal, fail-closed
+  cancel/partial handling).
+- **Carried `0.3.0` capabilities & `D4 = B` Ubuntu 24.04 delivery:**
+  Outside-`body` `properties`, active-`scope` UI subordinate to `D-01`,
+  historical `as_of` graph exploration, `1F` graph pagination, read-only
+  `"metrics"` Telemetry view, whole-database **Backup DB** and **Export Archive
+  (v2)** (`logical-export/v2` with `vector_retention`), native Ubuntu 24.04
+  (`glibc 2.39`) Chromium + bundled SQLite qualification, hosted
+  `inspector-browser-smoke` Playwright CI (including `parity-0840.mjs`,
+  `retrieval-lifecycle-0840.mjs`, `diagnostics-deep-0840.mjs`, and
+  `workspaces-export-0840.mjs`), automated GitHub Release packaging via
+  `.github/workflows/release.yml` (`build-inspector`), and unsigned local
+  verification/promotion via `src/inspector/tools/local-release.py`.
+  `INS-020-LOCAL-RELEASE` removes the unperformed five-person human study;
+  T-01–T-05 and High functional goals remain.
 
 ## Authority and selected baseline
 
@@ -67,17 +98,17 @@ unavailable/not-applicable, not an architecture blocker. See the
 
 Historical baselines progressed from S16 (`0.8.27` / Schema `34`) through
 `0.2.0` (`0.8.29` / Schema `37`), `0.2.1` (`0.8.30` / Schema `37`), `0.3.0`
-(`0.8.31` / Schema `38`), `0.8.32` (Schema `39`), and `0.8.34`/`0.8.35`
-(Schema `40`). The current composition targets FathomDB `0.8.39` (compiled
-Schema `41`, unchanged from `0.8.36` `40`-table `TABLE_MANIFEST` Path A vector storage) with the
-workspace's locked Rust `1.95` dependency pins. It admits format `41` only and
-refuses Schema `40` and older without mutating files. Use exact format-`41`
-layout facts, Path A packed-vector shape checks, clean visibility coalescing,
-and actual queued request cursor membership. A schema number alone does not
-qualify a composition.
+(`0.8.31` / Schema `38` through `0.8.39` / Schema `41`). The current `0.4.0`
+composition targets FathomDB `0.8.40` (compiled Schema `42`, `40`-table
+`TABLE_MANIFEST` Path A vector storage) with the workspace's locked Rust `1.95`
+dependency pins. It admits format `42` only and refuses Schema `41` and older
+without mutating files. Use exact format-`42` layout facts, Path A
+packed-vector shape checks, clean visibility coalescing, and actual queued
+request cursor membership. A schema number alone does not qualify a
+composition.
 
 Choose one Linux x86_64 offline tar artifact,
-`fathomdb-inspector-0.3.0-linux-x86_64` (version derived dynamically from
+`fathomdb-inspector-0.4.0-linux-x86_64` (version derived dynamically from
 `src/inspector/Cargo.toml`): a Rust executable with supervisor, HTTP shell and
 internal worker modes, plus bundled HTML/CSS/JavaScript modules. Use standard
 browser DOM, SVG and ES modules; no UI framework, graph library, bundler, Node
@@ -866,20 +897,23 @@ content/metadata checks<=201 validate every displayed owner, including standalon
 frozen graph evidence after unpin and wall-clock lifecycle expiry. Policy changes
 retain their original strict global invalidation behavior.
 
-## Installed composition — `0.3.0` (`D4 = B` Ubuntu 24.04, superseding historical `0.2.0` Slice 70)
+## Installed composition — `0.4.0` (`D4 = B` Ubuntu 24.04, superseding historical `0.2.0` Slice 70)
 
 Historical `0.2.0` (Slice 70) built an Ubuntu 22.04 / `glibc 2.35` artifact
 (`GLIBC <= 2.34`) using X11 `Alt+F4` window close. Starting with `0.2.1` and
-carried forward through `0.3.0` / FathomDB `0.8.39`, Inspector adopts `D4 = B`:
-native Ubuntu 24.04 (`glibc 2.39`) Linux x86_64 userland, kernel
-`7.0.0-43-generic` (Landlock ABI `>= 3`), Chromium `156.0.8078.4` with normal
-Chromium sandbox, bundled SQLite (zero `sqlite-vec`, GTK4/WebKitGTK, Docker,
-`openbox`, `xdotool`, or `sudo`), and CDP `Browser.close` lifecycle checks.
-Shipping explicitly selects `--features cached-cpu` with `fixture-control`
-false and `compiled_schema = 41`. `.github/workflows/release.yml`
-(`build-inspector`) builds, verifies ELF `GLIBC <= 2.39`, seals, verifies, and
-attaches `fathomdb-inspector-0.3.0-linux-x86_64.tar.gz` and `.sha256` to the
-GitHub Release alongside local `local-release.py` verification/promotion.
-Committed tools and their parameters are indexed in the
+carried forward through `0.3.0` and `0.4.0` / FathomDB `0.8.40`, Inspector
+adopts `D4 = B`: native Ubuntu 24.04 (`glibc 2.39`) Linux x86_64 userland,
+kernel `7.0.0-43-generic` (Landlock ABI `>= 3`), Chromium `156.0.8078.4` with
+normal Chromium sandbox, bundled SQLite (zero `sqlite-vec`, GTK4/WebKitGTK,
+Docker, `openbox`, `xdotool`, or `sudo`), and CDP `Browser.close` lifecycle
+checks. Shipping explicitly selects `--features cached-cpu` with
+`fixture-control` false, `compiled_schema = 42`, and read-only
+`integrity-check` verified free of `operator` recovery symbols via
+`src/inspector/tools/check-no-operator-symbols.sh`.
+`.github/workflows/release.yml` (`build-inspector`) builds, verifies ELF
+`GLIBC <= 2.39` and symbol boundaries, seals, verifies, and attaches
+`fathomdb-inspector-0.4.0-linux-x86_64.tar.gz` and `.sha256` to the GitHub
+Release alongside local `local-release.py` verification/promotion. Committed
+tools and their parameters are indexed in the
 [source tool guide](../../../src/inspector/tools/README.md). The five-participant
 human study remains unperformed and removed by `INS-020-LOCAL-RELEASE`.

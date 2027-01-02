@@ -12,6 +12,27 @@ fn main() {
         println!("{}", fixtures::parity_0840(&dir).display());
         return;
     }
+    if std::env::args().nth(2).as_deref() == Some("retrieval-lifecycle-0840") {
+        println!("{}", fixtures::retrieval_lifecycle_0840(&dir).display());
+        return;
+    }
+    if std::env::args().nth(2).as_deref() == Some("diagnostics-deep-0840") {
+        println!("{}", fixtures::diagnostics_deep_0840(&dir).display());
+        return;
+    }
+    if std::env::args().nth(2).as_deref() == Some("transition-deleted") {
+        let identity = std::env::args().nth(3).expect("logical_id");
+        let opened =
+            fathomdb_engine::Engine::open_with_choice(&dir, fathomdb_engine::EmbedderChoice::None)
+                .unwrap();
+        opened
+            .engine
+            .transition(&identity, fathomdb_engine::LifecycleState::Deleted, None)
+            .unwrap();
+        opened.engine.close().unwrap();
+        println!("transitioned");
+        return;
+    }
     #[cfg(feature = "cached-cpu")]
     if std::env::args().nth(2).as_deref() == Some("parity-0839-vector") {
         println!("{}", fixtures::parity_0839_vector(&dir).display());

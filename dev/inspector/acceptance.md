@@ -1,27 +1,33 @@
 ---
 title: Inspector acceptance criteria
-date: 2026-12-14
+date: 2026-12-31
 product: FathomDB Inspector
-target_release: 0.3.0
-desc: Stable Inspector criteria, fixtures, and active delivery signals through FathomDB 0.8.39 / Schema 41
+target_release: 0.4.0
+desc: Stable Inspector criteria, fixtures, and active delivery signals through FathomDB 0.8.40 / Schema 42
 status: ACTIVE
 ---
 
 # Inspector acceptance criteria
 
-Current delivery scope targets FathomDB `0.8.39` (Schema `41`, unchanged from `0.8.36`; `40`-table
-`TABLE_MANIFEST`-backed Path A admission without `sqlite-vec`, active-`scope`
-UI, whole-database hot backup + `fathomdb.logical-export/v2` archive export,
+Current delivery scope (`0.4.0`) targets FathomDB `0.8.40` (Schema `42`,
+`40`-table `TABLE_MANIFEST`-backed Path A admission without `sqlite-vec`,
+scale-safe SQL admission, `CollapseOptions` grouped search, full Serving
+options, staged lifecycle & Actuation Receipts, read-only Health & Anomalies
+via `integrity-check` with zero `operator` recovery symbols, Data Summaries &
+Property Distributions, Vector Stage Compare + 2D PCA, Stored FTS History,
+portable DB-bound Workspaces, bounded Filtered Export, active-`scope` UI,
+whole-database hot backup + `fathomdb.logical-export/v2` archive export,
 hosted `inspector-browser-smoke` CI, and GitHub Release `build-inspector`
-artifact delivery), building on the `0.8.34`/`0.8.35` (Schema `40`), `0.8.32`
-(`R32-06`), `0.3.0` (`R31-08`), `0.2.1`, and owner-adopted `0.2.0`
-(`INS-020-LOCAL-RELEASE`) baselines.
+artifact delivery), building on `0.8.36`–`0.8.39` (Schema `41`),
+`0.8.34`/`0.8.35` (Schema `40`), `0.8.32` (`R32-06`), `0.3.0` (`R31-08`),
+`0.2.1`, and owner-adopted `0.2.0` (`INS-020-LOCAL-RELEASE`) baselines.
 Functional INS/V01/X, T-01–T-05, High investigation goals, `AC31-60-*`,
-`R32-06`, and `0.8.34` backup/export checks (`tests/integration/backup_export.rs`,
-`tests/browser/backup-export.mjs`) remain required. The five-person study was
-removed by owner decision; no human sessions occurred or count as passed.
-Historical `0.2.0` local release evidence (`dist/inspector/0.2.0/`) retains its
-actual version and execution scope.
+`R32-06`, `0.8.34` backup/export checks (`tests/integration/backup_export.rs`,
+`tests/browser/backup-export.mjs`), and `0.4.0` slice criteria
+(`AC-IS10-01`..`AC-IS50-04` in [plan-0.4.0.md](plan-0.4.0.md)) remain required.
+The five-person study was removed by owner decision; no human sessions occurred
+or count as passed. Historical `0.2.0` / `0.2.1` / `0.3.0` release evidence
+retains its actual version and execution scope.
 
 ## Acceptance criteria
 
@@ -126,9 +132,11 @@ also exercises INS-X02–X05 and INS-X07–X11 rather than assuming those pass. 
 - **INS-X09 — installed lifecycle:** On the declared exact target, an installed/bundled artifact launches without a development server or Internet, discloses Engine mode before attach, opens a supported F-07 database, exercises all native views and exits within the stated bound with owned locks/handles/workers released. Missing models and refusal paths remain actionable; a skipped required positive view fails qualification.
 - **INS-X10 — aggregate resource contract:** F-06 meets every row of the requirements operating-budget table across repeated navigation, cancel/retry, queued work and detach. Validate bytes/rows/examined links, peak memory, retained observations, acknowledged cancellation versus execution completion and finite shutdown. Budget exhaustion yields scoped partial/cancelled/busy outcomes, never complete empty success. Exact large/Unicode/numeric values round-trip through chunks and explicit copy.
 
-- **INS-X11 — erasure-pending export:** With `--show-erased` and other applicable gates satisfied, explicitly export selected still-retained erasure-pending content to a local destination with exact value/identity/revision/context, bounded streaming and honest complete/partial/cancelled/error outcomes. F-04/F-06 checks bytes/structured values, all overlap restrictions, content disappearing before/during read and no mutation/network/erasure delay. With no flag or a denying overlapping gate, export, copy and alternate representation/evidence paths cannot disclose that content. Positive Engine end-to-end export is required only where a qualified supported Engine legitimately exposes readable retained-erasure content. Otherwise real Engine tests verify atomic deletion/absence/no reconstruction and no eligible target under all flags; typed policy/export contract tests cover supplied-content gate/stream semantics without mocking the database or fabricating storage state. Report that qualification scope explicitly. Arbitrary query-result export/share
-remains deferred; whole-database hot backup and `fathomdb.logical-export/v2`
-archive export (`0.8.34`) are governed separately under `requirements.md`.
+- **INS-X11 — erasure-pending export:** With `--show-erased` and other applicable gates satisfied, explicitly export selected still-retained erasure-pending content to a local destination with exact value/identity/revision/context, bounded streaming and honest complete/partial/cancelled/error outcomes. F-04/F-06 checks bytes/structured values, all overlap restrictions, content disappearing before/during read and no mutation/network/erasure delay. With no flag or a denying overlapping gate, export, copy and alternate representation/evidence paths cannot disclose that content. Positive Engine end-to-end export is required only where a qualified supported Engine legitimately exposes readable retained-erasure content. Otherwise real Engine tests verify atomic deletion/absence/no reconstruction and no eligible target under all flags; typed policy/export contract tests cover supplied-content gate/stream semantics without mocking the database or fabricating storage state. Report that qualification scope explicitly. Bounded `filtered_export` (JSON/NDJSON/CSV) and DB-bound
+`fathomdb-inspector-workspace-v1` workspaces (`0.4.0`, `IS-40`) as well as
+whole-database hot backup and `fathomdb.logical-export/v2` archive export
+(`0.8.34`) are governed separately under `requirements.md` and `plan-0.4.0.md`
+and independently enforce `D-01` at delivery time.
 
 ## Fixtures and evaluation
 

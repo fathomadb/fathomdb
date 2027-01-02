@@ -1100,7 +1100,7 @@ pub(crate) fn load_projection_registry(
     Ok(out)
 }
 
-#[cfg(feature = "operator")]
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 pub(crate) fn load_projection_registry_row(
     conn: &Connection,
     entity_class: PropertyEntityClass,

@@ -9,6 +9,15 @@ import {
   parsePredicateDraft,
   formatVectorRetention,
   formatVectorChunks,
+  formatGroupingSummary,
+  formatSoftFallback,
+  formatReceiptOutcome,
+  formatIntegritySectionStatus,
+  formatBodyBytesSummary,
+  formatStageOverlap,
+  formatBookmarkStatus,
+  formatFilteredExportSummary,
+  dedupeExportHandles,
 } from "/presentation.mjs";
 import { entries, comparisonPage, canonicalCorrespondence } from "/comparison.mjs";
 const BUILD = "__INSPECTOR_BUILD__";
@@ -26,7 +35,133 @@ let pair,
   navigation = 0,
   activeScope = null,
   discoveredScopes = [],
-  maintenanceState = freshMaintenanceState();
+  lastDatabaseIdentity = null,
+  maintenanceState = freshMaintenanceState(),
+  workspaceState = freshWorkspaceState();
+const MAX_SESSION_HISTORY = 50;
+const MAX_SAVED_QUERIES = 64;
+const MAX_BOOKMARKS = 100;
+const WORKSPACE_QUERY_OPS = new Set([
+  "page",
+  "lexical",
+  "serving",
+  "distributions",
+  "lexical_stored_history",
+  "actuation_receipts",
+]);
+function freshWorkspaceState() {
+  return {
+    history: [],
+    savedQueries: [],
+    bookmarks: [],
+    nextId: 1,
+    saveDestination: "",
+    loadPath: "",
+    saveBusy: false,
+    loadBusy: false,
+    revalidateBusy: false,
+    saveResult: null,
+    saveError: null,
+    loadResult: null,
+    loadError: null,
+  };
+}
+function nextWorkspaceId(prefix) {
+  const n = workspaceState.nextId++;
+  return `${prefix}-${n}`;
+}
+function sanitizeWorkspaceLabel(raw, fallback = "item") {
+  const cleaned = String(raw ?? "")
+    .replace(/[\u0000-\u001F\u007F-\u009F]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const base = cleaned || fallback;
+  const enc = new TextEncoder();
+  if (enc.encode(base).length <= 256) return base;
+  let out = "";
+  let used = 0;
+  for (const ch of base) {
+    const chBytes = enc.encode(ch).length;
+    if (used + chBytes > 256) break;
+    out += ch;
+    used += chBytes;
+  }
+  return out.trim() || fallback;
+}
+function boundedExpectedId(value, maxBytes, totalBytesHint = null, allowEmpty = false) {
+  if (typeof value !== "string") return null;
+  if (!allowEmpty && value.length === 0) return null;
+  if (value.includes("\0")) return null;
+  if (totalBytesHint !== null && totalBytesHint !== undefined) {
+    const hinted = Number(totalBytesHint);
+    if (Number.isFinite(hinted) && hinted > maxBytes) return null;
+  }
+  if (new TextEncoder().encode(value).length > maxBytes) return null;
+  return value;
+}
+function formatQueryLabel(req) {
+  if (!req || typeof req !== "object") return "query";
+  if (req.op === "page") {
+    const f = req.filter ?? {};
+    const parts = [req.class ?? "node"];
+    if (f.state) parts.push(`state=${f.state}`);
+    if (f.kind) parts.push(`kind=${f.kind}`);
+    if (f.identity) parts.push(`id=${f.identity}`);
+    if (f.scope !== undefined) parts.push(`scope=${f.scope === "" ? '""' : f.scope}`);
+    return sanitizeWorkspaceLabel(`Browse ${parts.join(" · ")}`, "Browse query");
+  }
+  if (req.op === "lexical") {
+    return sanitizeWorkspaceLabel(`Lexical (${req.route ?? "body"}): ${req.query ?? ""}`, "Lexical query");
+  }
+  if (req.op === "serving") {
+    return sanitizeWorkspaceLabel(`Hybrid serving: ${req.query ?? ""}`, "Hybrid serving query");
+  }
+  if (req.op === "distributions") {
+    return sanitizeWorkspaceLabel(
+      `Distributions (${req.class ?? "node"}${req.kind ? ` · ${req.kind}` : ""})`,
+      "Distributions query",
+    );
+  }
+  if (req.op === "lexical_stored_history") {
+    return sanitizeWorkspaceLabel(
+      `Stored FTS (${req.table ?? "search_index"}${req.query ? `: ${req.query}` : ""})`,
+      "Stored FTS query",
+    );
+  }
+  if (req.op === "actuation_receipts") {
+    return sanitizeWorkspaceLabel(
+      `Actuation receipts${req.outcome ? ` (${req.outcome})` : ""}`,
+      "Actuation receipts query",
+    );
+  }
+  return sanitizeWorkspaceLabel(String(req.op ?? "query"), "query");
+}
+function sanitizePortableQuery(req) {
+  const clean = structuredClone(req);
+  if (clean.op === "actuation_receipts") delete clean.after;
+  return clean;
+}
+function recordQueryHistory(request) {
+  if (!request || !WORKSPACE_QUERY_OPS.has(request.op)) return;
+  const clean = sanitizePortableQuery(request);
+  const serialized = JSON.stringify(clean);
+  if (new TextEncoder().encode(serialized).length > 16384) return;
+  const label = formatQueryLabel(clean);
+  const existingIdx = workspaceState.history.findIndex(
+    (entry) => JSON.stringify(entry.request) === serialized,
+  );
+  if (existingIdx >= 0) workspaceState.history.splice(existingIdx, 1);
+  workspaceState.history.unshift({
+    id: nextWorkspaceId("h"),
+    label,
+    op: clean.op,
+    request: clean,
+    recordedAt: new Date().toISOString(),
+  });
+  if (workspaceState.history.length > MAX_SESSION_HISTORY) {
+    workspaceState.history.length = MAX_SESSION_HISTORY;
+  }
+}
 function freshMaintenanceState() {
   return {
     backup: { destination: "", busy: false, result: null, error: null },
@@ -44,6 +179,12 @@ function freshMaintenanceState() {
 function updateDiscoveredScopes(catalog) {
   if (Array.isArray(catalog?.scopes)) {
     discoveredScopes = catalog.scopes.map((entry) => ({ ...entry }));
+  }
+  if (catalog?.database?.identity) {
+    lastDatabaseIdentity = {
+      id: catalog.database.identity,
+      schema: catalog.database.schema ?? 42,
+    };
   }
 }
 function isMultiScope() {
@@ -167,6 +308,15 @@ function invalidate(message) {
   cacheVersion++;
   for (const item of observations.values()) evict(item.data, item);
   observations.clear();
+  // Scrub cached bookmark previews and handles on visibility drift while preserving structural locators.
+  for (const bm of workspaceState.bookmarks) {
+    bm.record = null;
+    bm.handle = null;
+    bm.changes = [];
+    if (bm.status !== "withheld_or_missing") {
+      bm.status = "needs_revalidate";
+    }
+  }
   if (view) render();
   say(message);
 }
@@ -222,7 +372,9 @@ function forget() {
   view = null;
   activeScope = null;
   discoveredScopes = [];
+  lastDatabaseIdentity = null;
   maintenanceState = freshMaintenanceState();
+  workspaceState = freshWorkspaceState();
   attachmentStatus();
 }
 async function api(request, retain = true, accept = () => true, options = {}) {
@@ -270,6 +422,7 @@ async function api(request, retain = true, accept = () => true, options = {}) {
     throw Object.assign(Error(data.error ?? data.status), { details: data });
   }
   acceptContext(data.context);
+  if (retain) recordQueryHistory(request);
   return retain ? observe(data, request) : data;
 }
 async function validate(current, accept = () => true) {
@@ -284,6 +437,8 @@ async function validate(current, accept = () => true) {
         for (const link of data.links) for (const target of link.targets) handles.add(target.handle);
         for (const attribute of data.attributes) if (attribute.handle) handles.add(attribute.handle);
       }
+      for (const target of current.associationsExtraTargets ?? [])
+        if (target?.handle) handles.add(target.handle);
     } else if (current?.kind === "graph_evidence") {
       const item=observations.get(current.data?.observation);
       if(item)collectComparisonHandles(item,handles,metadataHandles);
@@ -295,18 +450,37 @@ async function validate(current, accept = () => true) {
         for(const link of data.links??[])if(link.target)handles.add(link.target.handle);
         for(const item of data.items??[])for(const record of [item.target,item.terminal_edge,...(item.origin_records??[])])if(record)handles.add(record.handle);
       }
+      for(const link of current.extraLinks??[])if(link?.target?.handle)handles.add(link.target.handle);
+    } else if (current?.kind === "actuation_receipts") {
+      for (const receipt of current.data?.items ?? [])
+        for (const target of receipt.affected_targets ?? [])
+          if (target?.handle) handles.add(target.handle);
+    } else if (current?.kind === "health") {
+      for (const finding of current.dpiData?.findings ?? [])
+        for (const target of finding.targets ?? [])
+          if (target?.handle) handles.add(target.handle);
+    } else if (current?.kind === "stored_fts") {
+      for (const item of current.data?.items ?? [])
+        for (const origin of item.origin?.targets ?? [])
+          if (origin?.handle) handles.add(origin.handle);
     } else if (current?.kind === "vector") {
       if(current.handle)handles.add(current.handle);
       for(const data of [current.source,current.data]){
         if(data?.scope?.origin?.handle)handles.add(data.scope.origin.handle);
         if(data?.seed?.origin?.handle)handles.add(data.seed.origin.handle);
         for(const item of data?.items??[])for(const origin of item.origin?.targets??[])handles.add(origin.handle);
+        for(const item of data?.binary_shortlist??[])for(const origin of item.origin?.targets??[])if(origin?.handle)handles.add(origin.handle);
+        for(const item of data?.exact_neighbors??[])for(const origin of item.origin?.targets??[])if(origin?.handle)handles.add(origin.handle);
+        for(const pt of data?.projection?.points??[])if(pt?.handle)handles.add(pt.handle);
       }
     } else if (current?.kind === "lexical") {
       if (current.handle) handles.add(current.handle);
       for (const item of current.data?.items ?? [])
         for (const origin of item.origin?.targets ?? []) handles.add(origin.handle);
       if (current.source?.scope?.origin?.handle) handles.add(current.source.scope.origin.handle);
+    } else if (current?.kind === "workspaces") {
+      for (const bm of workspaceState.bookmarks)
+        if (bm?.handle) handles.add(bm.handle);
     } else if (current?.kind === "page" && current.data?.items) {
       for (const item of current.data.items)
         (item.payload_status === "available" ? handles : metadataHandles).add(item.handle);
@@ -345,11 +519,34 @@ async function refreshView() {
     scrubDOM(current.workspace);
     current.workspace = null;
     current.associations = null;
+    current.associationsExtraTargets = [];
     render();
   } else if (current.kind === "graph") {
     await updateGraph(current,current.request);
   } else if (current.kind === "investigation") {
-    current.data=await api({op:"investigate",handle:current.handle},true,accept);current.workspace=null;render();
+    current.data = await api({ op: "investigate", handle: current.handle }, true, accept);
+    current.extraLinks = [];
+    current.derivedContinuation = current.data.scope?.derived_continuation ?? null;
+    current.dependentsContinuation = current.data.scope?.dependents_continuation ?? null;
+    current.dependentsLoaded = (current.data.links ?? []).some(
+      (l) => l.kind === "registered_dependency_to_dependents",
+    );
+    current.investigationReason = current.data.scope?.reason ?? null;
+    current.workspace = null;
+    render();
+  } else if (current.kind === "actuation_receipts") {
+    const req = {
+      op: "actuation_receipts",
+      limit: current.receiptsLimit ?? 50,
+      ...(current.receiptsScope !== null && current.receiptsScope !== undefined
+        ? { scope: current.receiptsScope }
+        : {}),
+      ...(current.receiptsOutcome ? { outcome: current.receiptsOutcome } : {}),
+    };
+    current.data = await api(req, true, accept);
+    current.after = null;
+    current.feedback = null;
+    render();
   } else if (current.kind === "vector") {
     current.source=await api(current.handle?{op:"vectors",handle:current.handle}:{op:"catalog"},true,accept);
     if(!current.handle)updateDiscoveredScopes(current.source);
@@ -379,6 +576,13 @@ async function refreshView() {
     const scope = current.metricsScope ?? null;
     current.data = await api(scope !== null ? { op: "metrics", scope } : { op: "metrics" }, false, accept);
     render();
+  } else if (current.kind === "health") {
+    current.dpiData = null;
+    await runIntegrityCheck(current, accept);
+  } else if (current.kind === "distributions") {
+    await runDistributions(current, accept);
+  } else if (current.kind === "stored_fts") {
+    await runStoredFts(current, "0", accept);
   } else await inventory(current.activeScope ?? activeScope);
 }
 function formatValidationSuffix(error) {
@@ -388,6 +592,18 @@ function formatValidationSuffix(error) {
   if (!isToken(v.reason)) return "";
   const field = isToken(v.field) ? `${v.field}: ` : "";
   return ` · ${field}${v.reason}`;
+}
+function parseBoundedInt(raw, min, max, fallback, label) {
+  const text = String(raw ?? "").trim();
+  if (text === "") return { ok: true, value: fallback };
+  if (!/^-?\d+$/.test(text)) {
+    return { ok: false, message: `${label} must be an integer between ${min} and ${max}.` };
+  }
+  const parsed = Number(text);
+  if (!Number.isSafeInteger(parsed) || parsed < min || parsed > max) {
+    return { ok: false, message: `${label} must be an integer between ${min} and ${max}.` };
+  }
+  return { ok: true, value: parsed };
 }
 async function run(action) {
   const feedback = ++feedbackSerial;
@@ -705,10 +921,23 @@ function observationSummary(parent,data,submitted={}) {
   const add=(name,value)=>section.append(el("p",`${name}: ${short(value)}`));
   const timed=context=>{const raw=context?.read_started_epoch_ms;return raw?`${epochUTC(raw,"milliseconds")??"UTC unavailable"} · exact epoch milliseconds ${raw}`:"unknown (no time supplied)";};
   add("Method",data.query_context?.route??data.scope?.route??request.route??request.op??"unknown");
+  if(request.table)add("FTS shadow table",request.table);
+  if(request.lifecycle)add("Lifecycle filter",request.lifecycle);
+  if(request.checks)add("Integrity checks",Array.isArray(request.checks)?request.checks.join(", "):String(request.checks));
+  if(request.full!==undefined)add("Full integrity scan",String(request.full));
+  if(request.property_key)add("Property key",request.property_key);
+  if(request.shortlist_k!==undefined)add("Binary shortlist K",request.shortlist_k);
   if(request.query!==undefined)add("Observed query",request.query);
   if(request.property)add("Property",request.property);
   if(data.seed)add("Seed",data.seed.origin?.record?.logical_id??data.seed.logical_id??data.seed.vector_rowid??data.seed.key??"exact seed in evidence");
   add("Filters",request.filter??"not supplied by this route");add("View",request.view??"not supplied by this route");
+  if(request.collapse)add("Collapse",`${request.collapse.collapse_by} (max ${request.collapse.max_per_group ?? 1}/group)`);
+  const groupingText=formatGroupingSummary(data.query_context?.grouping);
+  if(groupingText)add("Grouping",groupingText);
+  const sfText=formatSoftFallback(data.query_context?.soft_fallback);
+  if(sfText)add("Soft fallback",sfText);
+  if(request.graph_options)add("Graph options",request.graph_options);
+  if(Array.isArray(data.query_context?.hints))add("Hints",`${data.query_context.hints.length} emitted`);
   add("Result limit",data.scope?.limit??request.limit??"unknown");
   add("Metric / direction",`${data.scope?.metric??data.scope?.score_family??"not supplied"} / ${data.scope?.direction??data.scope?.score_direction??"not supplied"}`);
   const asOf=data.query_context?.as_of??data.scope?.as_of??data.request?.as_of;
@@ -797,7 +1026,15 @@ function render() {
   if(view?.kind!=="comparison")clearComparison();
   clear();
   if(view?.kind==="comparison"){renderComparison();return;}
-  if (!view?.data || view.data.evicted || (view.source?.evicted && !["lexical","vector"].includes(view.kind))) {
+  if (
+    view?.data?.evicted ||
+    view?.dpiData?.evicted ||
+    (!view?.data &&
+      !["actuation_receipts", "health", "distributions", "stored_fts", "workspaces"].includes(
+        view?.kind,
+      )) ||
+    (view?.source?.evicted && !["lexical", "vector"].includes(view.kind))
+  ) {
     const panel = el("section", null, { class: "panel" });
     actions(panel);
     panel.append(
@@ -823,6 +1060,11 @@ function render() {
   else if (view.kind === "graph_evidence") renderFrozenGraph();
   else if (view.kind === "investigation") renderInvestigation();
   else if (view.kind === "metrics") renderMetrics();
+  else if (view.kind === "actuation_receipts") renderActuationReceipts();
+  else if (view.kind === "health") renderHealth();
+  else if (view.kind === "distributions") renderDistributions();
+  else if (view.kind === "stored_fts") renderStoredFtsHistory();
+  else if (view.kind === "workspaces") renderWorkspaces();
   for(const control of root.querySelectorAll("[data-pin-side]"))control.textContent=`${pins[control.dataset.pinSide].id?"Replace":"Pin"} ${control.dataset.pinPrefix}${control.dataset.pinSide}`;
 }
 function shell() {
@@ -833,6 +1075,9 @@ function shell() {
   nav.append(
     button("Database inventory", () => inventory()),
     button("Telemetry", () => openMetrics()),
+    button("Health & anomalies", () => openHealth()),
+    button("Distributions", () => openDistributions()),
+    button("Actuation receipts", () => openActuationReceipts()),
     button("Canonical nodes", () => page("node", scoped())),
     button("Canonical edges", () => page("edge", scoped())),
     button("Operational current values", () => page("current", scoped())),
@@ -840,9 +1085,11 @@ function shell() {
   );
   nav.append(el("h3", "Retrieval views"));
   nav.append(button("Text retrieval", () => openLexical()));
+  nav.append(button("Stored FTS history", () => openStoredFtsHistory()));
   nav.append(button("Vector inspection",()=>openVectors()));
   nav.append(el("p","Stored graph and history: open a canonical record.",{class:"muted"}));
   nav.append(button("Compare observations",openComparison));
+  nav.append(button("Workspaces", () => openWorkspaces()));
   for(const side of ["A","B"])if(pins[side].id)nav.append(button(`Unpin ${side}`,()=>unpin(side)));
   layout.append(nav, panel);
   root.append(layout);
@@ -860,7 +1107,13 @@ function maintenanceErrorMessage(code) {
     refused: "Refused by active launch disclosure policy.",
     locked: "Database lock is held by another owner.",
     backup_failed: "Database backup failed.",
-    export_failed: "Logical archive export failed.",
+    export_failed: "Export failed.",
+    database_mismatch: "Workspace file belongs to a different database identity.",
+    invalid_workspace: "Workspace file is invalid, malformed, or violates schema/query rules.",
+    unsupported_schema: "Workspace schema version does not match this Inspector release.",
+    budget_exhausted: "Workspace or export size/work budget was exceeded.",
+    reference_expired: "One or more referenced handles expired; refresh and retry.",
+    unsupported_constraint: "Operation constraint is unsupported for the selected record class.",
     attachment_expired: "Database attachment expired. Select the database again.",
   };
   return (
@@ -1183,7 +1436,7 @@ function renderInventory() {
   panel.append(healthSection);
   const vcInv = formatVectorChunks(data.database?.vector_chunks);
   const vectorSection = el("section", null, {
-    class: "wal-health",
+    class: "vector-hygiene",
     "aria-label": "Vector retention and chunk hygiene",
     "data-testid": "inventory-vector-hygiene",
   });
@@ -1312,17 +1565,17 @@ function renderProjection() {
       ),
     );
 }
-async function page(className, filter, after = "0", sample = false) {
+async function page(className, filter, after = "0", sample = false, limit = 50) {
   const current = view, focus = document.activeElement, token = ++navigation;
   const data = await api({
     op: sample ? "sample" : "page",
     class: className,
     filter,
     after,
-    ...(sample ? {} : { limit: 50 }),
+    ...(sample ? {} : { limit }),
   }, true, () => token === navigation);
   remember(current, focus);
-  view = { kind: "page", data, className, filter, after, sample, selected: null };
+  view = { kind: "page", data, className, filter, after, sample, limit, selected: null };
   render();
 }
 function renderPage() {
@@ -1363,6 +1616,22 @@ function renderPage() {
     scopeField.append(scopeSelect);
     filters.append(scopeField);
   }
+  let stateSelect = null;
+  if (current.className === "node") {
+    const stateField = el("label", "Lifecycle state filter");
+    stateSelect = el("select", null, { "aria-label": "Lifecycle state filter" });
+    for (const [val, labelText] of [
+      ["", "All lifecycle states"],
+      ["active", "active"],
+      ["pending", "pending"],
+      ["deleted", "deleted"],
+    ]) {
+      stateSelect.append(el("option", labelText, { value: val }));
+    }
+    stateSelect.value = current.filter.state ?? "";
+    stateField.append(stateSelect);
+    filters.append(stateField);
+  }
   for (const key of supported) {
     const [label, input] = labelInput(
       `${key[0].toUpperCase() + key.slice(1)} filter`,
@@ -1370,6 +1639,34 @@ function renderPage() {
     );
     filters.append(label);
     inputs[key] = input;
+  }
+  let propPredInput = null;
+  let propPredFeedback = null;
+  if (current.className === "node" || current.className === "edge") {
+    const predLabel = el("label", "Property predicates (JSON)");
+    propPredInput = el("textarea", null, {
+      class: "predicate-input",
+      "aria-label": "Property predicates (JSON)",
+      placeholder: '[{"key":"priority","op":"gte","value":5}]',
+    });
+    propPredInput.value =
+      current.propertyPredicatesDraft !== undefined
+        ? current.propertyPredicatesDraft
+        : Array.isArray(current.filter.property_predicates) &&
+            current.filter.property_predicates.length
+          ? JSON.stringify(current.filter.property_predicates)
+          : "";
+    propPredInput.addEventListener("input", () => {
+      current.propertyPredicatesDraft = propPredInput.value;
+    });
+    predLabel.append(propPredInput);
+    filters.append(predLabel);
+    propPredFeedback = el("div", null, {
+      role: "status",
+      "aria-label": "Browse predicate feedback",
+    });
+    if (current.browseFeedback) propPredFeedback.append(el("p", current.browseFeedback));
+    filters.append(propPredFeedback);
   }
   const apply = el("button", "Apply filters", { type: "submit" });
   filters.append(apply);
@@ -1384,10 +1681,31 @@ function renderPage() {
         activeScope = chosenScope;
         if (chosenScope !== null) filter.scope = chosenScope;
       }
+      if (stateSelect && stateSelect.value) {
+        filter.state = stateSelect.value;
+      }
       for (const [k, input] of Object.entries(inputs)) if (input.value) filter[k] = input.value;
+      if (propPredInput) {
+        const parsed = parsePredicateDraft(propPredInput.value);
+        if (!parsed.ok) {
+          current.browseFeedback = parsed.message;
+          propPredFeedback.replaceChildren(el("p", parsed.message));
+          return;
+        }
+        current.browseFeedback = null;
+        if (parsed.value.length) filter.property_predicates = parsed.value;
+      }
       return page(current.className, filter, "0", current.sample);
     });
   });
+  if (current.filter.state === "active")
+    panel.append(
+      el(
+        "p",
+        "Note: state = active without --no-show-inactive includes superseded active-state revisions.",
+        { class: "muted", "data-testid": "browse-active-state-note" },
+      ),
+    );
   if (current.filter.attribute)
     panel.append(
       el(
@@ -1396,11 +1714,19 @@ function renderPage() {
         { class: "muted" },
       ),
     );
+  if (current.className === "node" || current.className === "edge")
+    panel.append(
+      el(
+        "p",
+        "Property predicates match declared Filterable properties in canonical_property_values only.",
+        { class: "muted", "data-testid": "browse-property-predicate-note" },
+      ),
+    );
   panel.append(
     filters,
     el(
       "p",
-      "Identity lookup is exact within the selected object class. Arbitrary predicates are unavailable.",
+      "Identity lookup is exact within the selected object class. Arbitrary ad-hoc SQL predicates are unavailable.",
       { class: "muted" },
     ),
   );
@@ -1445,11 +1771,12 @@ function renderPage() {
       isMultiScope() || (item.scope !== undefined && item.scope !== "")
         ? ` · scope ${item.scope === "" ? '""' : item.scope}`
         : "";
+    const stateTag = item.class === "node" && item.state ? ` · state ${item.state}` : "";
     list.append(
       b,
       el(
         "span",
-        `${item.kind ?? item.mode}${scopeTag} · ${item.payload_status} · cursor ${item.write_cursor}`,
+        `${item.kind ?? item.mode}${stateTag}${scopeTag} · ${item.payload_status} · cursor ${item.write_cursor}`,
         { class: "badge" },
       ),
     );
@@ -1458,9 +1785,24 @@ function renderPage() {
   if (current.data.scope.continuation)
     panel.append(
       button("Next page", () =>
-        page(current.className, current.filter, current.data.scope.continuation, current.sample),
+        page(current.className, current.filter, current.data.scope.continuation, current.sample, current.limit ?? 50),
       ),
     );
+  renderExportBar(panel, current, {
+    mode: "browse",
+    title: "Export filtered subset",
+    buttonLabel: "Export subset",
+    browseHint:
+      current.after && current.after !== "0"
+        ? "Starting from cursor 0 (full filtered subset) — streams matching records under live D-01 re-evaluation to a new local file (0o600, O_EXCL, max 32 MiB)."
+        : "Streams matching records under live D-01 re-evaluation to a new local file (0o600, O_EXCL, max 32 MiB).",
+    buildSource: () => ({
+      mode: "browse",
+      class: current.className,
+      filter: current.filter ?? {},
+      after: "0",
+    }),
+  });
   scope(panel, current.data);
   const owner = current.data;
   bind(owner, () => {
@@ -1609,6 +1951,13 @@ function renderDetail() {
   if (current.data.record.class === "log")
     buttons.append(button("Copy exact entry ID", () => copyField(current.handle, "entry_id")));
   buttons.append(button("Copy content", () => copyField(current.handle, field)));
+  if (["node", "edge", "current", "log"].includes(current.data.record.class)) {
+    buttons.append(
+      button("Bookmark record", () => addBookmarkFromDetail(current), {
+        "data-testid": "bookmark-record-btn",
+      }),
+    );
+  }
   if (["node", "edge", "attribute"].includes(current.data.record.class))
     buttons.append(button("Indexed text", () => openLexical(current.handle)),button("Stored vectors",()=>openVectors(current.handle)));
   if (["node","edge"].includes(current.data.record.class)) buttons.append(button("Stored graph",()=>openGraph(current.handle)),button("Provenance and history",()=>openInvestigation(current.handle)));
@@ -1838,36 +2187,112 @@ async function renderAssociations(parent, current) {
   const data = await api({ op: "associations", handle: current.handle }, true, () => current.data === owner && !owner.evicted);
   if (current.data !== owner || owner.evicted) return;
   current.associations = data;
+  current.associationsExtraTargets = [];
   parent.append(el("h3", "Recorded object links"));
+  const appendTargetRow = (container, label, target) => {
+    const name =
+      target.logical_id ?? target.revision_id ?? `${target.class} cursor ${target.write_cursor}`;
+    const descriptionId = `associated-target-${target.handle}`;
+    const description = el(
+      "span",
+      `${target.class} · ${target.revision_id ? `recorded revision ${target.revision_id}` : "no recorded revision evidence"} · internal write cursor ${target.write_cursor}`,
+      { id: descriptionId, class: "badge" },
+    );
+    container.append(
+      button(
+        `Open ${label} ${name}`,
+        async () => {
+          await openDetail(target.handle);
+        },
+        { "aria-describedby": descriptionId },
+      ),
+      description,
+    );
+  };
   for (const link of data.links) {
     const label = link.kind.replaceAll("_", " ");
-    parent.append(
-      el(
-        "p",
-        `${label}: ${link.resolution}; visible targets ${link.cardinality}${link.truncated ? " (partial)" : ""}`,
-        { class: "muted" },
-      ),
+    const groupBox = el("div", null, { class: `association-group association-${link.kind}` });
+    let loadedCount = link.targets.length;
+    const summaryLine = el(
+      "p",
+      `${label}: ${link.resolution}; visible targets ${loadedCount}${link.truncated ? " (partial)" : ""}`,
+      { class: "muted", "data-testid": `associations-summary-${link.kind}` },
     );
-    for (const target of link.targets) {
-      const name =
-        target.logical_id ?? target.revision_id ?? `${target.class} cursor ${target.write_cursor}`;
-      const descriptionId = `associated-target-${target.handle}`;
-      const description = el(
-        "span",
-        `${target.class} · ${target.revision_id ? `recorded revision ${target.revision_id}` : "no recorded revision evidence"} · internal write cursor ${target.write_cursor}`,
-        { id: descriptionId, class: "badge" },
-      );
-      parent.append(
-        button(
-          `Open ${label} ${name}`,
+    const targetList = el("div", null, { class: "association-targets" });
+    groupBox.append(summaryLine, targetList);
+    for (const target of link.targets) appendTargetRow(targetList, label, target);
+    if (link.kind === "recorded_derived") {
+      let continuation = link.continuation ?? null;
+      let continuationReason = link.continuation_reason ?? null;
+      let inFlight = false;
+      const pagerBox = el("div", null, { class: "actions" });
+      const reasonBox = el("div", null, { class: "muted", "data-testid": "associations-continuation-reason" });
+      const pagerFeedback = el("div", null, { role: "status", "aria-label": "Associations pagination feedback" });
+      const updatePager = () => {
+        pagerBox.replaceChildren();
+        reasonBox.replaceChildren();
+        if (continuationReason) {
+          reasonBox.append(el("p", `Pagination stopped (${continuationReason}).`, { class: "muted" }));
+        }
+        if (!continuation) return;
+        const loadBtn = button(
+          inFlight ? "Loading derived children…" : "Load more derived children",
           async () => {
-            await openDetail(target.handle);
+            if (inFlight || !continuation) return;
+            inFlight = true;
+            pagerFeedback.replaceChildren();
+            updatePager();
+            try {
+              const nextData = await api(
+                {
+                  op: "associations",
+                  handle: current.handle,
+                  derived_after: continuation,
+                  derived_limit: 200,
+                },
+                false,
+                () => current.data === owner && !owner.evicted,
+                { localFailureCodes: ["invalid_range", "reference_expired"] },
+              );
+              if (current.data !== owner || owner.evicted) return;
+              const nextLink = (nextData.links ?? []).find((l) => l.kind === "recorded_derived");
+              if (!nextLink) {
+                continuation = null;
+                continuationReason = null;
+                return;
+              }
+              for (const target of nextLink.targets ?? []) {
+                current.associationsExtraTargets.push(target);
+                appendTargetRow(targetList, label, target);
+                loadedCount += 1;
+              }
+              continuation = nextLink.continuation ?? null;
+              continuationReason = nextLink.continuation_reason ?? null;
+              summaryLine.textContent = `${label}: ${nextLink.resolution}; visible targets ${loadedCount}${nextLink.truncated ? " (partial)" : ""}`;
+            } catch (error) {
+              if (!error.silent && current.data === owner && !owner.evicted) {
+                pagerFeedback.replaceChildren(
+                  el(
+                    "p",
+                    `Could not load more derived children (${error.message}${formatValidationSuffix(error)}).`,
+                    { class: "action-error" },
+                  ),
+                );
+              }
+            } finally {
+              inFlight = false;
+              if (current.data === owner && !owner.evicted) updatePager();
+            }
           },
-          { "aria-describedby": descriptionId },
-        ),
-        description,
-      );
+          { "data-testid": "associations-load-more-derived" },
+        );
+        loadBtn.disabled = inFlight;
+        pagerBox.append(loadBtn);
+      };
+      updatePager();
+      groupBox.append(reasonBox, pagerBox, pagerFeedback);
     }
+    parent.append(groupBox);
   }
   parent.append(el("h3", "Materialized attributes"));
   if (!data.attributes.length)
@@ -2045,14 +2470,22 @@ function renderLexical() {
     const node=el("label",label),input=el("input",null,{type:"checkbox"});input.checked=!!current.request.view[key];node.append(input);form.append(node);viewInputs[key]=input;
   }
   const validAt=make("Valid at epoch seconds",current.request.view.valid_as_of);
+  const collapseBox=el("div",null,{class:"collapse-controls"});
+  const [collapseByLabel,collapseByInput]=labelInput("Collapse by property",current.request.collapse?.collapse_by ?? "");
+  const [collapseMaxLabel,collapseMaxInput]=labelInput("Max per group (1–100)",current.lexicalMaxPerGroupDraft ?? String(current.request.collapse?.max_per_group ?? 1));
+  collapseMaxInput.type="number";collapseMaxInput.min="1";collapseMaxInput.max="100";
+  collapseBox.append(collapseByLabel,collapseMaxLabel);
+  form.append(collapseBox);
   const bm25f=route.value==="bm25f";
-  for (const input of [...Object.values(filterInputs),attribute,attributeValue,predInput,...Object.values(viewInputs),validAt]) input.disabled=bm25f;
+  for (const input of [...Object.values(filterInputs),attribute,attributeValue,predInput,...Object.values(viewInputs),validAt,collapseByInput,collapseMaxInput]) input.disabled=bm25f;
   form.append(el("p",bm25f
-    ? "Native BM25F: active/current nodes and native dependency eligibility; own-node validity windows ignored. No native filters/view/limit. Limit truncates native output. Query tokens are OR terms."
+    ? "Native BM25F: active/current nodes and native dependency eligibility; own-node validity windows ignored. No native filters/view/limit/collapse. Limit truncates native output. Query tokens are OR terms."
     : "Native plain-text query compiler. Query view is independent of stored inspection policy. Body scores use RRF; property scores use negated SQLite BM25. No missing-result cause is inferred."));
   function save() {
     current.propertyPredicatesDraft=predInput.value;
+    current.lexicalMaxPerGroupDraft=collapseMaxInput.value;
     const filter={},readView={};
+    let collapse=null;
     if (route.value!=="bm25f") {
       for (const [key,input] of Object.entries(filterInputs)) if(input.value!=="")filter[key]=input.value;
       if(attribute.value!=="" || attributeValue.value!=="")filter.attributes=[[attribute.value,attributeValue.value]];
@@ -2060,9 +2493,13 @@ function renderLexical() {
       if(parsedPreds.ok&&parsedPreds.value.length)filter.property_predicates=parsedPreds.value;
       for (const [key,input] of Object.entries(viewInputs)) readView[key]=input.checked;
       if(validAt.value!=="")readView.valid_as_of=validAt.value;
+      if(collapseByInput.value.trim()){
+        const parsedMax=parseBoundedInt(collapseMaxInput.value,1,100,1,"Max per group");
+        collapse={collapse_by:collapseByInput.value.trim(),max_per_group:parsedMax.ok?parsedMax.value:1};
+      }
     }
     const selectedScope=scopeSelect?decodeScopeOption(scopeSelect.value):(current.request.scope??null);
-    current.request={route:route.value,query:query.value,property:route.value==="property"?property.value:null,filter,view:readView,...(selectedScope!==null?{scope:selectedScope}:{}),limit:Number(limit.value)};
+    current.request={route:route.value,query:query.value,property:route.value==="property"?property.value:null,filter,view:readView,...(selectedScope!==null?{scope:selectedScope}:{}),...(collapse?{collapse}:{}),limit:Number(limit.value)};
   }
   form.addEventListener("input",save);
   if(scopeSelect)scopeSelect.addEventListener("change",save);
@@ -2081,6 +2518,14 @@ function renderLexical() {
       }
       if(parsedPreds.value.length)current.request.filter.property_predicates=parsedPreds.value;
       else delete current.request.filter.property_predicates;
+      if(collapseByInput.value.trim()){
+        const parsedMax=parseBoundedInt(collapseMaxInput.value,1,100,1,"Max per group");
+        if(!parsedMax.ok){
+          current.queryFeedback=parsedMax.message;
+          queryFeedback.replaceChildren(el("p",current.queryFeedback));return;
+        }
+        current.request.collapse={collapse_by:collapseByInput.value.trim(),max_per_group:parsedMax.value};
+      }
     }
     if(!query.value.trim()){
       current.queryFeedback="Operation did not complete (invalid_range); enter query text. Previous results retain their original request.";
@@ -2102,6 +2547,12 @@ function renderLexical() {
     observationSummary(results,current.data);
     pinControls(results,current,current.data);
     results.append(el("h3",`Native results: ${current.data.scope.score_family} (${current.data.scope.score_direction})`));
+    const lexGrouping=current.data.query_context?.grouping;
+    if(lexGrouping&&typeof lexGrouping==="object"){
+      const gBox=el("section",null,{class:"grouping-summary","aria-label":"Grouping diagnostics","data-testid":"lexical-grouping"});
+      gBox.append(el("h4","Grouping diagnostics"),el("p",formatGroupingSummary(lexGrouping)));
+      results.append(gBox);
+    }
     if (!current.data.items.length)results.append(el("p","No permitted matches in this bounded native observation."));
     for (const hit of current.data.items) {
       const card=el("article",null,{class:"lexical-hit"});
@@ -2122,6 +2573,12 @@ function renderLexical() {
       results.append(card);
     }
     results.append(el("h3","Native query observation"),el("pre",JSON.stringify({request:current.data.request,...current.data.query_context},null,2),{class:"query-context"}),el("h3","Later policy, origin and index observation"),el("pre",JSON.stringify({context:current.data.context,metadata:current.data.metadata,admission:current.data.admission},null,2)));
+    renderExportBar(results, current, {
+      mode: "handles",
+      title: "Export lexical query results",
+      buttonLabel: "Export results",
+      getHandles: () => dedupeExportHandles(current.data?.items ?? [], 500),
+    });
     panel.insertBefore(results,indexed);
     scope(panel,current.data);
   }
@@ -2137,7 +2594,17 @@ async function openVectors(handle=null){
   const current=view,focus=document.activeElement,token=++navigation;
   const source=await api(handle?{op:"vectors",handle}:{op:"catalog"},true,()=>token===navigation);
   if(!handle)updateDiscoveredScopes(source);
-  remember(current,focus);view={kind:"vector",handle,source,data:source,nativeQuery:"",servingScope:activeScope,servingPredicatesDraft:"",servingUseGraphArm:false,servingFeedback:null};render();
+  remember(current,focus);
+  view={
+    kind:"vector",handle,source,data:source,nativeQuery:"",servingScope:activeScope,
+    servingPredicatesDraft:"",servingUseGraphArm:false,
+    servingCollapseByDraft:"",servingMaxPerGroupDraft:"1",
+    servingFilter:{},servingView:{},
+    servingGraphSeed:"graph_fts",servingGraphSeedK:"10",servingGraphEdgeKinds:"",servingGraphEdgePredicatesDraft:"",
+    servingIncludeSnippets:false,servingIncludeHints:false,
+    servingFeedback:null
+  };
+  render();
 }
 function vectorOrigins(parent,item){
   const targets=item.origin?.targets??[];
@@ -2155,6 +2622,15 @@ function renderVector(){
   if(current.source?.evicted)stored.append(el("p","Original source observation is no longer retained; the result below keeps its own original context."));
   const representations=current.handle&&!current.source?.evicted?current.source.items:[];
   if(!representations?.length)stored.append(el("p","No stored vector materialization observed in this read."));
+  if(current.source?.scope?.materialization_note==="absent_under_active_only_retention_policy"){
+    stored.append(
+      el(
+        "p",
+        "ActiveOnly retention note (absent_under_active_only_retention_policy): this superseded row has no stored vector under vector_retention = active_only. Schema 42 does not separately persist whether a superseded row was previously embedded and retired vs. superseded prior to embedding.",
+        {class:"materialization-note","data-testid":"vector-materialization-note",role:"note"},
+      ),
+    );
+  }
   async function execute(request){
     const token=++navigation,accept=()=>view===current&&navigation===token;
     const data=await api(request,true,accept);if(!accept())return;scrubDOM(current.workspace);current.returnFocus=null;current.data=data;current.lastRequest=request;current.workspace=null;render();
@@ -2167,7 +2643,9 @@ function renderVector(){
     card.append(button("Copy observed vector values",()=>copyLexical(current,JSON.stringify(item.values))));
     if(item.window.text!==null&&item.window.text!==undefined)card.append(el("h4","Recorded source window"),el("pre",item.window.text,{class:"vector-window"}));
     if(item.window.coverage==="unknown")card.append(el("p","Window byte end and coverage are unknown."));
-    const find=button(`Find similar vector row ${item.vector_rowid}`,()=>execute({op:"neighborhood",handle:current.handle,vector_rowid:item.vector_rowid,after:"0",limit:10}));find.disabled=item.materialization!=="present";card.append(find);vectorOrigins(card,item);stored.append(card);
+    const find=button(`Find similar vector row ${item.vector_rowid}`,()=>execute({op:"neighborhood",handle:current.handle,vector_rowid:item.vector_rowid,after:"0",limit:10}));find.disabled=item.materialization!=="present";
+    const compareStages=button(`Compare binary vs exact vector row ${item.vector_rowid}`,()=>execute({op:"vector_stage_compare",handle:current.handle,vector_rowid:item.vector_rowid,limit:10,shortlist_k:50,include_projection:true}));compareStages.disabled=item.materialization!=="present";
+    card.append(find,compareStages);vectorOrigins(card,item);stored.append(card);
   }
   panel.append(stored);
   const runtime=current.source.scope?.runtime??{dense_query:current.source.database?.model_runtime==="available_cached_cpu"?"available":"unavailable",reason:current.source.database?.runtime_reason??"no_qualified_cached_runtime"};
@@ -2185,11 +2663,81 @@ function renderVector(){
   servingPredInput.value=current.servingPredicatesDraft??"";
   servingPredInput.addEventListener("input",()=>{current.servingPredicatesDraft=servingPredInput.value;});
   servingPredLabel.append(servingPredInput);
+  const servingCollapseBox=el("div",null,{class:"collapse-controls"});
+  const [sCollapseByLabel,sCollapseByInput]=labelInput("Serving collapse by property",current.servingCollapseByDraft??"");
+  sCollapseByInput.addEventListener("input",()=>{current.servingCollapseByDraft=sCollapseByInput.value;});
+  const [sCollapseMaxLabel,sCollapseMaxInput]=labelInput("Serving max per group (1–100)",current.servingMaxPerGroupDraft??"1");
+  sCollapseMaxInput.type="number";sCollapseMaxInput.min="1";sCollapseMaxInput.max="100";
+  sCollapseMaxInput.addEventListener("input",()=>{current.servingMaxPerGroupDraft=sCollapseMaxInput.value;});
+  servingCollapseBox.append(sCollapseByLabel,sCollapseMaxLabel);
   const graphArmRow=el("label",null,{class:"checkbox-row"});
   const graphArmInput=el("input",null,{type:"checkbox","aria-label":"Use graph arm"});
   graphArmInput.checked=!!current.servingUseGraphArm;
   graphArmInput.addEventListener("change",()=>{current.servingUseGraphArm=graphArmInput.checked;});
   graphArmRow.append(graphArmInput,el("span","Use graph arm (populates graph_frontier when enabled)"));
+
+  const advanced=el("details",null,{class:"serving-advanced"});
+  advanced.append(el("summary","Serving view, filter, graph options & sidecars"));
+  current.servingFilter=current.servingFilter??{};
+  current.servingView=current.servingView??{};
+  const advInputs=[];
+  const srvViewBoxes={};
+  for(const [key,lbl] of [["include_superseded","Serving include superseded"],["include_inactive","Serving include inactive"],["include_out_of_window","Serving include out of window"]]){
+    const row=el("label",null,{class:"checkbox-row"});
+    const cb=el("input",null,{type:"checkbox","aria-label":lbl});
+    cb.checked=!!current.servingView[key];
+    cb.addEventListener("change",()=>{current.servingView[key]=cb.checked;});
+    row.append(cb,el("span",lbl));
+    advanced.append(row);
+    srvViewBoxes[key]=cb;advInputs.push(cb);
+  }
+  const [sValidLabel,sValidInput]=labelInput("Serving valid at epoch seconds",current.servingView.valid_as_of??"");
+  sValidInput.addEventListener("input",()=>{current.servingView.valid_as_of=sValidInput.value;});
+  advanced.append(sValidLabel);advInputs.push(sValidInput);
+  const srvFilterInputs={};
+  for(const [key,lbl] of [["kind","Serving kind filter"],["source_type","Serving source type filter"],["status","Serving status filter"],["created_after","Serving created after epoch seconds"]]){
+    const [n,inp]=labelInput(lbl,current.servingFilter[key]??"");
+    inp.addEventListener("input",()=>{current.servingFilter[key]=inp.value;});
+    advanced.append(n);srvFilterInputs[key]=inp;advInputs.push(inp);
+  }
+  const [sAttrKLabel,sAttrKInput]=labelInput("Serving filter attribute name",current.servingFilter.attr_name??"");
+  sAttrKInput.addEventListener("input",()=>{current.servingFilter.attr_name=sAttrKInput.value;});
+  const [sAttrVLabel,sAttrVInput]=labelInput("Serving filter attribute value",current.servingFilter.attr_value??"");
+  sAttrVInput.addEventListener("input",()=>{current.servingFilter.attr_value=sAttrVInput.value;});
+  advanced.append(sAttrKLabel,sAttrVLabel);advInputs.push(sAttrKInput,sAttrVInput);
+
+  const gSeedLabel=el("label","Graph seed mode");
+  const gSeedSelect=el("select",null,{"aria-label":"Graph seed mode"});
+  for(const [val,txt] of [["graph_fts","graph_fts"],["fused_top_k","fused_top_k"],["both","both"]])gSeedSelect.append(el("option",txt,{value:val}));
+  gSeedSelect.value=current.servingGraphSeed??"graph_fts";
+  gSeedSelect.addEventListener("change",()=>{current.servingGraphSeed=gSeedSelect.value;});
+  gSeedLabel.append(gSeedSelect);
+  const [gSeedKLabel,gSeedKInput]=labelInput("Graph seed K (1–100)",String(current.servingGraphSeedK??"10"));
+  gSeedKInput.type="number";gSeedKInput.min="1";gSeedKInput.max="100";
+  gSeedKInput.addEventListener("input",()=>{current.servingGraphSeedK=gSeedKInput.value;});
+  const [gKindsLabel,gKindsInput]=labelInput("Graph edge kinds (comma-separated)",current.servingGraphEdgeKinds??"");
+  gKindsInput.addEventListener("input",()=>{current.servingGraphEdgeKinds=gKindsInput.value;});
+  const gPredLabel=el("label","Graph edge predicates (JSON)");
+  const gPredInput=el("textarea",null,{class:"predicate-input","aria-label":"Graph edge predicates (JSON)",placeholder:'[{"key":"weight","op":"gte","value":1}]'});
+  gPredInput.value=current.servingGraphEdgePredicatesDraft??"";
+  gPredInput.addEventListener("input",()=>{current.servingGraphEdgePredicatesDraft=gPredInput.value;});
+  gPredLabel.append(gPredInput);
+  advanced.append(gSeedLabel,gSeedKLabel,gKindsLabel,gPredLabel);
+  advInputs.push(gSeedSelect,gSeedKInput,gKindsInput,gPredInput);
+
+  const snipRow=el("label",null,{class:"checkbox-row"});
+  const snipInput=el("input",null,{type:"checkbox","aria-label":"Include snippets"});
+  snipInput.checked=!!current.servingIncludeSnippets;
+  snipInput.addEventListener("change",()=>{current.servingIncludeSnippets=snipInput.checked;});
+  snipRow.append(snipInput,el("span","Include snippets"));
+  const hintsRow=el("label",null,{class:"checkbox-row"});
+  const hintsInput=el("input",null,{type:"checkbox","aria-label":"Include hints"});
+  hintsInput.checked=!!current.servingIncludeHints;
+  hintsInput.addEventListener("change",()=>{current.servingIncludeHints=hintsInput.checked;});
+  hintsRow.append(hintsInput,el("span","Include hints (inspects degradations, not soft_fallback)"));
+  advanced.append(snipRow,hintsRow);
+  advInputs.push(snipInput,hintsInput);
+
   const servingFeedback=el("div",null,{role:"status","aria-label":"Serving query feedback"});
   if(current.servingFeedback)servingFeedback.append(el("p",current.servingFeedback));
   async function executeServing(){
@@ -2198,7 +2746,49 @@ function renderVector(){
       current.servingFeedback=parsedPreds.message;
       servingFeedback.replaceChildren(el("p",current.servingFeedback));return;
     }
-    const req={op:"serving",query:input.value,limit:10,...(current.servingScope!==null?{scope:current.servingScope}:{}),...(parsedPreds.value.length?{property_predicates:parsedPreds.value}:{}),use_graph_arm:!!current.servingUseGraphArm};
+    const parsedGraphPreds=parsePredicateDraft(gPredInput.value);
+    if(!parsedGraphPreds.ok){
+      current.servingFeedback=`Graph edge predicates: ${parsedGraphPreds.message}`;
+      servingFeedback.replaceChildren(el("p",current.servingFeedback));return;
+    }
+    const filterObj={};
+    for(const [k,inp] of Object.entries(srvFilterInputs))if(inp.value)filterObj[k]=inp.value;
+    if(sAttrKInput.value||sAttrVInput.value)filterObj.attributes=[[sAttrKInput.value,sAttrVInput.value]];
+    const viewObj={};
+    for(const [k,cb] of Object.entries(srvViewBoxes))if(cb.checked)viewObj[k]=true;
+    if(sValidInput.value.trim())viewObj.valid_as_of=sValidInput.value.trim();
+    let collapseObj=null;
+    if(sCollapseByInput.value.trim()){
+      const parsedMax=parseBoundedInt(sCollapseMaxInput.value,1,100,1,"Serving max per group");
+      if(!parsedMax.ok){
+        current.servingFeedback=parsedMax.message;
+        servingFeedback.replaceChildren(el("p",current.servingFeedback));return;
+      }
+      collapseObj={collapse_by:sCollapseByInput.value.trim(),max_per_group:parsedMax.value};
+    }
+    const edgeKinds=gKindsInput.value.trim()?gKindsInput.value.split(",").map(s=>s.trim()).filter(Boolean):[];
+    const parsedSeedK=parseBoundedInt(gSeedKInput.value,1,100,10,"Graph seed K");
+    if(!parsedSeedK.ok){
+      current.servingFeedback=parsedSeedK.message;
+      servingFeedback.replaceChildren(el("p",current.servingFeedback));return;
+    }
+    const graphSeedKVal=parsedSeedK.value;
+    const hasGraphOpts=gSeedSelect.value!=="graph_fts"||graphSeedKVal!==10||edgeKinds.length>0||parsedGraphPreds.value.length>0;
+    const graphOptsObj=hasGraphOpts?{graph_seed:gSeedSelect.value,graph_seed_k:graphSeedKVal,graph_edge_kinds:edgeKinds,graph_edge_predicates:parsedGraphPreds.value}:null;
+    const rawServingLimit=(typeof current.servingLimit==="number"||typeof current.servingLimit==="string")&&current.servingLimit!==""?Number(current.servingLimit):NaN;
+    const servingLimit=Number.isInteger(rawServingLimit)?Math.min(50,Math.max(1,rawServingLimit)):10;
+    const req={
+      op:"serving",query:input.value,limit:servingLimit,
+      ...(current.servingScope!==null?{scope:current.servingScope}:{}),
+      ...(parsedPreds.value.length?{property_predicates:parsedPreds.value}:{}),
+      ...(Object.keys(filterObj).length?{filter:filterObj}:{}),
+      ...(Object.keys(viewObj).length?{view:viewObj}:{}),
+      ...(collapseObj?{collapse:collapseObj}:{}),
+      use_graph_arm:!!current.servingUseGraphArm,
+      ...(graphOptsObj?{graph_options:graphOptsObj}:{}),
+      ...(snipInput.checked?{include_snippets:true}:{}),
+      ...(hintsInput.checked?{include_hints:true}:{}),
+    };
     const token=++navigation,accept=()=>view===current&&navigation===token;
     let data;
     try{data=await api(req,true,accept,{localFailureCodes:["invalid_range","unsupported_constraint"]});}
@@ -2209,25 +2799,60 @@ function renderVector(){
   }
   const runQuery=button("Run native hybrid search",executeServing,{type:"button"});
   runQuery.disabled=runtime.dense_query!=="available";
-  input.disabled=runQuery.disabled;
-  servingPredInput.disabled=runQuery.disabled;
-  graphArmInput.disabled=runQuery.disabled;
+  for(const ctrl of [input,servingPredInput,sCollapseByInput,sCollapseMaxInput,graphArmInput,...advInputs])ctrl.disabled=runQuery.disabled;
   if(servingScopeSelect)servingScopeSelect.disabled=runQuery.disabled;
-  serving.append(label,servingPredLabel,graphArmRow,servingFeedback,runQuery);
+  serving.append(label,servingPredLabel,servingCollapseBox,graphArmRow,advanced,servingFeedback,runQuery);
   serving.addEventListener("submit",event=>{event.preventDefault();if(!runQuery.disabled)run(executeServing);});
   panel.append(serving);
-  if(current.lastRequest)pinControls(panel,current,current.data);
-  if(current.lastRequest?.op==="neighborhood"){
+  if(current.lastRequest&&(current.lastRequest.op==="neighborhood"||current.lastRequest.op==="serving"))pinControls(panel,current,current.data);
+  if(current.lastRequest?.op==="vector_stage_compare"){
+    renderVectorStageCompare(panel,current.data,execute);
+    renderExportBar(panel, current, {
+      mode: "handles",
+      title: "Export vector comparison results",
+      buttonLabel: "Export results",
+      getHandles: () =>
+        dedupeExportHandles(
+          [
+            ...(current.data?.exact_neighbors ?? []),
+            ...(current.data?.binary_shortlist ?? []),
+          ],
+          500,
+        ),
+    });
+  }else if(current.lastRequest?.op==="neighborhood"){
     const data=current.data,results=el("section",null,{class:"vector-results","aria-label":"Stored L2 neighborhood"});results.append(el("h3","Stored L2 neighborhood"),el("p","Stored uncentered f32 L2 distance · lower is nearer · nearest within the compared population"));
     const maximum=Math.max(1,...data.items.map(item=>Number(item.distance)));
     for(const item of data.items){const card=el("article",null,{class:"vector-hit"});const name=item.origin?.targets?.[0]?.record.logical_id??`vector row ${item.vector_rowid}`;
       card.append(el("h4",name),el("p",`Rank ${item.rank} · Distance: ${item.distance}`),el("meter",item.distance,{min:0,max:maximum,value:item.distance,"aria-label":`Stored L2 distance to ${name}: ${item.distance}`}));vectorOrigins(card,item);results.append(card);
     }
     if(!data.items.length)results.append(el("p","No policy-visible compatible vector was compared in this window."));
+    renderExportBar(results, current, {
+      mode: "handles",
+      title: "Export vector neighborhood results",
+      buttonLabel: "Export results",
+      getHandles: () => dedupeExportHandles(data.items ?? [], 500),
+    });
     results.append(el("pre",JSON.stringify({request:data.request,seed:data.seed,scope:data.scope,context:data.context},null,2),{class:"vector-context"}));panel.append(results);
   }else if(current.lastRequest?.op==="serving"){
     const data=current.data,results=el("section",null,{class:"serving-results","aria-label":"Native hybrid results"});results.append(el("h3","Native hybrid results"),el("p",`${data.scope.score_family} · native scores higher is better · dense stage distances ${data.scope.dense_stage_distances}`));
     const qc=data.query_context??{};
+    const sfSummary=formatSoftFallback(qc.soft_fallback);
+    if(sfSummary){
+      results.append(el("p",sfSummary,{class:"soft-fallback-banner","data-testid":"serving-soft-fallback",role:"status"}));
+    }
+    if(qc.grouping&&typeof qc.grouping==="object"){
+      const gBox=el("section",null,{class:"grouping-summary","aria-label":"Grouping diagnostics","data-testid":"serving-grouping"});
+      gBox.append(el("h4","Grouping diagnostics"),el("p",formatGroupingSummary(qc.grouping)));
+      results.append(gBox);
+    }
+    if(Array.isArray(qc.hints)){
+      const hBox=el("section",null,{class:"hints-summary","aria-label":"Search hints","data-testid":"serving-hints"});
+      hBox.append(el("h4","Search hints (derived from degradations, not soft_fallback)"));
+      if(!qc.hints.length)hBox.append(el("p","No hints emitted.",{class:"muted"}));
+      else for(const h of qc.hints)hBox.append(el("p",`${h.action} · ${h.reason}${h.arm?` · arm ${h.arm}`:""}${h.cause?` · cause ${h.cause}`:""}${h.mode?` · mode ${h.mode}`:""}${h.limit!=null?` · limit ${h.limit}`:""}`));
+      results.append(hBox);
+    }
     const timingsBox=el("section",null,{class:"timings-summary","aria-label":"Stage timings"});
     timingsBox.append(el("h4","Stage timings (ms)"));
     if(qc.timings_ms&&typeof qc.timings_ms==="object"){
@@ -2252,8 +2877,21 @@ function renderVector(){
       frontierBox.append(el("p",graphRequested?"unavailable (graph arm requested)":"not requested (use_graph_arm: false)",{class:"muted"}));
     }
     results.append(frontierBox);
-    for(const item of data.items){const card=el("article",null,{class:"serving-hit"});card.append(el("h4",item.native_id?.value??`${item.class} cursor ${item.write_cursor}`),el("p",`Native rank ${item.rank} · ${data.scope.score_family} score ${item.score}`),el("pre",JSON.stringify(item.evidence,null,2),{class:"serving-evidence"}),el("pre",item.payload.text));card.append(button("Copy observed result payload",()=>copyLexical(current,item.payload.text)));vectorOrigins(card,item);results.append(card);}
+    for(const item of data.items){
+      const card=el("article",null,{class:"serving-hit"});
+      card.append(el("h4",item.native_id?.value??`${item.class} cursor ${item.write_cursor}`),el("p",`Native rank ${item.rank} · ${data.scope.score_family} score ${item.score}`),el("pre",JSON.stringify(item.evidence,null,2),{class:"serving-evidence"}),el("pre",item.payload.text));
+      if(item.snippet?.state==="available"){
+        const snippet=el("pre",null,{class:"native-snippet"});highlightNative(snippet,item.snippet);card.append(snippet);
+      }
+      card.append(button("Copy observed result payload",()=>copyLexical(current,item.payload.text)));vectorOrigins(card,item);results.append(card);
+    }
     if(!data.items.length)results.append(el("p","No native result returned within this query's limits and disclosure policy."));
+    renderExportBar(results, current, {
+      mode: "handles",
+      title: "Export hybrid search results",
+      buttonLabel: "Export results",
+      getHandles: () => dedupeExportHandles(data.items ?? [], 500),
+    });
     results.append(el("pre",JSON.stringify({request:data.request,query_context:data.query_context,scope:data.scope,context:data.context},null,2),{class:"serving-context"}));panel.append(results);
   }
   scope(panel,current.data);
@@ -2686,13 +3324,353 @@ function renderInvestigation() {
   const current=view,{panel:host}=shell();
   if(current.workspace){current.workspace.firstElementChild.replaceWith(host.firstElementChild);host.replaceWith(current.workspace);return;}
   const panel=host,data=current.data;current.workspace=panel;
+  current.extraLinks=current.extraLinks??[];
   panel.append(el("h2","Provenance and retained history"),el("p","Recorded source attribution, registered dependency and retained revisions keep distinct meanings. Each navigation is a separate read; missing-result cause remains undetermined."),button("Refresh this view",refreshView),el("h3","Observed record"));metadata(panel,data.record);
   const revisions=el("section",null,{"aria-label":"Retained canonical revisions"});revisions.append(el("h3","Retained canonical revisions"),el("p",`${data.scope.history_complete?"Covered":"Partial/unknown"} · ordered by internal write cursor; no inferred causal successor.`));
   for(const record of data.revisions)revisions.append(button(`Open retained revision ${record.revision_id??`${record.class} cursor ${record.write_cursor}`}`,()=>openDetail(record.handle)),el("p",`${record.class} · ${graphName(record)} · superseded_at ${record.superseded_at??"NULL"}`));
   const links=el("section",null,{"aria-label":"Recorded investigation links"});links.append(el("h3","Recorded investigation links"));
-  for(const link of data.links){links.append(el("h4",link.kind.replaceAll("_"," ")),el("p",link.resolution));if(link.target)links.append(button(`Open ${link.kind.replaceAll("_"," ")} ${link.target.revision_id??graphName(link.target)}`,()=>openDetail(link.target.handle)));if(link.metadata)metadata(links,link.metadata);}
+  const linkList=el("div",null,{class:"investigation-links-list"});
+  const appendInvLink=(link)=>{
+    linkList.append(el("h4",link.kind.replaceAll("_"," ")),el("p",link.resolution));
+    if(link.target)linkList.append(button(`Open ${link.kind.replaceAll("_"," ")} ${link.target.revision_id??graphName(link.target)}`,()=>openDetail(link.target.handle)));
+    if(link.metadata)metadata(linkList,link.metadata);
+  };
+  for(const link of [...data.links,...current.extraLinks])appendInvLink(link);
+  links.append(linkList);
+
+  let derivedCont=current.derivedContinuation!==undefined?current.derivedContinuation:(data.scope?.derived_continuation??null);
+  let depCont=current.dependentsContinuation!==undefined?current.dependentsContinuation:(data.scope?.dependents_continuation??null);
+  let dependentsLoaded=current.dependentsLoaded??data.links.some(l=>l.kind==="registered_dependency_to_dependents");
+  let invReason=current.investigationReason!==undefined?current.investigationReason:(data.scope?.reason??null);
+  let inFlight=false;
+  const reasonBox=el("div",null,{class:"muted","data-testid":"investigate-pagination-reason"});
+  const pager=el("div",null,{class:"actions","aria-label":"Investigation link pagination"});
+  const pagerFeedback=el("div",null,{role:"status","aria-label":"Investigation pagination feedback"});
+  const renderPager=()=>{
+    pager.replaceChildren();
+    reasonBox.replaceChildren();
+    if(invReason)reasonBox.append(el("p",`Investigation pagination note: ${invReason}.`,{class:"muted"}));
+    const runPage=async(req,onSuccess)=>{
+      if(inFlight)return;
+      inFlight=true;
+      pagerFeedback.replaceChildren();
+      renderPager();
+      try{
+        const next=await api(req,false,()=>view===current&&current.data===data&&!data.evicted,{localFailureCodes:["invalid_range","reference_expired"]});
+        if(view!==current||current.data!==data||data.evicted)return;
+        onSuccess(next);
+        invReason=next.scope?.reason??null;
+        current.investigationReason=invReason;
+      }catch(error){
+        if(!error.silent&&view===current&&current.data===data&&!data.evicted){
+          pagerFeedback.replaceChildren(el("p",`Could not load investigation links (${error.message}${formatValidationSuffix(error)}).`,{class:"action-error"}));
+        }
+      }finally{
+        inFlight=false;
+        if(view===current&&current.data===data&&!data.evicted)renderPager();
+      }
+    };
+    if(derivedCont){
+      const b=button(inFlight?"Loading derived links…":"Load more derived links",()=>runPage(
+        {op:"investigate",handle:current.handle,section:"recorded_derived",derived_after:derivedCont},
+        (next)=>{
+          for(const link of next.links??[]){current.extraLinks.push(link);appendInvLink(link);}
+          derivedCont=next.scope?.derived_continuation??null;
+          current.derivedContinuation=derivedCont;
+        },
+      ),{"data-testid":"investigate-load-more-derived"});
+      b.disabled=inFlight;
+      pager.append(b);
+    }
+    if(depCont){
+      const b=button(inFlight?"Loading dependent links…":"Load more dependent links",()=>runPage(
+        {op:"investigate",handle:current.handle,section:"registered_dependency_to_dependents",dependents_after:depCont},
+        (next)=>{
+          for(const link of next.links??[]){current.extraLinks.push(link);appendInvLink(link);}
+          depCont=next.scope?.dependents_continuation??null;
+          current.dependentsContinuation=depCont;
+        },
+      ),{"data-testid":"investigate-load-more-dependents"});
+      b.disabled=inFlight;
+      pager.append(b);
+    }else if(!dependentsLoaded&&data.status==="partial"){
+      const b=button(inFlight?"Loading registered dependents…":"Load registered dependents",()=>runPage(
+        {op:"investigate",handle:current.handle,section:"registered_dependency_to_dependents"},
+        (next)=>{
+          dependentsLoaded=true;
+          current.dependentsLoaded=true;
+          for(const link of next.links??[]){current.extraLinks.push(link);appendInvLink(link);}
+          depCont=next.scope?.dependents_continuation??null;
+          current.dependentsContinuation=depCont;
+        },
+      ),{"data-testid":"investigate-load-dependents"});
+      b.disabled=inFlight;
+      pager.append(b);
+    }
+  };
+  renderPager();
+  links.append(reasonBox,pager,pagerFeedback);
+
   panel.append(revisions,links,el("pre",JSON.stringify(data.context,null,2),{class:"investigation-context"}));scope(panel,data);
-  bind(data,()=>{if(current.data!==data)return;scrubDOM(current.workspace);current.workspace=null;if(view===current)queueMicrotask(()=>{if(view===current)render();});});
+  bind(data,()=>{if(current.data!==data)return;scrubDOM(current.workspace);current.workspace=null;current.extraLinks=[];current.derivedContinuation=null;current.dependentsContinuation=null;current.dependentsLoaded=false;current.investigationReason=null;if(view===current)queueMicrotask(()=>{if(view===current)render();});});
+}
+
+async function openActuationReceipts(options = {}, pushHistory = true) {
+  const current = view, focus = document.activeElement, token = ++navigation;
+  const receiptsScope = options.scope !== undefined ? options.scope : activeScope;
+  const receiptsOutcome = options.outcome !== undefined ? options.outcome : null;
+  const receiptsLimit = options.limit ?? 50;
+  const after = options.after ?? null;
+  const request = {
+    op: "actuation_receipts",
+    limit: receiptsLimit,
+    ...(receiptsScope !== null && receiptsScope !== undefined ? { scope: receiptsScope } : {}),
+    ...(receiptsOutcome ? { outcome: receiptsOutcome } : {}),
+    ...(after ? { after } : {}),
+  };
+  let data;
+  try {
+    data = await api(request, true, () => token === navigation, {
+      localFailureCodes: ["invalid_range", "reference_expired"],
+    });
+  } catch (error) {
+    if (error.silent || token !== navigation) return;
+    if (
+      current &&
+      current.kind === "actuation_receipts" &&
+      ["invalid_range", "reference_expired"].includes(error.message)
+    ) {
+      current.feedback = `Operation did not complete (${error.message}${formatValidationSuffix(error)}).`;
+      render();
+      return;
+    }
+    throw error;
+  }
+  if (pushHistory && current && current.kind !== "actuation_receipts") remember(current, focus);
+  view = {
+    kind: "actuation_receipts",
+    data,
+    receiptsScope,
+    receiptsOutcome,
+    receiptsLimit,
+    receiptsLimitDraft: String(receiptsLimit),
+    after,
+    feedback: null,
+  };
+  render();
+}
+function renderActuationReceipts() {
+  const current = view, { panel } = shell();
+  const data = current.data;
+  panel.append(el("h2", "Actuation receipts"));
+  panel.append(
+    el(
+      "p",
+      "Read-only view of _fathomdb_actuation_receipts and source refs. Every receipt is evaluated against the active D01 disclosure policy; unpermitted, missing, or erasure-pending references are redacted fail-closed.",
+      { class: "muted" },
+    ),
+  );
+  const form = el("form", null, { class: "receipt-filters", "aria-label": "Actuation receipt filters" });
+  let scopeSelect = null;
+  if (isMultiScope() || current.receiptsScope !== null) {
+    const scopeField = el("label", "Receipts scope");
+    scopeSelect = buildScopeSelect("Receipts scope", current.receiptsScope ?? null, false);
+    scopeField.append(scopeSelect);
+    form.append(scopeField);
+  }
+  const outcomeField = el("label", "Outcome filter");
+  const outcomeSelect = el("select", null, { "aria-label": "Outcome filter" });
+  for (const [val, txt] of [
+    ["", "All outcomes"],
+    ["committed", "committed"],
+    ["committed_closure_pending", "committed_closure_pending"],
+    ["refused", "refused"],
+    ["erased", "erased (requires --show-erased)"],
+  ]) {
+    outcomeSelect.append(el("option", txt, { value: val }));
+  }
+  outcomeSelect.value = current.receiptsOutcome ?? "";
+  outcomeField.append(outcomeSelect);
+  const [limitField, limitInput] = labelInput(
+    "Receipts page size (1–200)",
+    current.receiptsLimitDraft ?? String(current.receiptsLimit ?? 50),
+  );
+  limitInput.type = "number";
+  limitInput.min = "1";
+  limitInput.max = "200";
+  limitInput.addEventListener("input", () => {
+    current.receiptsLimitDraft = limitInput.value;
+  });
+  const actionsBar = el("div", null, { class: "actions" });
+  actionsBar.append(
+    el("button", "Apply receipt filters", { type: "submit", class: "primary" }),
+    button(
+      "Refresh receipts",
+      () =>
+        openActuationReceipts(
+          {
+            scope: current.receiptsScope,
+            outcome: current.receiptsOutcome,
+            limit: current.receiptsLimit,
+            after: null,
+          },
+          false,
+        ),
+      { type: "button" },
+    ),
+  );
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    run(() => {
+      const chosenScope = scopeSelect ? decodeScopeOption(scopeSelect.value) : current.receiptsScope;
+      const chosenOutcome = outcomeSelect.value || null;
+      const parsedLimit = parseBoundedInt(limitInput.value, 1, 200, 50, "Receipts page size");
+      if (!parsedLimit.ok) {
+        current.receiptsScope = chosenScope;
+        current.receiptsOutcome = chosenOutcome;
+        current.receiptsLimitDraft = limitInput.value;
+        current.feedback = parsedLimit.message;
+        render();
+        return;
+      }
+      current.receiptsLimitDraft = String(parsedLimit.value);
+      current.feedback = null;
+      return openActuationReceipts(
+        { scope: chosenScope, outcome: chosenOutcome, limit: parsedLimit.value, after: null },
+        false,
+      );
+    });
+  });
+  form.append(outcomeField, limitField, actionsBar);
+  panel.append(form);
+  if (current.feedback) panel.append(el("p", current.feedback, { class: "action-error", role: "status" }));
+
+  if (!data || data.evicted) {
+    panel.append(
+      el(
+        "p",
+        "Actuation receipts observation was evicted or expired. Refresh explicitly or apply filters to read again.",
+        { class: "muted", role: "status", "data-testid": "receipts-evicted-notice" },
+      ),
+      button("Refresh receipts", () =>
+        openActuationReceipts(
+          {
+            scope: current.receiptsScope,
+            outcome: current.receiptsOutcome,
+            limit: current.receiptsLimit,
+            after: null,
+          },
+          false,
+        ),
+      ),
+    );
+    return;
+  }
+
+  const list = el("div", null, { class: "receipt-list", role: "list" });
+  if (!data.items.length) {
+    list.append(el("p", "No visible actuation receipts matched this filter."));
+  }
+  for (const receipt of data.items) {
+    const card = el("article", null, {
+      class: `receipt-card${receipt.redacted_by_policy ? " redacted" : ""}`,
+      role: "listitem",
+      "data-operation-id": receipt.operation_id,
+    });
+    const header = el("div", null, { class: "receipt-header" });
+    header.append(
+      el("h3", receipt.operation_id),
+      el("span", formatReceiptOutcome(receipt.outcome), { class: "badge" }),
+    );
+    if (receipt.redacted_by_policy) {
+      header.append(el("span", "redacted_by_policy", { class: "badge" }));
+    }
+    card.append(header);
+    if (receipt.redacted_by_policy) {
+      card.append(
+        el(
+          "p",
+          "Redacted by active D01 disclosure policy (referenced artifact or source is withheld, missing, inactive, or erasure-pending).",
+          { class: "muted" },
+        ),
+      );
+    }
+    metricsList(card, [
+      ["Scope", receipt.scope === null ? "Redacted (unscoped policy guard)" : scopeLabel(receipt.scope)],
+      ["Operations count", receipt.operations_count === null ? "null" : String(receipt.operations_count)],
+      ["Resulting write boundary", receipt.resulting_write_boundary ?? "null"],
+      ["Dependency generation", receipt.resulting_dependency_generation ?? "null"],
+      ["Projection generation", receipt.projection_generation_id ?? "null"],
+      ["Request SHA-256", receipt.request_sha256 ?? "null"],
+      ["Reason codes", JSON.stringify(receipt.reason_codes ?? [])],
+      ["Refused index / field", `${receipt.refused_operation_index ?? "null"} / ${receipt.refused_field_path ?? "null"}`],
+      ["Closure operation IDs", JSON.stringify(receipt.closure_operation_ids ?? [])],
+      ["Pending projection cursors", JSON.stringify(receipt.pending_projection_write_cursors ?? [])],
+    ]);
+    const targets = receipt.affected_targets ?? [];
+    if (targets.length) {
+      const targetBar = el("div", null, { class: "actions", "aria-label": `Affected targets for ${receipt.operation_id}` });
+      for (const t of targets) {
+        const labelName = t.record?.logical_id ?? t.revision_id ?? t.record?.write_cursor;
+        targetBar.append(
+          button(`Open affected target ${labelName}`, () => openDetail(t.handle), {
+            "data-revision-id": t.revision_id,
+          }),
+        );
+      }
+      card.append(targetBar);
+    }
+    if ((receipt.source_refs ?? []).length) {
+      const refDetails = el("details", null, { class: "exact-evidence" });
+      refDetails.append(
+        el(
+          "summary",
+          `Source refs (${receipt.source_refs.length}${receipt.source_refs_truncated ? ` of ${receipt.source_refs_total} — truncated at 256` : ""})`,
+        ),
+        el("pre", JSON.stringify(receipt.source_refs, null, 2)),
+      );
+      card.append(refDetails);
+    }
+    list.append(card);
+  }
+  panel.append(list);
+
+  const pager = el("div", null, { class: "actions" });
+  if (current.after) {
+    pager.append(
+      button("First receipts page", () =>
+        openActuationReceipts(
+          { scope: current.receiptsScope, outcome: current.receiptsOutcome, limit: current.receiptsLimit, after: null },
+          false,
+        ),
+      ),
+    );
+  }
+  if (data.scope?.continuation) {
+    pager.append(
+      button(
+        "Next receipts page",
+        () =>
+          openActuationReceipts(
+            {
+              scope: current.receiptsScope,
+              outcome: current.receiptsOutcome,
+              limit: current.receiptsLimit,
+              after: data.scope.continuation,
+            },
+            false,
+          ),
+        { "data-testid": "receipts-next-page" },
+      ),
+    );
+  }
+  if (pager.childElementCount) panel.append(pager);
+  scope(panel, data);
+  bind(data, () => {
+    if (current.data !== data) return;
+    current.data = null;
+    if (view === current) queueMicrotask(() => { if (view === current) render(); });
+  });
 }
 
 function collectComparisonHandles(item,content,metadataHandles) {
@@ -2751,6 +3729,7 @@ async function openComparison() {
 function sideContext(item) {
   const data=item.data;
   return {request:data.request??item.request,submitted_request:item.request,seed:data.seed??null,status:data.status,
+    grouping:data.query_context?.grouping??null,soft_fallback:data.query_context?.soft_fallback??null,
     scope:data.scope,admission:data.admission??null,metadata:data.metadata??null,original_query_context:data.query_context??null,later_policy_read_context:data.context,
     population:data.scope?.population??"unknown; inspect route-specific scope facts",
     meaning:"Separate actual observation. No shared snapshot or inferred omission cause."};
@@ -2820,14 +3799,44 @@ async function openPinned(side) {
   navigation++;remember(previous,focus);
   const restoredRequest=structuredClone(item.data.request??request);
   delete restoredRequest.cursor;
+  const srvCollapse=restoredRequest.collapse??request.collapse;
+  const srvFilter=restoredRequest.filter??request.filter;
+  const srvView=restoredRequest.view??request.view;
+  const srvGraph=restoredRequest.graph_options??request.graph_options;
+  const srvScope=restoredRequest.scope!==undefined?restoredRequest.scope:(request.scope!==undefined?request.scope:null);
   view={...descriptor,data:item.data,source:observations.get(descriptor.source)?.data??{evicted:true},declarations:observations.get(descriptor.declarations)?.data??null,
     request:restoredRequest,asOfDraft:descriptor.asOf?structuredClone(descriptor.asOf):asOfFromRequest(request),
     edgePredicatesDraft:Array.isArray(restoredRequest.edge_predicates)&&restoredRequest.edge_predicates.length?JSON.stringify(restoredRequest.edge_predicates):"",
     targetPredicatesDraft:Array.isArray(restoredRequest.target_predicates)&&restoredRequest.target_predicates.length?JSON.stringify(restoredRequest.target_predicates):"",
     resultLimitDraft:String(restoredRequest.result_limit??50),
     propertyPredicatesDraft:Array.isArray(restoredRequest.filter?.property_predicates)&&restoredRequest.filter.property_predicates.length?JSON.stringify(restoredRequest.filter.property_predicates):"",
-    servingPredicatesDraft:Array.isArray(request.property_predicates)&&request.property_predicates.length?JSON.stringify(request.property_predicates):"",
-    servingUseGraphArm:!!request.use_graph_arm,servingFeedback:null,
+    lexicalMaxPerGroupDraft:String(srvCollapse?.max_per_group??1),
+    servingPredicatesDraft:Array.isArray(restoredRequest.filter?.property_predicates)&&restoredRequest.filter.property_predicates.length?JSON.stringify(restoredRequest.filter.property_predicates):(Array.isArray(request.property_predicates)&&request.property_predicates.length?JSON.stringify(request.property_predicates):""),
+    servingUseGraphArm:!!(restoredRequest.use_graph_arm??request.use_graph_arm),
+    servingScope:srvScope,
+    servingCollapseByDraft:srvCollapse?.collapse_by??"",
+    servingMaxPerGroupDraft:String(srvCollapse?.max_per_group??1),
+    servingFilter:{
+      kind:srvFilter?.kind??"",
+      source_type:srvFilter?.source_type??"",
+      status:srvFilter?.status??"",
+      created_after:srvFilter?.created_after!=null?String(srvFilter.created_after):"",
+      attr_name:srvFilter?.attributes?.[0]?.[0]??"",
+      attr_value:srvFilter?.attributes?.[0]?.[1]??"",
+    },
+    servingView:{
+      include_superseded:!!srvView?.include_superseded,
+      include_inactive:!!srvView?.include_inactive,
+      include_out_of_window:!!srvView?.include_out_of_window,
+      valid_as_of:srvView?.valid_as_of!=null?String(srvView.valid_as_of):"",
+    },
+    servingGraphSeed:srvGraph?.graph_seed??"graph_fts",
+    servingGraphSeedK:String(srvGraph?.graph_seed_k??10),
+    servingGraphEdgeKinds:Array.isArray(srvGraph?.graph_edge_kinds)?srvGraph.graph_edge_kinds.join(", "):"",
+    servingGraphEdgePredicatesDraft:Array.isArray(srvGraph?.graph_edge_predicates)&&srvGraph.graph_edge_predicates.length?JSON.stringify(srvGraph.graph_edge_predicates):"",
+    servingIncludeSnippets:!!(restoredRequest.include_snippets??request.include_snippets),
+    servingIncludeHints:!!(restoredRequest.include_hints??request.include_hints),
+    servingFeedback:null,
     graphFeedback:null,
     className:request.class,filter:request.filter,after:request.after,sample:request.op==="sample",
     lastRequest:request.op==="serving"||request.op==="neighborhood"?request:null,
@@ -2847,4 +3856,1839 @@ function renderFrozenGraph() {
   }
   pinControls(panel,current,data,"native graph ");
   bind(data,()=>{scrubDOM(current.workspace);current.workspace=null;});
+}
+
+function renderPcaScatterSvg(parent, projection) {
+  const wrap = el("section", null, {
+    class: "pca-wrap",
+    "aria-label": "2D PCA projection",
+    "data-testid": "vector-pca-section",
+  });
+  wrap.append(el("h4", "2D PCA vector projection (zero-CDN inline SVG)"));
+  wrap.append(
+    el(
+      "p",
+      projection?.warning ?? "2D linear projection — not exact distance, not stored edges",
+      { class: "pca-warning", role: "note", "data-testid": "vector-pca-warning" },
+    ),
+  );
+  if (!projection || !projection.available || !Array.isArray(projection.points) || !projection.points.length) {
+    wrap.append(
+      el(
+        "p",
+        `2D projection unavailable (${projection?.reason ?? "not requested"}).`,
+        { class: "muted", "data-testid": "vector-pca-unavailable" },
+      ),
+    );
+    parent.append(wrap);
+    return;
+  }
+  const ev = Array.isArray(projection.explained_variance_ratio)
+    ? projection.explained_variance_ratio.map((v) =>
+        Number.isFinite(Number(v)) ? `${(Number(v) * 100).toFixed(1)}%` : "n/a",
+      )
+    : ["n/a", "n/a"];
+  wrap.append(
+    el(
+      "p",
+      `${projection.point_count} points (cap ${projection.point_cap}) · method ${projection.method} · explained variance: PC1 ${ev[0]}, PC2 ${ev[1]}`,
+      { class: "muted", "data-testid": "vector-pca-meta" },
+    ),
+  );
+
+  const finitePoints = projection.points.filter(
+    (pt) =>
+      typeof pt.x === "number" &&
+      Number.isFinite(pt.x) &&
+      typeof pt.y === "number" &&
+      Number.isFinite(pt.y),
+  );
+  if (!finitePoints.length) {
+    wrap.append(el("p", "No finite coordinates to render.", { class: "muted" }));
+    parent.append(wrap);
+    return;
+  }
+
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (const pt of finitePoints) {
+    const x = Number(pt.x), y = Number(pt.y);
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+  }
+  const spanX = maxX - minX;
+  const spanY = maxY - minY;
+  const mapX = (x) => {
+    const raw = spanX > 1e-12 ? 40 + ((x - minX) / spanX) * 400 : 240;
+    return Math.max(40, Math.min(440, raw));
+  };
+  const mapY = (y) => {
+    const raw = spanY > 1e-12 ? 250 - ((y - minY) / spanY) * 220 : 140;
+    return Math.max(30, Math.min(250, raw));
+  };
+
+  const SVG_NS = "http://www.w3.org/2000/svg";
+  const svgEl = (tag, attrs = {}) => {
+    const node = document.createElementNS(SVG_NS, tag);
+    for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v));
+    return node;
+  };
+
+  const svg = svgEl("svg", {
+    viewBox: "0 0 480 280",
+    class: "pca-svg",
+    role: "img",
+    "aria-label": "2D PCA scatter projection of seed and compared vectors",
+    "data-testid": "vector-pca-svg",
+  });
+  // Axes
+  svg.append(
+    svgEl("line", { x1: 30, y1: 140, x2: 450, y2: 140, class: "pca-axis" }),
+    svgEl("line", { x1: 240, y1: 20, x2: 240, y2: 260, class: "pca-axis" }),
+  );
+  const roleClass = (role) => {
+    if (role === "seed") return "pca-point pca-point-seed";
+    if (role === "both") return "pca-point pca-point-both";
+    if (role === "exact_only") return "pca-point pca-point-exact";
+    return "pca-point pca-point-shortlist";
+  };
+
+  for (const pt of finitePoints) {
+    const cx = mapX(Number(pt.x)).toFixed(2);
+    const cy = mapY(Number(pt.y)).toFixed(2);
+    const label = pt.record?.logical_id ?? `vector row ${pt.vector_rowid}`;
+    const circle = svgEl("circle", {
+      cx,
+      cy,
+      r: pt.role === "seed" ? "7" : "5",
+      class: roleClass(pt.role),
+      tabindex: "0",
+      role: "button",
+      "aria-label": `Inspect ${label} (${pt.role}, exact L2 ${Number(pt.exact_l2_distance ?? 0).toFixed(4)}, hamming ${pt.hamming_distance ?? 0})`,
+      "data-vector-rowid": pt.vector_rowid,
+    });
+    const title = svgEl("title");
+    title.textContent = `${label} (${pt.role}) · PC1 ${Number(pt.x).toFixed(3)}, PC2 ${Number(pt.y).toFixed(3)}`;
+    circle.append(title);
+    if (pt.handle) {
+      const open = () => run(() => openDetail(pt.handle));
+      circle.addEventListener("click", open);
+      circle.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          open();
+        }
+      });
+    }
+    svg.append(circle);
+  }
+  wrap.append(svg);
+  const legend = el("div", null, { class: "pca-legend" });
+  legend.append(
+    el("span", "Red: seed"),
+    el("span", "Blue: both shortlist & exact top"),
+    el("span", "Green: exact top only"),
+    el("span", "Amber: binary shortlist only"),
+  );
+  wrap.append(legend);
+  parent.append(wrap);
+}
+
+function renderVectorStageCompare(panel, data, execute) {
+  const results = el("section", null, {
+    class: "stage-compare-results",
+    "aria-label": "Vector stage comparison",
+    "data-testid": "vector-stage-compare-results",
+  });
+  results.append(el("h3", "Binary shortlist vs. exact float L2 comparison"));
+  const sc = data.scope ?? {};
+  results.append(
+    el(
+      "p",
+      `Profile ${sc.profile ?? "unknown"} · quant_mode ${sc.quant_mode ?? "unknown"} · binary ${sc.binary_encoding ?? "unknown"} · SQ8 ${sc.sq8_present ? sc.sq8_encoding : "not present"} · compatible kinds: ${(sc.compatible_kinds ?? []).join(", ") || "none"}`,
+      { class: "muted", "data-testid": "vector-stage-meta" },
+    ),
+    el("p", formatStageOverlap(data.overlap), { "data-testid": "vector-stage-overlap" }),
+  );
+  const toggleBtn = button(
+    data.request?.include_projection ? "Hide 2D PCA projection" : "Compute 2D PCA projection",
+    () =>
+      execute({
+        op: "vector_stage_compare",
+        handle: data.request.handle,
+        vector_rowid: data.request.vector_rowid,
+        limit: data.request.limit ?? 10,
+        shortlist_k: data.request.shortlist_k ?? 50,
+        include_projection: !data.request?.include_projection,
+      }),
+  );
+  results.append(toggleBtn);
+  if (data.projection) {
+    renderPcaScatterSvg(results, data.projection);
+  }
+
+  const grid = el("div", null, { class: "stage-compare-grid" });
+  const binCol = el("section", null, {
+    class: "stage-card",
+    "aria-label": "Binary Hamming shortlist",
+    "data-testid": "stage-binary-shortlist",
+  });
+  binCol.append(el("h4", `Stage 1: Binary Hamming shortlist (${(data.binary_shortlist ?? []).length})`));
+  for (const item of data.binary_shortlist ?? []) {
+    const card = el("article", null, { class: "vector-hit" });
+    const name = item.origin?.targets?.[0]?.record?.logical_id ?? `vector row ${item.vector_rowid}`;
+    const sq8Text =
+      item.sq8_l2_distance !== null && item.sq8_l2_distance !== undefined
+        ? ` · SQ8 L2 ${Number(item.sq8_l2_distance).toFixed(4)}`
+        : "";
+    card.append(
+      el("h5", `#${item.binary_rank} ${name}`),
+      el(
+        "p",
+        `Hamming ${item.hamming_distance}${sq8Text} · Exact L2 ${Number(item.exact_l2_distance).toFixed(4)} · Exact rank ${item.exact_rank ?? "outside top-K"}`,
+      ),
+    );
+    vectorOrigins(card, item);
+    binCol.append(card);
+  }
+  const exCol = el("section", null, {
+    class: "stage-card",
+    "aria-label": "Exact float32 L2 neighbors",
+    "data-testid": "stage-exact-neighbors",
+  });
+  exCol.append(el("h4", `Stage 3: Exact float32 L2 (${(data.exact_neighbors ?? []).length})`));
+  for (const item of data.exact_neighbors ?? []) {
+    const card = el("article", null, { class: "vector-hit" });
+    const name = item.origin?.targets?.[0]?.record?.logical_id ?? `vector row ${item.vector_rowid}`;
+    const sq8Text =
+      item.sq8_l2_distance !== null && item.sq8_l2_distance !== undefined
+        ? ` · SQ8 L2 ${Number(item.sq8_l2_distance).toFixed(4)}`
+        : "";
+    card.append(
+      el("h5", `#${item.exact_rank} ${name}`),
+      el(
+        "p",
+        `Exact L2 ${Number(item.exact_l2_distance).toFixed(4)}${sq8Text} · Hamming ${item.hamming_distance} · Binary rank ${item.binary_rank ?? "outside shortlist"}`,
+      ),
+    );
+    vectorOrigins(card, item);
+    exCol.append(card);
+  }
+  grid.append(binCol, exCol);
+  results.append(grid);
+  exactEvidence(
+    results,
+    "Raw stage comparison JSON",
+    el("pre", JSON.stringify({ request: data.request, seed: data.seed, overlap: data.overlap, scope: data.scope, context: data.context }, null, 2), {
+      class: "vector-context raw-evidence",
+    }),
+  );
+  panel.append(results);
+}
+
+const DPI_CHECK_NAMES = [
+  "dependency_chain",
+  "active_searchable_orphans",
+  "projection_generation",
+  "mutation_readiness",
+  "edge_endpoint_integrity",
+];
+
+async function openHealth(pushHistory = true) {
+  const current = view, focus = document.activeElement;
+  const next = {
+    kind: "health",
+    healthScope: activeScope,
+    fullCheck: false,
+    data: null,
+    dpiData: null,
+    dpiChecks: [...DPI_CHECK_NAMES],
+    dpiWorkDraft: "2000",
+    dpiFindingsDraft: "50",
+    feedback: null,
+    dpiFeedback: null,
+  };
+  if (pushHistory) remember(current, focus);
+  view = next;
+  await runIntegrityCheck(next);
+}
+
+async function runIntegrityCheck(target, accept = null) {
+  const token = ++navigation;
+  const ok = accept ?? (() => token === navigation && view === target);
+  const req = {
+    op: "integrity_check",
+    full: Boolean(target.fullCheck),
+    ...(target.healthScope !== null && target.healthScope !== undefined && target.healthScope !== ""
+      ? { scope: target.healthScope }
+      : {}),
+  };
+  try {
+    const data = await api(req, true, ok, { preserveViewOnFailure: true });
+    if (!ok()) return;
+    target.data = data;
+    target.feedback = null;
+    render();
+  } catch (error) {
+    if (error.silent || !ok()) return;
+    target.feedback =
+      error.message === "budget_exhausted"
+        ? "Integrity scan reached the read-only progress or time budget and stopped safely."
+        : `Integrity check did not complete (${error.message}).`;
+    render();
+  }
+}
+
+async function runDataPlaneIntegrity(target, cursor = null) {
+  const token = ++navigation;
+  const ok = () => token === navigation && view === target;
+  const workParsed = parseBoundedInt(target.dpiWorkDraft, 1, 10000, 2000, "Max work units");
+  if (!workParsed.ok) {
+    target.dpiFeedback = workParsed.message;
+    render();
+    return;
+  }
+  const findingsParsed = parseBoundedInt(target.dpiFindingsDraft, 1, 100, 50, "Max findings");
+  if (!findingsParsed.ok) {
+    target.dpiFeedback = findingsParsed.message;
+    render();
+    return;
+  }
+  const checks = Array.isArray(target.dpiChecks) && target.dpiChecks.length ? target.dpiChecks : [...DPI_CHECK_NAMES];
+  const req = {
+    op: "data_plane_integrity",
+    checks,
+    max_work_units: workParsed.value,
+    max_findings: findingsParsed.value,
+    ...(cursor ? { cursor } : {}),
+    ...(target.healthScope !== null && target.healthScope !== undefined && target.healthScope !== ""
+      ? { scope: target.healthScope }
+      : {}),
+  };
+  try {
+    const data = await api(req, true, ok, { preserveViewOnFailure: true });
+    if (!ok()) return;
+    target.dpiData = data;
+    target.dpiFeedback = null;
+    render();
+  } catch (error) {
+    if (error.silent || !ok()) return;
+    if (error.message === "budget_exhausted") {
+      target.dpiFeedback =
+        "Findings limit exceeded in one bounded step — raise max_findings up to 100, narrow checks, or run `fathomdb doctor data-plane-integrity --unbounded`.";
+    } else if (error.message === "reference_expired") {
+      if (target.dpiData) target.dpiData.next_cursor = null;
+      target.dpiFeedback =
+        "Snapshot drifted or cursor expired — start a fresh data-plane integrity check.";
+    } else {
+      target.dpiFeedback = `Data-plane integrity check did not complete (${error.message}).`;
+    }
+    render();
+  }
+}
+
+function renderHealth() {
+  const current = view, { panel } = shell();
+  current.workspace = panel;
+  panel.append(
+    el("h2", "Health & anomalies"),
+    el(
+      "p",
+      "Strictly read-only structural and bounded data-plane integrity inspection under active disclosure policy. Inspector performs zero writes or repairs.",
+      { class: "muted" },
+    ),
+  );
+
+  if (isMultiScope() || current.healthScope !== null) {
+    const scopeForm = el("div", null, { class: "scope-switcher" });
+    const scopeLabelEl = el("label", "Health scope");
+    const scopeSelect = buildScopeSelect("Health scope", current.healthScope, false);
+    scopeSelect.addEventListener("change", () => {
+      current.healthScope = decodeScopeOption(scopeSelect.value);
+      activeScope = current.healthScope;
+      current.dpiData = null;
+      current.dpiFeedback = null;
+      run(() => runIntegrityCheck(current));
+    });
+    scopeLabelEl.append(scopeSelect);
+    scopeForm.append(scopeLabelEl);
+    panel.append(scopeForm);
+  }
+
+  // Section 1: integrity_check
+  const icSection = el("section", null, {
+    "aria-label": "Structural integrity check",
+    "data-testid": "health-integrity-section",
+  });
+  icSection.append(el("h3", "Structural & semantic integrity (check_integrity)"));
+  const icForm = el("form", null, { class: "filters" });
+  const fullRow = el("label", null, { class: "checkbox-row" });
+  const fullCb = el("input", null, { type: "checkbox", "aria-label": "Full integrity check" });
+  fullCb.checked = Boolean(current.fullCheck);
+  fullCb.addEventListener("change", () => {
+    current.fullCheck = fullCb.checked;
+  });
+  fullRow.append(fullCb, el("span", "Full check (PRAGMA integrity_check + provenance + vector chunks)"));
+  icForm.append(fullRow, el("button", "Run integrity check", { type: "submit" }));
+  icForm.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    run(() => runIntegrityCheck(current));
+  });
+  icSection.append(icForm);
+  if (current.feedback) {
+    icSection.append(el("p", current.feedback, { role: "status", class: "warning" }));
+  }
+  const icData = current.data;
+  if (icData) {
+    if (icData.available === false) {
+      icSection.append(
+        el(
+          "p",
+          `Whole-database integrity check redacted when scoped (${icData.reason ?? "whole_database_check_redacted_when_scoped"}). Switch Health scope to All visible scopes to run.`,
+          { class: "warning", role: "status", "data-testid": "health-scoped-redacted" },
+        ),
+      );
+    } else {
+      if (icData.scope?.advisory_note) {
+        icSection.append(el("p", icData.scope.advisory_note, { class: "muted", role: "note" }));
+      }
+      const grid = el("div", null, { class: "health-grid" });
+      for (const secKey of ["physical", "logical", "semantic"]) {
+        const sec = icData[secKey];
+        const card = el("article", null, {
+          class: "health-card",
+          "data-testid": `integrity-section-${secKey}`,
+        });
+        card.append(
+          el("h4", `${secKey[0].toUpperCase() + secKey.slice(1)} section`),
+          el("p", formatIntegritySectionStatus(sec), { class: "badge" }),
+        );
+        for (const f of sec?.findings ?? []) {
+          const item = el("div", null, { class: "finding-row" });
+          item.append(
+            el(
+              "p",
+              `${f.code} (${f.stage})${f.redacted_by_policy ? " · redacted by policy" : ""}`,
+              { class: "badge" },
+            ),
+            el("p", f.detail ?? ""),
+          );
+          card.append(item);
+        }
+        grid.append(card);
+      }
+      icSection.append(grid);
+    }
+  }
+  panel.append(icSection);
+
+  // Section 2: data_plane_integrity
+  const dpiSection = el("section", null, {
+    "aria-label": "Bounded data-plane integrity",
+    "data-testid": "health-dpi-section",
+  });
+  dpiSection.append(el("h3", "Bounded data-plane integrity (resumable)"));
+  const dpiForm = el("form", null, { class: "filters" });
+  for (const name of DPI_CHECK_NAMES) {
+    const row = el("label", null, { class: "checkbox-row" });
+    const cb = el("input", null, { type: "checkbox", "aria-label": `Check ${name}` });
+    cb.checked = current.dpiChecks.includes(name);
+    cb.addEventListener("change", () => {
+      if (cb.checked && !current.dpiChecks.includes(name)) current.dpiChecks.push(name);
+      else if (!cb.checked) current.dpiChecks = current.dpiChecks.filter((c) => c !== name);
+    });
+    row.append(cb, el("span", name));
+    dpiForm.append(row);
+  }
+  const [workLbl, workInput] = labelInput("Max work units (1–10000)", current.dpiWorkDraft);
+  workInput.type = "number";
+  workInput.min = "1";
+  workInput.max = "10000";
+  workInput.addEventListener("input", () => {
+    current.dpiWorkDraft = workInput.value;
+  });
+  const [findLbl, findInput] = labelInput("Max findings (1–100)", current.dpiFindingsDraft);
+  findInput.type = "number";
+  findInput.min = "1";
+  findInput.max = "100";
+  findInput.addEventListener("input", () => {
+    current.dpiFindingsDraft = findInput.value;
+  });
+  dpiForm.append(workLbl, findLbl, el("button", "Run data-plane check", { type: "submit" }));
+  dpiForm.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    run(() => runDataPlaneIntegrity(current, null));
+  });
+  dpiSection.append(dpiForm);
+  if (current.dpiFeedback) {
+    dpiSection.append(
+      el("p", current.dpiFeedback, { role: "status", class: "warning", "data-testid": "dpi-feedback" }),
+    );
+  }
+  const dpiData = current.dpiData;
+  if (dpiData) {
+    if (dpiData.available === false) {
+      dpiSection.append(
+        el(
+          "p",
+          `Whole-database data-plane integrity redacted when scoped (${dpiData.reason ?? "whole_database_check_redacted_when_scoped"}).`,
+          { class: "warning", role: "status", "data-testid": "dpi-scoped-redacted" },
+        ),
+      );
+    } else {
+      dpiSection.append(
+        el(
+          "p",
+          `Status: ${dpiData.complete ? "complete" : "partial"} · checked ${dpiData.checked_count} units · ${(dpiData.findings ?? []).length} findings (${dpiData.redacted_count ?? 0} redacted)`,
+          { "data-testid": "dpi-summary" },
+        ),
+      );
+      if (!dpiData.complete && dpiData.next_cursor) {
+        dpiSection.append(
+          button("Resume next bounded step", () =>
+            runDataPlaneIntegrity(current, dpiData.next_cursor),
+          ),
+        );
+      } else if (!dpiData.complete && !dpiData.next_cursor) {
+        dpiSection.append(
+          el(
+            "p",
+            "Bounded scan stopped before completion without a resume cursor — narrow checks or restart.",
+            { class: "warning", role: "status", "data-testid": "dpi-no-cursor-note" },
+          ),
+        );
+      }
+      if (Array.isArray(dpiData.check_counts) && dpiData.check_counts.length) {
+        const list = el("ul");
+        for (const cc of dpiData.check_counts) {
+          list.append(
+            el("li", `${cc.check}: checked ${cc.checked_count}, findings ${cc.finding_count}`),
+          );
+        }
+        dpiSection.append(list);
+      }
+      for (const f of dpiData.findings ?? []) {
+        const card = el("article", null, { class: "health-card", "data-testid": "dpi-finding" });
+        card.append(
+          el(
+            "h4",
+            `${f.code} · ${f.severity}${f.redacted_by_policy ? " · redacted by policy" : ""}`,
+          ),
+        );
+        if (f.write_cursor) card.append(el("p", `write_cursor: ${f.write_cursor}`));
+        if (f.dependency_id) card.append(el("p", `dependency_id: ${f.dependency_id}`));
+        if (f.operation_id) card.append(el("p", `operation_id: ${f.operation_id}`));
+        for (const target of f.targets ?? []) {
+          const name = target.record?.logical_id ?? target.record?.revision_id ?? target.record?.write_cursor;
+          card.append(button(`Inspect target ${name}`, () => openDetail(target.handle)));
+        }
+        dpiSection.append(card);
+      }
+      exactEvidence(
+        dpiSection,
+        "Raw data-plane integrity JSON",
+        el("pre", JSON.stringify(dpiData, null, 2), { class: "raw-evidence" }),
+      );
+    }
+  }
+  panel.append(dpiSection);
+  if (icData) {
+    scope(panel, icData);
+    bind(icData, () => {
+      if (current.data !== icData) return;
+      scrubDOM(current.workspace);
+      current.workspace = null;
+      if (view === current) queueMicrotask(() => { if (view === current) render(); });
+    });
+  }
+  if (dpiData) {
+    bind(dpiData, () => {
+      if (current.dpiData !== dpiData) return;
+      scrubDOM(current.workspace);
+      current.workspace = null;
+      if (view === current) queueMicrotask(() => { if (view === current) render(); });
+    });
+  }
+}
+
+async function openDistributions(pushHistory = true) {
+  const current = view, focus = document.activeElement;
+  const next = {
+    kind: "distributions",
+    distClass: "node",
+    distScope: activeScope,
+    distKind: "",
+    distPropKey: "",
+    distMaxRows: "10000",
+    data: null,
+    feedback: null,
+  };
+  if (pushHistory) remember(current, focus);
+  view = next;
+  await runDistributions(next);
+}
+
+async function runDistributions(target, accept = null) {
+  const token = ++navigation;
+  const ok = accept ?? (() => token === navigation && view === target);
+  const maxParsed = parseBoundedInt(target.distMaxRows, 1, 100000, 10000, "Max rows");
+  if (!maxParsed.ok) {
+    target.feedback = maxParsed.message;
+    render();
+    return;
+  }
+  const req = {
+    op: "distributions",
+    class: target.distClass ?? "node",
+    max_rows: maxParsed.value,
+    ...(target.distScope !== null && target.distScope !== undefined ? { scope: target.distScope } : {}),
+    ...(target.distKind?.trim() ? { kind: target.distKind.trim() } : {}),
+    ...(target.distPropKey?.trim() ? { property_key: target.distPropKey.trim() } : {}),
+  };
+  try {
+    const data = await api(req, true, ok, { preserveViewOnFailure: true });
+    if (!ok()) return;
+    target.data = data;
+    target.feedback = null;
+    render();
+  } catch (error) {
+    if (error.silent || !ok()) return;
+    target.feedback = `Distributions query did not complete (${error.message}).`;
+    render();
+  }
+}
+
+function renderDistributions() {
+  const current = view, { panel } = shell();
+  current.workspace = panel;
+  panel.append(
+    el("h2", "Data summaries & property distributions"),
+    el(
+      "p",
+      "Bounded policy-filtered facets and projected Filterable property distributions (canonical_property_values only).",
+      { class: "muted" },
+    ),
+  );
+  const form = el("form", null, { class: "filters" });
+  const clsLbl = el("label", "Distribution class");
+  const clsSel = el("select", null, { "aria-label": "Distribution class" });
+  for (const [v, t] of [["node", "Canonical nodes"], ["edge", "Canonical edges"]]) {
+    clsSel.append(el("option", t, { value: v }));
+  }
+  clsSel.value = current.distClass;
+  clsSel.addEventListener("change", () => {
+    current.distClass = clsSel.value;
+  });
+  clsLbl.append(clsSel);
+  form.append(clsLbl);
+
+  if (isMultiScope() || current.distScope !== null) {
+    const scLbl = el("label", "Distribution scope");
+    const scSel = buildScopeSelect("Distribution scope", current.distScope, false);
+    scSel.addEventListener("change", () => {
+      current.distScope = decodeScopeOption(scSel.value);
+      activeScope = current.distScope;
+    });
+    scLbl.append(scSel);
+    form.append(scLbl);
+  }
+  const [kLbl, kInp] = labelInput("Kind filter", current.distKind);
+  kInp.addEventListener("input", () => {
+    current.distKind = kInp.value;
+  });
+  const [pLbl, pInp] = labelInput("Property key filter", current.distPropKey);
+  pInp.addEventListener("input", () => {
+    current.distPropKey = pInp.value;
+  });
+  const [mLbl, mInp] = labelInput("Max rows (1–100000)", current.distMaxRows);
+  mInp.type = "number";
+  mInp.min = "1";
+  mInp.max = "100000";
+  mInp.addEventListener("input", () => {
+    current.distMaxRows = mInp.value;
+  });
+  form.append(kLbl, pLbl, mLbl, el("button", "Compute distributions", { type: "submit" }));
+  form.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    run(() => runDistributions(current));
+  });
+  panel.append(form);
+  if (current.feedback) {
+    panel.append(el("p", current.feedback, { role: "status", class: "warning" }));
+  }
+
+  const data = current.data;
+  if (data) {
+    const sc = data.scope ?? {};
+    panel.append(
+      el(
+        "p",
+        `Coverage: ${sc.coverage ?? "unknown"} (${data.status}) · examined ${sc.examined_rows ?? 0} · visible ${sc.visible_rows ?? 0} · withheld ${sc.withheld_rows ?? 0} · property source: ${sc.property_source ?? "unknown"}`,
+        { "data-testid": "distributions-summary" },
+      ),
+    );
+    const bodyCard = el("section", null, { class: "dist-card", "data-testid": "dist-body-bytes" });
+    bodyCard.append(el("h3", "Body bytes summary"), el("p", formatBodyBytesSummary(data.body_bytes_summary)));
+    panel.append(bodyCard);
+
+    const facetGrid = el("div", null, { class: "dist-grid", "data-testid": "dist-facets" });
+    const renderFacetCard = (title, facet) => {
+      if (!facet) return;
+      const card = el("article", null, { class: "dist-card" });
+      card.append(el("h4", title));
+      const list = el("ul");
+      for (const b of facet.buckets ?? []) list.append(el("li", `${b.key === "" ? '""' : b.key}: ${b.count}`));
+      if (facet.other_count) list.append(el("li", `other: ${facet.other_count}`));
+      card.append(list);
+      facetGrid.append(card);
+    };
+    renderFacetCard("By kind", data.facets?.by_kind);
+    renderFacetCard("By scope", data.facets?.by_scope);
+    renderFacetCard("By state", data.facets?.by_state);
+    renderFacetCard("By structural role", data.facets?.by_role);
+    if (data.facets?.by_lifecycle) {
+      const lc = data.facets.by_lifecycle;
+      const card = el("article", null, { class: "dist-card" });
+      card.append(
+        el("h4", "By lifecycle"),
+        el("p", `current_active: ${lc.current_active} · superseded: ${lc.superseded} · inactive_other: ${lc.inactive_other}`),
+      );
+      facetGrid.append(card);
+    }
+    panel.append(facetGrid);
+
+    panel.append(el("h3", "Projected Filterable property distributions"));
+    if (!data.properties?.length) {
+      panel.append(el("p", "No projected Filterable property values observed in this bounded scan.", { class: "muted" }));
+    } else {
+      const propGrid = el("div", null, { class: "dist-grid", "data-testid": "dist-properties" });
+      for (const prop of data.properties) {
+        const card = el("article", null, { class: "dist-card", "data-testid": `dist-prop-${prop.key}` });
+        const cov =
+          prop.coverage_ratio !== null && prop.coverage_ratio !== undefined
+            ? `${(Number(prop.coverage_ratio) * 100).toFixed(1)}%`
+            : "unavailable (partial)";
+        const miss =
+          prop.missing_count !== null && prop.missing_count !== undefined
+            ? String(prop.missing_count)
+            : "unavailable (partial)";
+        card.append(
+          el("h4", prop.key),
+          el("p", `Present ${prop.present_count} · Missing ${miss} · Coverage ${cov}`),
+          el(
+            "p",
+            `Types: string ${prop.type_counts?.string ?? 0}, int ${prop.type_counts?.integer ?? 0}, float ${prop.type_counts?.float ?? 0}, bool ${prop.type_counts?.boolean ?? 0}`,
+            { class: "muted" },
+          ),
+        );
+        if (prop.numeric) {
+          const n = prop.numeric;
+          card.append(
+            el(
+              "p",
+              `Numeric (${n.count}): min ${n.min_i64 ?? n.min} · p50 ${n.p50} · max ${n.max_i64 ?? n.max}${n.precision_lossy ? " (i64 > 2^53 precision lossy in f64)" : ""}`,
+            ),
+          );
+        }
+        if (prop.boolean) {
+          card.append(el("p", `Boolean: true ${prop.boolean.true_count} · false ${prop.boolean.false_count}`));
+        }
+        if (prop.top_strings?.length) {
+          const ul = el("ul");
+          for (const s of prop.top_strings) {
+            ul.append(el("li", `${s.value}${s.truncated ? "…" : ""}: ${s.count}`));
+          }
+          card.append(el("p", `Top strings (${prop.top_strings_mode}):`, { class: "muted" }), ul);
+        }
+        propGrid.append(card);
+      }
+      panel.append(propGrid);
+    }
+    scope(panel, data);
+    bind(data, () => {
+      if (current.data !== data) return;
+      scrubDOM(current.workspace);
+      current.workspace = null;
+      if (view === current) queueMicrotask(() => { if (view === current) render(); });
+    });
+  }
+}
+
+async function openStoredFtsHistory(pushHistory = true) {
+  const current = view, focus = document.activeElement;
+  const next = {
+    kind: "stored_fts",
+    table: "search_index",
+    lifecycle: "all",
+    query: "",
+    ftsScope: activeScope,
+    limitDraft: "25",
+    after: "0",
+    data: null,
+    feedback: null,
+  };
+  if (pushHistory) remember(current, focus);
+  view = next;
+  await runStoredFts(next, "0");
+}
+
+async function runStoredFts(target, after = "0", accept = null, executedRequest = null) {
+  const token = ++navigation;
+  const ok = accept ?? (() => token === navigation && view === target);
+  let req;
+  if (executedRequest) {
+    req = {
+      op: "lexical_stored_history",
+      table: executedRequest.table ?? "search_index",
+      lifecycle: executedRequest.lifecycle ?? "all",
+      after: String(after ?? "0"),
+      limit: executedRequest.limit ?? 25,
+      ...(executedRequest.query ? { query: executedRequest.query } : {}),
+      ...(executedRequest.scope !== null && executedRequest.scope !== undefined
+        ? { scope: executedRequest.scope }
+        : {}),
+    };
+  } else {
+    const limParsed = parseBoundedInt(target.limitDraft, 1, 100, 25, "Limit");
+    if (!limParsed.ok) {
+      target.feedback = limParsed.message;
+      render();
+      return;
+    }
+    req = {
+      op: "lexical_stored_history",
+      table: target.table ?? "search_index",
+      lifecycle: target.lifecycle ?? "all",
+      after: String(after ?? "0"),
+      limit: limParsed.value,
+      ...(target.query?.trim() ? { query: target.query.trim() } : {}),
+      ...(target.ftsScope !== null && target.ftsScope !== undefined ? { scope: target.ftsScope } : {}),
+    };
+  }
+  try {
+    const data = await api(req, true, ok, { preserveViewOnFailure: true });
+    if (!ok()) return;
+    target.after = String(after ?? "0");
+    target.data = data;
+    target.feedback = null;
+    render();
+  } catch (error) {
+    if (error.silent || !ok()) return;
+    target.feedback = `Stored FTS history query did not complete (${error.message}).`;
+    render();
+  }
+}
+
+function renderStoredFtsHistory() {
+  const current = view, { panel } = shell();
+  current.workspace = panel;
+  panel.append(
+    el("h2", "Stored FTS shadow history"),
+    el(
+      "p",
+      "Stored FTS shadow scan (first 4096 bytes match window) — inspects retained/inactive shadow entries under D-01; not an active serving query.",
+      { class: "muted", "data-testid": "stored-fts-banner" },
+    ),
+  );
+  const form = el("form", null, { class: "filters" });
+  const tblLbl = el("label", "FTS shadow table");
+  const tblSel = el("select", null, { "aria-label": "FTS shadow table" });
+  for (const t of ["search_index", "search_index_edges", "search_index_v2", "property_search_index"]) {
+    tblSel.append(el("option", t, { value: t }));
+  }
+  tblSel.value = current.table;
+  tblSel.addEventListener("change", () => {
+    current.table = tblSel.value;
+  });
+  tblLbl.append(tblSel);
+  form.append(tblLbl);
+
+  const lcLbl = el("label", "Shadow lifecycle filter");
+  const lcSel = el("select", null, { "aria-label": "Shadow lifecycle filter" });
+  for (const [v, t] of [
+    ["all", "all"],
+    ["active_only", "active_only"],
+    ["superseded_only", "superseded_only"],
+    ["inactive_only", "inactive_only"],
+  ]) {
+    lcSel.append(el("option", t, { value: v }));
+  }
+  lcSel.value = current.lifecycle;
+  lcSel.addEventListener("change", () => {
+    current.lifecycle = lcSel.value;
+  });
+  lcLbl.append(lcSel);
+  form.append(lcLbl);
+
+  if (isMultiScope() || current.ftsScope !== null) {
+    const scLbl = el("label", "Shadow scope filter");
+    const scSel = buildScopeSelect("Shadow scope filter", current.ftsScope, false);
+    scSel.addEventListener("change", () => {
+      current.ftsScope = decodeScopeOption(scSel.value);
+      activeScope = current.ftsScope;
+    });
+    scLbl.append(scSel);
+    form.append(scLbl);
+  }
+  const [qLbl, qInp] = labelInput("Shadow text filter (first 4096 bytes)", current.query);
+  qInp.addEventListener("input", () => {
+    current.query = qInp.value;
+  });
+  const [lLbl, lInp] = labelInput("Shadow page limit (1–100)", current.limitDraft);
+  lInp.type = "number";
+  lInp.min = "1";
+  lInp.max = "100";
+  lInp.addEventListener("input", () => {
+    current.limitDraft = lInp.value;
+  });
+  form.append(qLbl, lLbl, el("button", "Inspect stored FTS", { type: "submit" }));
+  form.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    run(() => runStoredFts(current, "0"));
+  });
+  panel.append(form);
+  if (current.feedback) {
+    panel.append(el("p", current.feedback, { role: "status", class: "warning" }));
+  }
+
+  const data = current.data;
+  if (data) {
+    const sc = data.scope ?? {};
+    panel.append(
+      el(
+        "p",
+        `Table ${data.request?.table} · returned ${sc.returned ?? 0} · examined ${sc.examined ?? 0} · withheld ${sc.withheld ?? 0} · ownerless ${sc.ownerless ?? 0}`,
+        { "data-testid": "stored-fts-summary" },
+      ),
+    );
+    const list = el("div", null, { class: "record-list", role: "list" });
+    if (!data.items?.length) {
+      list.append(el("p", "No policy-visible stored FTS shadow entries matched.", { class: "muted" }));
+    }
+    for (const item of data.items ?? []) {
+      const card = el("article", null, { class: "fts-shadow-item", "data-testid": "stored-fts-item" });
+      const metaParts = [
+        `shadow id ${item.shadow_id}`,
+        `cursor ${item.write_cursor ?? "invalid"}`,
+        `lifecycle ${item.lifecycle_state}`,
+        item.kind ? `kind ${item.kind}` : null,
+        item.status ? `status ${item.status}` : null,
+        item.attr_name ? `attr ${item.attr_name}` : null,
+        item.redacted_by_policy ? "redacted by policy" : null,
+      ].filter(Boolean);
+      card.append(el("p", metaParts.join(" · "), { class: "badge" }));
+      if (item.preview !== null && item.preview !== undefined) {
+        card.append(el("pre", `${item.preview}${item.preview_truncated ? "…" : ""}`));
+      } else {
+        card.append(el("p", "Preview withheld or null.", { class: "muted" }));
+      }
+      vectorOrigins(card, item);
+      list.append(card);
+    }
+    panel.append(list);
+    if (sc.continuation) {
+      const executedReq = data.request ?? {};
+      panel.append(
+        button("Next shadow page", () =>
+          runStoredFts(current, sc.continuation, null, executedReq),
+        ),
+      );
+    }
+    renderExportBar(panel, current, {
+      mode: "handles",
+      title: "Export stored FTS results",
+      buttonLabel: "Export results",
+      getHandles: () => dedupeExportHandles(data.items ?? [], 500),
+    });
+    scope(panel, data);
+    bind(data, () => {
+      if (current.data !== data) return;
+      scrubDOM(current.workspace);
+      current.workspace = null;
+      if (view === current) queueMicrotask(() => { if (view === current) render(); });
+    });
+  }
+}
+
+function renderExportBar(parent, current, config) {
+  if (!current.exportState) {
+    current.exportState = {
+      destination: "",
+      format: "ndjson",
+      include_body_preview: false,
+      max_rows: "1000",
+      busy: false,
+      result: null,
+      error: null,
+    };
+  }
+  const st = current.exportState;
+  const handles = config.mode === "handles" ? config.getHandles() : null;
+  const bar = el("section", null, {
+    class: "export-bar",
+    "aria-label": config.title,
+    "data-testid": "filtered-export-bar",
+  });
+  bar.append(
+    el("h3", config.title),
+    el(
+      "p",
+      config.mode === "browse"
+        ? (config.browseHint ??
+          "Streams matching records under live D-01 re-evaluation to a new local file (0o600, O_EXCL, max 32 MiB).")
+        : `Exports up to ${handles.length} deduplicated origin handle${handles.length === 1 ? "" : "s"} (cap 500) under per-handle D-01 re-evaluation to a new local file (0o600, O_EXCL).`,
+      { class: "muted" },
+    ),
+  );
+  const form = el("form", null, { class: "export-bar-controls" });
+  const [destLbl, destInp] = labelInput("Export subset destination path", st.destination);
+  destInp.placeholder = "/abs/path/to/export.ndjson";
+  destInp.addEventListener("input", () => {
+    st.destination = destInp.value;
+  });
+  const fmtLbl = el("label", "Export subset format");
+  const fmtSel = el("select", null, { "aria-label": "Export subset format" });
+  for (const [val, txt] of [
+    ["ndjson", "NDJSON (.ndjson)"],
+    ["json", "JSON (.json)"],
+    ["csv", "CSV (RFC 4180, formula-safe)"],
+  ]) {
+    fmtSel.append(el("option", txt, { value: val }));
+  }
+  fmtSel.value = st.format;
+  fmtSel.addEventListener("change", () => {
+    st.format = fmtSel.value;
+  });
+  fmtLbl.append(fmtSel);
+
+  let maxInp = null;
+  if (config.mode === "browse") {
+    const [mLbl, mInp] = labelInput("Export max rows (1–10000)", st.max_rows);
+    mInp.type = "number";
+    mInp.min = "1";
+    mInp.max = "10000";
+    mInp.addEventListener("input", () => {
+      st.max_rows = mInp.value;
+    });
+    maxInp = mInp;
+    form.append(destLbl, fmtLbl, mLbl);
+  } else {
+    form.append(destLbl, fmtLbl);
+  }
+
+  const previewRow = el("label", null, { class: "checkbox-row" });
+  const previewBox = el("input", null, {
+    type: "checkbox",
+    "aria-label": "Include body preview (max 4096 B)",
+  });
+  previewBox.checked = !!st.include_body_preview;
+  previewBox.addEventListener("change", () => {
+    st.include_body_preview = previewBox.checked;
+  });
+  previewRow.append(previewBox, el("span", "Include body preview (max 4096 B)"));
+
+  const submitBtn = el("button", st.busy ? "Exporting…" : config.buttonLabel, {
+    type: "submit",
+    class: "primary",
+    "data-testid": "filtered-export-submit",
+  });
+  submitBtn.disabled = st.busy || (config.mode === "handles" && handles.length === 0);
+
+  const statusBox = el("div", null, {
+    class: "action-result",
+    role: "status",
+    "aria-label": "Filtered export result",
+    "data-testid": "filtered-export-status",
+  });
+  function drawExportStatus() {
+    statusBox.replaceChildren();
+    if (st.busy) {
+      statusBox.append(el("p", "Running bounded filtered export…", { class: "muted" }));
+      return;
+    }
+    if (st.error) {
+      statusBox.append(el("p", st.error, { class: "action-error" }));
+      return;
+    }
+    if (st.result) {
+      statusBox.append(
+        el("p", formatFilteredExportSummary(st.result), {
+          class: st.result.status === "complete" ? "action-ok" : "warning",
+        }),
+      );
+    }
+  }
+  drawExportStatus();
+
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    run(async () => {
+      if (st.busy) return;
+      const dest = destInp.value.trim();
+      if (!dest) {
+        st.error = "Enter an absolute destination path (existing files will not be overwritten).";
+        st.result = null;
+        drawExportStatus();
+        return;
+      }
+      let maxRows = 1000;
+      if (maxInp) {
+        const parsed = parseBoundedInt(maxInp.value, 1, 10000, 1000, "Export max rows");
+        if (!parsed.ok) {
+          st.error = parsed.message;
+          st.result = null;
+          drawExportStatus();
+          return;
+        }
+        maxRows = parsed.value;
+      }
+      const source =
+        config.mode === "browse"
+          ? config.buildSource()
+          : { mode: "handles", handles: config.getHandles() };
+      if (source.mode === "handles" && source.handles.length === 0) {
+        st.error = "No policy-visible handles available to export.";
+        st.result = null;
+        drawExportStatus();
+        return;
+      }
+      const req = {
+        op: "filtered_export",
+        destination: dest,
+        format: fmtSel.value,
+        source,
+        include_body_preview: !!previewBox.checked,
+        ...(config.mode === "browse" ? { max_rows: maxRows } : {}),
+      };
+      const at = epoch;
+      st.busy = true;
+      st.error = null;
+      st.result = null;
+      submitBtn.disabled = true;
+      submitBtn.textContent = "Exporting…";
+      drawExportStatus();
+      try {
+        const data = await api(req, false, () => at === epoch, {
+          preserveViewOnFailure: true,
+        });
+        if (at !== epoch) return;
+        st.result = data;
+        st.error = null;
+        say(formatFilteredExportSummary(data));
+      } catch (error) {
+        if (error.silent || at !== epoch) return;
+        st.result = null;
+        st.error = maintenanceErrorMessage(error.message);
+      } finally {
+        st.busy = false;
+        if (submitBtn.isConnected) {
+          submitBtn.disabled = config.mode === "handles" && config.getHandles().length === 0;
+          submitBtn.textContent = config.buttonLabel;
+        }
+        if (statusBox.isConnected) drawExportStatus();
+      }
+    });
+  });
+
+  const actionsDiv = el("div", null, { class: "actions" });
+  actionsDiv.append(submitBtn);
+  form.append(previewRow, actionsDiv);
+  bar.append(form, statusBox);
+  parent.append(bar);
+}
+
+function addBookmarkFromDetail(current) {
+  const rec = current?.data?.record;
+  if (!rec || !["node", "edge", "current", "log"].includes(rec.class)) return;
+  const keyScope = rec.scope ?? "";
+  const keyEntry = rec.class === "log" ? String(rec.entry_id ?? "") : null;
+  const fallbackLabel = `${rec.class} cursor ${rec.write_cursor}`;
+  const rawLabel =
+    rec.logical_id ??
+    (rec.collection_name
+      ? `${rec.collection_name}/${rec.record_key ?? rec.write_cursor}`
+      : fallbackLabel);
+  const label = sanitizeWorkspaceLabel(rawLabel, fallbackLabel);
+  const existing = workspaceState.bookmarks.find(
+    (b) =>
+      b.class === rec.class &&
+      b.scope === keyScope &&
+      b.write_cursor === String(rec.write_cursor) &&
+      (b.entry_id ?? null) === keyEntry,
+  );
+  const compactRecord = {
+    class: rec.class,
+    scope: keyScope,
+    write_cursor: String(rec.write_cursor),
+    entry_id: keyEntry,
+    kind: rec.kind ?? null,
+    logical_id: rec.logical_id ?? null,
+    revision_id: rec.revision_id ?? null,
+    state: rec.state ?? null,
+    collection_name: rec.collection_name ?? null,
+    record_key: rec.record_key ?? null,
+  };
+  if (existing) {
+    existing.label = label;
+    existing.handle = current.handle;
+    existing.record = compactRecord;
+    existing.status = "valid";
+    existing.changes = [];
+    say(`Updated bookmark "${label}" in this session (memory only).`);
+    return;
+  }
+  if (workspaceState.bookmarks.length >= MAX_BOOKMARKS) {
+    say(`Bookmark limit (${MAX_BOOKMARKS}) reached; remove a bookmark first.`);
+    return;
+  }
+  const canonical = rec.class === "node" || rec.class === "edge";
+  const expectedRevisionId = canonical
+    ? boundedExpectedId(rec.revision_id, 256, rec.revision_id_bytes, false)
+    : null;
+  const expectedLogicalId =
+    canonical && !rec.logical_id_truncated
+      ? boundedExpectedId(rec.logical_id, 4096, rec.logical_id_bytes, true)
+      : null;
+  workspaceState.bookmarks.push({
+    id: nextWorkspaceId("bm"),
+    label,
+    class: rec.class,
+    scope: keyScope,
+    write_cursor: String(rec.write_cursor),
+    entry_id: keyEntry,
+    expected_revision_id: expectedRevisionId,
+    expected_logical_id: expectedLogicalId,
+    expected_state: rec.class === "node" ? (rec.state ?? null) : null,
+    expected_superseded:
+      canonical ? rec.superseded_at !== null && rec.superseded_at !== undefined : null,
+    status: "valid",
+    changes: [],
+    handle: current.handle,
+    record: compactRecord,
+  });
+  say(`Bookmarked "${label}" in this session (memory only; save workspace file to persist).`);
+}
+
+function promoteHistoryToSaved(entry) {
+  const serialized = JSON.stringify(entry.request);
+  if (workspaceState.savedQueries.some((q) => JSON.stringify(q.request) === serialized)) {
+    say(`Query "${entry.label}" is already saved.`);
+    return;
+  }
+  if (workspaceState.savedQueries.length >= MAX_SAVED_QUERIES) {
+    say(`Saved query limit (${MAX_SAVED_QUERIES}) reached; remove a saved query first.`);
+    return;
+  }
+  workspaceState.savedQueries.push({
+    id: nextWorkspaceId("q"),
+    label: entry.label,
+    op: entry.op,
+    request: sanitizePortableQuery(entry.request),
+  });
+  say(`Saved query "${entry.label}" (memory only; save workspace file to persist).`);
+  if (view?.kind === "workspaces") render();
+}
+
+async function reRunSavedQuery(entry) {
+  const req = entry?.request;
+  if (!req || !WORKSPACE_QUERY_OPS.has(req.op)) return;
+  if (req.op === "page") {
+    await page(req.class ?? "node", req.filter ?? {}, req.after ?? "0", false, req.limit ?? 50);
+    return;
+  }
+  if (req.op === "actuation_receipts") {
+    await openActuationReceipts({
+      scope: req.scope ?? null,
+      outcome: req.outcome ?? null,
+      limit: req.limit ?? 50,
+    });
+    return;
+  }
+  if (req.op === "distributions") {
+    const current = view, focus = document.activeElement;
+    const next = {
+      kind: "distributions",
+      distClass: req.class ?? "node",
+      distScope: req.scope ?? null,
+      distKind: req.kind ?? "",
+      distPropKey: req.property_key ?? "",
+      distMaxRows: String(req.max_rows ?? 10000),
+      data: null,
+      feedback: null,
+    };
+    remember(current, focus);
+    view = next;
+    await runDistributions(next);
+    return;
+  }
+  if (req.op === "lexical_stored_history") {
+    const current = view, focus = document.activeElement;
+    const next = {
+      kind: "stored_fts",
+      table: req.table ?? "search_index",
+      query: req.query ?? "",
+      ftsScope: req.scope ?? null,
+      lifecycle: req.lifecycle ?? "all",
+      after: String(req.after ?? "0"),
+      limitDraft: String(req.limit ?? 25),
+      data: null,
+      feedback: null,
+    };
+    remember(current, focus);
+    view = next;
+    await runStoredFts(next, next.after);
+    return;
+  }
+  if (req.op === "lexical") {
+    const current = view, focus = document.activeElement, token = ++navigation;
+    const declarations = await api({ op: "catalog" }, true, () => token === navigation);
+    updateDiscoveredScopes(declarations);
+    const data = await api(req, true, () => token === navigation);
+    remember(current, focus);
+    const { op: _op, ...rawRest } = structuredClone(req);
+    const rest = {
+      route: rawRest.route ?? "body",
+      query: rawRest.query ?? "",
+      property: rawRest.property ?? null,
+      filter: rawRest.filter && typeof rawRest.filter === "object" ? rawRest.filter : {},
+      view: rawRest.view && typeof rawRest.view === "object" ? rawRest.view : {},
+      ...(rawRest.scope !== undefined ? { scope: rawRest.scope } : {}),
+      ...(rawRest.collapse ? { collapse: rawRest.collapse } : {}),
+      limit: rawRest.limit ?? 20,
+    };
+    view = {
+      kind: "lexical",
+      handle: null,
+      source: declarations,
+      declarations,
+      data,
+      request: rest,
+      queryFeedback: null,
+    };
+    render();
+    return;
+  }
+  if (req.op === "serving") {
+    const current = view, focus = document.activeElement, token = ++navigation;
+    const source = await api({ op: "catalog" }, true, () => token === navigation);
+    updateDiscoveredScopes(source);
+    const data = await api(req, true, () => token === navigation);
+    remember(current, focus);
+    const srvFilter =
+      req.filter && typeof req.filter === "object" ? structuredClone(req.filter) : {};
+    if (Array.isArray(srvFilter.attributes) && Array.isArray(srvFilter.attributes[0])) {
+      const [attrName, attrValue] = srvFilter.attributes[0];
+      if (typeof attrName === "string") srvFilter.attr_name = attrName;
+      if (typeof attrValue === "string") srvFilter.attr_value = attrValue;
+    }
+    delete srvFilter.attributes;
+    const preds =
+      Array.isArray(req.property_predicates) && req.property_predicates.length
+        ? req.property_predicates
+        : Array.isArray(srvFilter.property_predicates) && srvFilter.property_predicates.length
+          ? srvFilter.property_predicates
+          : [];
+    delete srvFilter.property_predicates;
+    const srvView = req.view && typeof req.view === "object" ? structuredClone(req.view) : {};
+    const graphOpts =
+      req.graph_options && typeof req.graph_options === "object" ? req.graph_options : null;
+    view = {
+      kind: "vector",
+      handle: null,
+      source,
+      data,
+      lastRequest: structuredClone(req),
+      nativeQuery: req.query ?? "",
+      servingScope: req.scope ?? null,
+      servingLimit: req.limit ?? 10,
+      servingPredicatesDraft: preds.length ? JSON.stringify(preds) : "",
+      servingUseGraphArm: !!req.use_graph_arm,
+      servingCollapseByDraft: req.collapse?.collapse_by ?? "",
+      servingMaxPerGroupDraft: String(req.collapse?.max_per_group ?? 1),
+      servingFilter: srvFilter,
+      servingView: srvView,
+      servingGraphSeed: graphOpts?.graph_seed ?? "graph_fts",
+      servingGraphSeedK: String(graphOpts?.graph_seed_k ?? 10),
+      servingGraphEdgeKinds: Array.isArray(graphOpts?.graph_edge_kinds)
+        ? graphOpts.graph_edge_kinds.join(", ")
+        : "",
+      servingGraphEdgePredicatesDraft:
+        Array.isArray(graphOpts?.graph_edge_predicates) && graphOpts.graph_edge_predicates.length
+          ? JSON.stringify(graphOpts.graph_edge_predicates)
+          : "",
+      servingIncludeSnippets: !!req.include_snippets,
+      servingIncludeHints: !!req.include_hints,
+      servingFeedback: null,
+    };
+    render();
+  }
+}
+
+async function saveWorkspaceFile() {
+  if (workspaceState.saveBusy) return;
+  const dest = workspaceState.saveDestination.trim();
+  if (!dest) {
+    workspaceState.saveError = "Enter an absolute destination path for the workspace JSON file.";
+    workspaceState.saveResult = null;
+    if (view?.kind === "workspaces") render();
+    return;
+  }
+  const liveBookmarks = workspaceState.bookmarks.filter((b) => typeof b.handle === "string" && b.handle);
+  const skippedCount = workspaceState.bookmarks.length - liveBookmarks.length;
+  const at = epoch;
+  workspaceState.saveBusy = true;
+  workspaceState.saveError = null;
+  workspaceState.saveResult = null;
+  if (view?.kind === "workspaces") render();
+  try {
+    const data = await api(
+      {
+        op: "workspace_save",
+        destination: dest,
+        saved_queries: workspaceState.savedQueries.map((q) => ({
+          id: q.id,
+          label: q.label,
+          op: q.op,
+          request: sanitizePortableQuery(q.request),
+        })),
+        bookmarks: liveBookmarks.map((b) => ({
+          id: b.id,
+          label: b.label,
+          handle: b.handle,
+        })),
+      },
+      false,
+      () => at === epoch,
+      { preserveViewOnFailure: true },
+    );
+    if (at !== epoch) return;
+    workspaceState.saveResult = { ...data, skippedCount };
+    workspaceState.saveError = null;
+    say(`Saved workspace to ${data.path}.`);
+  } catch (error) {
+    if (error.silent || at !== epoch) return;
+    workspaceState.saveResult = null;
+    workspaceState.saveError = maintenanceErrorMessage(error.message);
+  } finally {
+    workspaceState.saveBusy = false;
+    if (view?.kind === "workspaces") render();
+  }
+}
+
+function applyValidatedWorkspace(data, sourceLabel) {
+  workspaceState.savedQueries = (data.saved_queries ?? []).map((q) => ({
+    id: q.id,
+    label: q.label,
+    op: q.op,
+    request: sanitizePortableQuery(q.request),
+  }));
+  workspaceState.bookmarks = (data.bookmarks ?? []).map((b) => ({
+    id: b.id,
+    label: b.label,
+    class: b.class,
+    scope: b.scope,
+    write_cursor: b.write_cursor,
+    entry_id: b.entry_id ?? null,
+    expected_revision_id: b.expected_revision_id ?? null,
+    expected_logical_id: b.expected_logical_id ?? null,
+    expected_state: b.expected_state ?? null,
+    expected_superseded: b.expected_superseded ?? null,
+    status: b.status,
+    changes: Array.isArray(b.changes) ? [...b.changes] : [],
+    handle: b.handle ?? null,
+    record: b.record ?? null,
+  }));
+  workspaceState.loadResult = { ...data, sourceLabel };
+  workspaceState.loadError = null;
+}
+
+async function loadWorkspaceFile() {
+  if (workspaceState.loadBusy) return;
+  const path = workspaceState.loadPath.trim();
+  if (!path) {
+    workspaceState.loadError = "Enter an absolute path to a saved workspace JSON file.";
+    workspaceState.loadResult = null;
+    if (view?.kind === "workspaces") render();
+    return;
+  }
+  const at = epoch;
+  workspaceState.loadBusy = true;
+  workspaceState.loadError = null;
+  workspaceState.loadResult = null;
+  if (view?.kind === "workspaces") render();
+  try {
+    const data = await api(
+      { op: "workspace_load", path },
+      false,
+      () => at === epoch,
+      { preserveViewOnFailure: true },
+    );
+    if (at !== epoch) return;
+    applyValidatedWorkspace(data, path);
+    say(
+      `Loaded workspace (${data.summary?.valid ?? 0} valid, ${data.summary?.changed ?? 0} changed, ${data.summary?.withheld_or_missing ?? 0} withheld/missing).`,
+    );
+  } catch (error) {
+    if (error.silent || at !== epoch) return;
+    workspaceState.loadResult = null;
+    workspaceState.loadError = maintenanceErrorMessage(error.message);
+  } finally {
+    workspaceState.loadBusy = false;
+    if (view?.kind === "workspaces") render();
+  }
+}
+
+async function revalidateWorkspaceBookmarks() {
+  if (workspaceState.revalidateBusy) return;
+  const at = epoch;
+  workspaceState.revalidateBusy = true;
+  workspaceState.loadError = null;
+  if (view?.kind === "workspaces") render();
+  try {
+    if (!lastDatabaseIdentity) {
+      const cat = await api({ op: "catalog" }, false, () => at === epoch, {
+        preserveViewOnFailure: true,
+      });
+      if (at !== epoch) return;
+      updateDiscoveredScopes(cat);
+    }
+    const payload = {
+      format: "fathomdb-inspector-workspace-v1",
+      version: 1,
+      database_id: lastDatabaseIdentity?.id ?? "",
+      schema_version: lastDatabaseIdentity?.schema ?? 42,
+      saved_at_epoch_ms: String(Date.now()),
+      saved_policy: pair?.policy ?? {
+        no_show_inactive: false,
+        show_erased: false,
+        show_payloads: false,
+      },
+      saved_queries: workspaceState.savedQueries.map((q) => ({
+        id: q.id,
+        label: sanitizeWorkspaceLabel(q.label, "query"),
+        op: q.op,
+        request: sanitizePortableQuery(q.request),
+      })),
+      bookmarks: workspaceState.bookmarks.map((b) => {
+        const canonical = b.class === "node" || b.class === "edge";
+        return {
+          id: b.id,
+          label: sanitizeWorkspaceLabel(b.label, `${b.class} cursor ${b.write_cursor}`),
+          class: b.class,
+          write_cursor: b.write_cursor,
+          entry_id: b.class === "log" ? (b.entry_id ?? null) : null,
+          scope: b.scope ?? "",
+          expected_revision_id: canonical
+            ? boundedExpectedId(b.expected_revision_id, 256, null, false)
+            : null,
+          expected_logical_id: canonical
+            ? boundedExpectedId(b.expected_logical_id, 4096, null, true)
+            : null,
+          expected_state: b.class === "node" ? (b.expected_state ?? null) : null,
+          expected_superseded: canonical ? (b.expected_superseded ?? null) : null,
+        };
+      }),
+    };
+    const data = await api(
+      { op: "workspace_validate", workspace: payload },
+      false,
+      () => at === epoch,
+      { preserveViewOnFailure: true },
+    );
+    if (at !== epoch) return;
+    applyValidatedWorkspace(data, "Live re-validation");
+    say(
+      `Re-validated bookmarks (${data.summary?.valid ?? 0} valid, ${data.summary?.changed ?? 0} changed, ${data.summary?.withheld_or_missing ?? 0} withheld/missing).`,
+    );
+  } catch (error) {
+    if (error.silent || at !== epoch) return;
+    workspaceState.loadError = maintenanceErrorMessage(error.message);
+  } finally {
+    workspaceState.revalidateBusy = false;
+    if (view?.kind === "workspaces") render();
+  }
+}
+
+async function openWorkspaces(pushHistory = true) {
+  const current = view, focus = document.activeElement;
+  if (pushHistory && current && current.kind !== "workspaces") remember(current, focus);
+  view = { kind: "workspaces", data: null };
+  render();
+}
+
+function renderWorkspaces() {
+  const current = view, { panel } = shell();
+  current.workspace = panel;
+  panel.append(
+    el("h2", "Investigation workspaces"),
+    el(
+      "p",
+      "In-session history, saved queries, and bookmarks live strictly in page memory (zero persistent browser storage). Save an explicit workspace JSON file to persist across sessions; active launch policy always governs restore.",
+      { class: "muted", "data-testid": "workspaces-banner" },
+    ),
+  );
+
+  // Save & Load cards
+  const grid = el("div", null, { class: "workspace-grid" });
+
+  // Save card
+  const saveCard = el("section", null, { class: "workspace-card", "aria-label": "Save workspace file" });
+  saveCard.append(el("h3", "Save workspace file"));
+  const saveForm = el("form");
+  const [saveLbl, saveInp] = labelInput("Workspace save path", workspaceState.saveDestination);
+  saveInp.placeholder = "/abs/path/to/workspace.json";
+  saveInp.addEventListener("input", () => {
+    workspaceState.saveDestination = saveInp.value;
+  });
+  const saveBtn = el("button", workspaceState.saveBusy ? "Saving…" : "Save workspace file", {
+    type: "submit",
+    class: "primary",
+    "data-testid": "workspace-save-btn",
+  });
+  saveBtn.disabled = workspaceState.saveBusy;
+  saveForm.append(saveLbl, el("div", null, { class: "actions" }));
+  saveForm.querySelector(".actions").append(saveBtn);
+  saveForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    run(() => saveWorkspaceFile());
+  });
+  const saveStatus = el("div", null, {
+    class: "action-result",
+    role: "status",
+    "aria-label": "Workspace save result",
+    "data-testid": "workspace-save-status",
+  });
+  if (workspaceState.saveError) {
+    saveStatus.append(el("p", workspaceState.saveError, { class: "action-error" }));
+  } else if (workspaceState.saveResult) {
+    const r = workspaceState.saveResult;
+    const skippedNote =
+      r.skippedCount > 0
+        ? ` (${r.skippedCount} bookmark${r.skippedCount === 1 ? "" : "s"} without a live handle omitted)`
+        : "";
+    saveStatus.append(
+      el(
+        "p",
+        `Saved workspace (${r.bookmarks_count} bookmark${r.bookmarks_count === 1 ? "" : "s"}, ${r.saved_queries_count} saved quer${r.saved_queries_count === 1 ? "y" : "ies"}, ${formatBytes(Number(r.bytes_written ?? 0))})${skippedNote} -> ${r.path}`,
+        { class: "action-ok" },
+      ),
+    );
+  }
+  saveCard.append(saveForm, saveStatus);
+
+  // Load & Re-validate card
+  const loadCard = el("section", null, { class: "workspace-card", "aria-label": "Load workspace file" });
+  loadCard.append(el("h3", "Load workspace file"));
+  const loadForm = el("form");
+  const [loadLbl, loadInp] = labelInput("Workspace file path", workspaceState.loadPath);
+  loadInp.placeholder = "/abs/path/to/workspace.json";
+  loadInp.addEventListener("input", () => {
+    workspaceState.loadPath = loadInp.value;
+  });
+  const loadBtn = el("button", workspaceState.loadBusy ? "Loading…" : "Load workspace file", {
+    type: "submit",
+    class: "primary",
+    "data-testid": "workspace-load-btn",
+  });
+  loadBtn.disabled = workspaceState.loadBusy;
+  const loadActions = el("div", null, { class: "actions" });
+  loadActions.append(loadBtn);
+  if (workspaceState.bookmarks.length > 0) {
+    const revalBtn = button(
+      workspaceState.revalidateBusy ? "Re-validating…" : "Re-validate bookmarks",
+      () => revalidateWorkspaceBookmarks(),
+      { "data-testid": "workspace-revalidate-btn" },
+    );
+    revalBtn.disabled = workspaceState.revalidateBusy;
+    loadActions.append(revalBtn);
+  }
+  loadForm.append(loadLbl, loadActions);
+  loadForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    run(() => loadWorkspaceFile());
+  });
+  const loadStatus = el("div", null, {
+    class: "action-result",
+    role: "status",
+    "aria-label": "Workspace load result",
+    "data-testid": "workspace-load-status",
+  });
+  if (workspaceState.loadError) {
+    loadStatus.append(el("p", workspaceState.loadError, { class: "action-error" }));
+  } else if (workspaceState.loadResult) {
+    const r = workspaceState.loadResult;
+    const s = r.summary ?? {};
+    loadStatus.append(
+      el(
+        "p",
+        `Restored (${r.sourceLabel}): ${s.valid ?? 0} valid, ${s.changed ?? 0} changed, ${s.withheld_or_missing ?? 0} withheld/missing · ${s.saved_queries ?? 0} saved queries`,
+        { class: "action-ok" },
+      ),
+    );
+    if (r.policy_differs) {
+      loadStatus.append(
+        el(
+          "p",
+          "Active disclosure policy differs from the saved workspace policy; active launch policy governs restore.",
+          { class: "warning" },
+        ),
+      );
+    }
+  }
+  loadCard.append(loadForm, loadStatus);
+
+  grid.append(saveCard, loadCard);
+  panel.append(grid);
+
+  // Bookmarks section
+  const bmSection = el("section", null, {
+    "aria-label": "Workspace bookmarks",
+    "data-testid": "workspace-bookmarks",
+  });
+  bmSection.append(el("h3", `Bookmarks (${workspaceState.bookmarks.length} / ${MAX_BOOKMARKS})`));
+  if (!workspaceState.bookmarks.length) {
+    bmSection.append(
+      el("p", "No bookmarks yet. Open any canonical or operational record and click Bookmark record.", {
+        class: "muted",
+      }),
+    );
+  } else {
+    for (const bm of workspaceState.bookmarks) {
+      const card = el("article", null, {
+        class: "workspace-item",
+        "data-testid": "workspace-bookmark-item",
+      });
+      const hdr = el("div", null, { class: "workspace-item-header" });
+      hdr.append(el("h4", bm.label));
+      const badgeClass =
+        bm.status === "valid"
+          ? "badge badge-valid"
+          : bm.status === "changed"
+            ? "badge badge-changed"
+            : bm.status === "withheld_or_missing"
+              ? "badge badge-withheld"
+              : "badge badge-revalidate";
+      hdr.append(
+        el("span", formatBookmarkStatus(bm.status), {
+          class: badgeClass,
+          "data-testid": "bookmark-status",
+        }),
+        el(
+          "span",
+          `${bm.class} · cursor ${bm.write_cursor}${bm.entry_id ? ` · entry ${bm.entry_id}` : ""} · scope ${bm.scope === "" ? '""' : bm.scope}`,
+          { class: "badge" },
+        ),
+      );
+      card.append(hdr);
+      if (bm.status === "changed" && bm.changes?.length) {
+        card.append(
+          el("p", `Detected drift: ${bm.changes.join(", ")}`, {
+            class: "warning",
+            "data-testid": "bookmark-changes",
+          }),
+        );
+      } else if (bm.status === "needs_revalidate") {
+        card.append(
+          el("p", "Observation changed; cached preview cleared. Click Re-validate bookmarks or reload workspace.", {
+            class: "muted",
+          }),
+        );
+      } else if (bm.status === "withheld_or_missing") {
+        card.append(
+          el("p", "Record is withheld under active disclosure policy or no longer present at this locator.", {
+            class: "muted",
+          }),
+        );
+      }
+      const rowActions = el("div", null, { class: "actions" });
+      if (bm.handle) {
+        rowActions.append(button(`Open ${bm.label}`, () => openDetail(bm.handle)));
+      }
+      rowActions.append(
+        button(`Remove bookmark ${bm.label}`, () => {
+          workspaceState.bookmarks = workspaceState.bookmarks.filter((x) => x.id !== bm.id);
+          render();
+        }),
+      );
+      card.append(rowActions);
+      bmSection.append(card);
+    }
+  }
+  panel.append(bmSection);
+
+  // Saved Queries section
+  const sqSection = el("section", null, {
+    "aria-label": "Saved queries",
+    "data-testid": "workspace-saved-queries",
+  });
+  sqSection.append(
+    el("h3", `Saved queries (${workspaceState.savedQueries.length} / ${MAX_SAVED_QUERIES})`),
+  );
+  if (!workspaceState.savedQueries.length) {
+    sqSection.append(
+      el("p", "No saved queries yet. Save any entry from Session Query History below.", {
+        class: "muted",
+      }),
+    );
+  } else {
+    for (const q of workspaceState.savedQueries) {
+      const card = el("article", null, {
+        class: "workspace-item",
+        "data-testid": "workspace-saved-query-item",
+      });
+      const hdr = el("div", null, { class: "workspace-item-header" });
+      hdr.append(el("h4", q.label), el("span", q.op, { class: "badge" }));
+      card.append(hdr);
+      const rowActions = el("div", null, { class: "actions" });
+      rowActions.append(
+        button(`Re-run ${q.label}`, () => reRunSavedQuery(q), {
+          "data-testid": "saved-query-rerun-btn",
+        }),
+        button(`Remove query ${q.label}`, () => {
+          workspaceState.savedQueries = workspaceState.savedQueries.filter((x) => x.id !== q.id);
+          render();
+        }),
+      );
+      card.append(rowActions);
+      sqSection.append(card);
+    }
+  }
+  panel.append(sqSection);
+
+  // Session Query History section
+  const histSection = el("section", null, {
+    "aria-label": "Session query history",
+    "data-testid": "workspace-history",
+  });
+  histSection.append(
+    el("h3", `Session query history (${workspaceState.history.length} / ${MAX_SESSION_HISTORY})`),
+  );
+  if (!workspaceState.history.length) {
+    histSection.append(
+      el("p", "Run a browse, lexical, hybrid serving, distributions, stored FTS, or receipts query to record history.", {
+        class: "muted",
+      }),
+    );
+  } else {
+    for (const h of workspaceState.history) {
+      const card = el("article", null, {
+        class: "workspace-item",
+        "data-testid": "workspace-history-item",
+      });
+      const hdr = el("div", null, { class: "workspace-item-header" });
+      hdr.append(el("h4", h.label), el("span", h.op, { class: "badge" }));
+      card.append(hdr);
+      const rowActions = el("div", null, { class: "actions" });
+      rowActions.append(
+        button(`Save query ${h.label}`, () => promoteHistoryToSaved(h), {
+          "data-testid": "history-save-query-btn",
+        }),
+        button(`Run again ${h.label}`, () => reRunSavedQuery(h)),
+      );
+      card.append(rowActions);
+      histSection.append(card);
+    }
+  }
+  panel.append(histSection);
 }

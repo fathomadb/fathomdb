@@ -40,7 +40,10 @@ if [[ $# -eq 0 ]]; then
     src/inspector/tests/browser/graph.mjs \
     src/inspector/tests/browser/workspace.mjs \
     src/inspector/tests/browser/parity-0839.mjs \
-    src/inspector/tests/browser/parity-0840.mjs
+    src/inspector/tests/browser/parity-0840.mjs \
+    src/inspector/tests/browser/retrieval-lifecycle-0840.mjs \
+    src/inspector/tests/browser/diagnostics-deep-0840.mjs \
+    src/inspector/tests/browser/workspaces-export-0840.mjs
 fi
 runtime_tmp="$(mktemp -d "${TMPDIR:-/tmp}/inspector-installed.XXXXXX")"
 display_pid=""

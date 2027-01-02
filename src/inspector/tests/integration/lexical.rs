@@ -755,3 +755,237 @@ fn lexical_filter_accepts_more_than_eight_attributes_up_to_path_a_cap() {
     assert_eq!(dispatch(&mut reader, rejected), Err("invalid_range"));
     reader.session.close().unwrap();
 }
+
+#[test]
+fn lexical_admission_refuses_oversized_inline_properties_on_bodyless_edge() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = database(dir.path());
+    let opened = Engine::open_with_choice(&path, EmbedderChoice::None).unwrap();
+    opened
+        .engine
+        .write(&[crate::fixtures::edge(
+            "relates",
+            "alpha",
+            "beta",
+            "fixture:source",
+            Some("bodyless-prop-edge"),
+            None,
+        )])
+        .unwrap();
+    opened.engine.close().unwrap();
+    drop(opened);
+
+    // Exceed lexical_admission's 16 MiB VALUE_CAP via inline properties on a bodyless edge.
+    let huge_prop = format!(r#"{{"blob":"{}"}}"#, "p".repeat(16 * 1024 * 1024 + 1024));
+    let c = rusqlite::Connection::open(&path).unwrap();
+    let updated = c
+        .execute(
+            "UPDATE canonical_edges SET properties=?1 WHERE logical_id='bodyless-prop-edge' AND body IS NULL",
+            [&huge_prop],
+        )
+        .unwrap();
+    assert_eq!(updated, 1, "expected bodyless edge row to be updated");
+    drop(c);
+
+    let mut reader = Reader::new(Session::attach(&path, Policy::default()).unwrap());
+    let mut req = query("body", "original");
+    req["limit"] = json!(1);
+    assert_eq!(
+        dispatch(&mut reader, req),
+        Err("budget_exhausted"),
+        "bodyless edge with >16 MiB inline properties must trip VALUE_CAP"
+    );
+    reader.session.close().unwrap();
+}
+
+#[test]
+fn lexical_admission_refuses_limit_one_when_oversized_edges_or_fts_shadow_exceed_caps() {
+    // 1. > 64 MiB of oversized body-bearing edges (each < 16 MiB VALUE_CAP) still refuses at limit=1.
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let path = database(dir.path());
+        let opened = Engine::open_with_choice(&path, EmbedderChoice::None).unwrap();
+        // 9 edges * ~8 MiB = ~72 MiB (> 64 MiB BYTE_CAP), each below 16 MiB VALUE_CAP.
+        let chunk_body = format!("orchid {}", "x".repeat(8 * 1024 * 1024));
+        for i in 0..9_usize {
+            opened
+                .engine
+                .write(&[crate::fixtures::edge(
+                    "relates",
+                    "alpha",
+                    "beta",
+                    "fixture:source",
+                    Some(&format!("oversized-edge-{i}")),
+                    Some(chunk_body.clone()),
+                )])
+                .unwrap();
+        }
+        opened.engine.close().unwrap();
+
+        let mut reader = Reader::new(Session::attach(&path, Policy::default()).unwrap());
+        let mut req = query("body", "orchid");
+        req["limit"] = json!(1);
+        assert_eq!(
+            dispatch(&mut reader, req),
+            Err("budget_exhausted"),
+            "limit=1 must still refuse >64 MiB of oversized body-bearing edges"
+        );
+        reader.session.close().unwrap();
+    }
+
+    // 2. Tampered FTS shadow table with > 64 MiB of oversized rows (each < 16 MiB) refuses at limit=1.
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let path = database(dir.path());
+        let chunk_body = "y".repeat(8 * 1024 * 1024);
+        let c = rusqlite::Connection::open(&path).unwrap();
+        for i in 0..9_i64 {
+            c.execute(
+                "INSERT INTO search_index_content(id, c0, c1, c2) VALUES (?1, ?2, 'note', ?3)",
+                rusqlite::params![900_000 + i, &chunk_body, 900_000 + i],
+            )
+            .unwrap();
+        }
+        drop(c);
+
+        let mut reader = Reader::new(Session::attach(&path, Policy::default()).unwrap());
+        let mut req = query("body", "original");
+        req["limit"] = json!(1);
+        assert_eq!(
+            dispatch(&mut reader, req),
+            Err("budget_exhausted"),
+            "limit=1 must refuse >64 MiB of oversized FTS shadow rows"
+        );
+        reader.session.close().unwrap();
+    }
+
+    // 3. Tampered UNINDEXED c2 column (> 16 MiB) on FTS shadow table trips VALUE_CAP at limit=1.
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let path = database(dir.path());
+        let huge_unindexed = "z".repeat(16 * 1024 * 1024 + 1024);
+        let c = rusqlite::Connection::open(&path).unwrap();
+        c.execute(
+            "INSERT INTO search_index_content(id, c0, c1, c2) VALUES (950000, 'small', 'note', ?1)",
+            [&huge_unindexed],
+        )
+        .unwrap();
+        drop(c);
+
+        let mut reader = Reader::new(Session::attach(&path, Policy::default()).unwrap());
+        let mut req = query("body", "original");
+        req["limit"] = json!(1);
+        assert_eq!(
+            dispatch(&mut reader, req),
+            Err("budget_exhausted"),
+            "UNINDEXED c2 column > 16 MiB on FTS shadow table must trip VALUE_CAP"
+        );
+        reader.session.close().unwrap();
+    }
+
+    // 4. Tampered UNINDEXED c3 column (> 16 MiB) on search_index_v2_content trips VALUE_CAP.
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let path = database(dir.path());
+        let huge_unindexed = "v".repeat(16 * 1024 * 1024 + 1024);
+        let c = rusqlite::Connection::open(&path).unwrap();
+        c.execute(
+            "INSERT INTO search_index_v2_content(id, c0, c1, c2, c3) VALUES (960000, 'note', 'small', 'active', ?1)",
+            [&huge_unindexed],
+        )
+        .unwrap();
+        drop(c);
+
+        let mut reader = Reader::new(Session::attach(&path, Policy::default()).unwrap());
+        let mut req = query("body", "original");
+        req["limit"] = json!(1);
+        assert_eq!(
+            dispatch(&mut reader, req),
+            Err("budget_exhausted"),
+            "UNINDEXED c3 column > 16 MiB on search_index_v2_content must trip VALUE_CAP"
+        );
+        reader.session.close().unwrap();
+    }
+
+    // 5. Tampered search_index_edges pointing at bodyless canonical_edges with > 64 MiB of
+    //    properties (each < 16 MiB VALUE_CAP) must still refuse at limit=1 (P2-2).
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let path = database(dir.path());
+        let opened = Engine::open_with_choice(&path, EmbedderChoice::None).unwrap();
+        for i in 0..9_usize {
+            opened
+                .engine
+                .write(&[crate::fixtures::edge(
+                    "relates",
+                    "alpha",
+                    "beta",
+                    "fixture:source",
+                    Some(&format!("tampered-bodyless-edge-{i}")),
+                    None,
+                )])
+                .unwrap();
+        }
+        opened.engine.close().unwrap();
+
+        let big_prop = format!(r#"{{"blob":"{}"}}"#, "p".repeat(8 * 1024 * 1024));
+        let c = rusqlite::Connection::open(&path).unwrap();
+        c.execute(
+            "UPDATE canonical_edges SET properties=?1 WHERE logical_id LIKE 'tampered-bodyless-edge-%'",
+            [&big_prop],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO search_index_edges(body, kind, write_cursor) \
+             SELECT 'tampered edge token', kind, write_cursor \
+             FROM canonical_edges WHERE logical_id LIKE 'tampered-bodyless-edge-%'",
+            [],
+        )
+        .unwrap();
+        drop(c);
+
+        let mut reader = Reader::new(Session::attach(&path, Policy::default()).unwrap());
+        let mut req = query("body", "original");
+        req["limit"] = json!(1);
+        assert_eq!(
+            dispatch(&mut reader, req),
+            Err("budget_exhausted"),
+            "tampered search_index_edges joining >64 MiB of bodyless edge properties must refuse"
+        );
+        reader.session.close().unwrap();
+    }
+}
+
+#[test]
+fn lexical_admission_does_not_triple_count_single_15mib_body_bearing_edge_at_limit_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = database(dir.path());
+    let opened = Engine::open_with_choice(&path, EmbedderChoice::None).unwrap();
+    // 15 MiB body-bearing edge (< 16 MiB VALUE_CAP); canonical_edges + search_index_edges_content
+    // is ~30 MiB (well under 64 MiB BYTE_CAP) and must not be falsely refused by 3x counting.
+    let body_15mib = format!("orchid15mib {}", "a".repeat(15 * 1024 * 1024));
+    opened
+        .engine
+        .write(&[crate::fixtures::edge(
+            "relates",
+            "alpha",
+            "beta",
+            "fixture:source",
+            Some("single-15mib-edge"),
+            Some(body_15mib),
+        )])
+        .unwrap();
+    opened.engine.close().unwrap();
+
+    let mut reader = Reader::new(Session::attach(&path, Policy::default()).unwrap());
+    let mut req = query("body", "orchid15mib");
+    req["limit"] = json!(1);
+    let resp = dispatch(&mut reader, req)
+        .expect("single 15 MiB body-bearing edge at limit=1 must not be falsely refused");
+    assert_eq!(resp["status"], "complete");
+    assert_eq!(resp["items"].as_array().unwrap().len(), 1);
+    assert_eq!(resp["items"][0]["class"], "edge");
+    let charged: u64 = resp["admission"]["charged_bytes"].as_str().unwrap().parse().unwrap();
+    assert!(charged <= 64 * 1024 * 1024, "charged_bytes must stay <= 64 MiB, got {charged}");
+    reader.session.close().unwrap();
+}

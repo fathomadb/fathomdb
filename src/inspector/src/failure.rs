@@ -43,7 +43,9 @@ impl Failure {
                 | "invalid_utf8_boundary"
                 | "invalid_destination"
                 | "invalid_as_of"
-                | "queued_erasure_pending" => "refused",
+                | "queued_erasure_pending"
+                | "database_mismatch"
+                | "invalid_workspace" => "refused",
                 "unsupported_operation"
                 | "unsupported_constraint"
                 | "unsupported_field"
@@ -147,6 +149,8 @@ impl Failure {
             "queued_erasure_pending",
             "backup_failed",
             "export_failed",
+            "database_mismatch",
+            "invalid_workspace",
             "null",
             "close_failed",
         ];

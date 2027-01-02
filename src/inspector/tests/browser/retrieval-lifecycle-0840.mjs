@@ -177,6 +177,7 @@ test(
       await page.getByRole("button", { name: "Run lexical query", exact: true }).click();
       await until(async () => (await page.locator(".lexical-hit").count()) === 8);
       await page.getByRole("button", { name: "Pin A", exact: true }).click();
+      await page.getByText("A pinned.", { exact: true }).waitFor();
 
       await page.getByLabel("Collapse by property", { exact: true }).fill("parent_doc");
       await page.getByLabel("Max per group (1–100)", { exact: true }).fill("1");
@@ -186,6 +187,7 @@ test(
       assert.match(groupingText, /grouped_v1/);
       assert.match(groupingText, /3 groups \/ 3 rows \(max 1\/group\)/);
       await page.getByRole("button", { name: "Pin B", exact: true }).click();
+      await page.getByText("B pinned.", { exact: true }).waitFor();
 
       await page.getByRole("button", { name: "Compare observations", exact: true }).click();
       await page.getByRole("heading", { name: "Compare observations", exact: true }).waitFor();

@@ -409,6 +409,59 @@ pub(crate) fn commit_projection_outcomes(
         #[cfg(all(feature = "slice30-observer", feature = "test-hooks"))]
         let publication_observation =
             crate::slice30_observer::projection_span("projection_commit_publication");
+        let has_desired_vector_attrs = !desired_vector_attr_names(&tx)?.is_empty();
+        struct PendingPackedUpsert {
+            rowid: i64,
+            vector: Vec<f32>,
+            lifecycle: u8,
+            valid_from: i64,
+            valid_until: i64,
+            created_at: i64,
+            attrs: Vec<(String, String)>,
+        }
+        let mut pending_packed_key: Option<(String, String, String)> = None;
+        let mut pending_packed_items: Vec<PendingPackedUpsert> = Vec::new();
+        let flush_pending_packed = |tx: &rusqlite::Transaction<'_>,
+                                    pending_key: &mut Option<(String, String, String)>,
+                                    pending_items: &mut Vec<PendingPackedUpsert>|
+         -> rusqlite::Result<()> {
+            if pending_items.is_empty() {
+                *pending_key = None;
+                return Ok(());
+            }
+            let (scope, kind, source_type) = pending_key.take().expect("pending packed key");
+            let attr_slices: Vec<Vec<(&str, &str)>> = pending_items
+                .iter()
+                .map(|item| item.attrs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect())
+                .collect();
+            let packed_items: Vec<crate::packed_vector::PackedVecItem<'_>> = pending_items
+                .iter()
+                .zip(attr_slices.iter())
+                .map(|(item, attrs)| crate::packed_vector::PackedVecItem {
+                    rowid: item.rowid,
+                    vector: &item.vector,
+                    lifecycle: item.lifecycle,
+                    valid_from: item.valid_from,
+                    valid_until: item.valid_until,
+                    created_at: item.created_at,
+                    status: "",
+                    attrs: attrs.as_slice(),
+                })
+                .collect();
+            crate::packed_vector::PackedVectorStore::upsert_batch_with_source_type_on_conn(
+                tx,
+                &scope,
+                &kind,
+                &source_type,
+                &packed_items,
+            )
+            .map_err(|err| match err {
+                crate::packed_vector::PackedVecError::Sqlite(e) => e,
+                _ => rusqlite::Error::InvalidQuery,
+            })?;
+            pending_items.clear();
+            Ok(())
+        };
         for outcome in outcomes {
             match outcome {
                 ProjectionOutcome::Success {
@@ -519,9 +572,7 @@ pub(crate) fn commit_projection_outcomes(
                             *cursor as i64,
                         )?;
                     let committed_scope = scope.clone();
-                    let attr_owned: Vec<(String, String)> = if desired_vector_attr_names(&tx)?
-                        .is_empty()
-                    {
+                    let attr_owned: Vec<(String, String)> = if !has_desired_vector_attrs {
                         Vec::new()
                     } else {
                         let (body, props): (String, Option<crate::PropertyMap>) = tx
@@ -543,32 +594,29 @@ pub(crate) fn commit_projection_outcomes(
                             props.as_ref(),
                         )?
                     };
-                    let attr_refs: Vec<(&str, &str)> =
-                        attr_owned.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
                     let vector_f32 = decode_vector_blob(blob);
                     let lc_u8 =
                         u8::try_from(lifecycle).map_err(|_| rusqlite::Error::InvalidQuery)?;
-                    let item = crate::packed_vector::PackedVecItem {
+                    let same_key = pending_packed_key.as_ref().is_some_and(|(s, k, st)| {
+                        s == &scope && k == kind && st == source_type.as_ref()
+                    });
+                    if !same_key {
+                        flush_pending_packed(
+                            &tx,
+                            &mut pending_packed_key,
+                            &mut pending_packed_items,
+                        )?;
+                        pending_packed_key = Some((scope, kind.clone(), source_type.into_owned()));
+                    }
+                    pending_packed_items.push(PendingPackedUpsert {
                         rowid: *cursor as i64,
-                        vector: &vector_f32,
+                        vector: vector_f32,
                         lifecycle: lc_u8,
                         valid_from,
                         valid_until,
                         created_at: now_unix,
-                        status: "",
-                        attrs: attr_refs.as_slice(),
-                    };
-                    crate::packed_vector::PackedVectorStore::upsert_batch_with_source_type_on_conn(
-                        &tx,
-                        &scope,
-                        kind,
-                        &source_type,
-                        &[item],
-                    )
-                    .map_err(|err| match err {
-                        crate::packed_vector::PackedVecError::Sqlite(e) => e,
-                        _ => rusqlite::Error::InvalidQuery,
-                    })?;
+                        attrs: attr_owned,
+                    });
                     record_projection_terminal(
                         &tx,
                         *cursor,
@@ -587,9 +635,15 @@ pub(crate) fn commit_projection_outcomes(
                     visibility_delta.record_add(&committed_scope, "vector_ready_all", *cursor);
                     visibility_changed = true;
 
-                    // EU-5f — this row crossed the threshold: pin the mean and
-                    // re-quantize every row written so far within the same tx.
+                    // EU-5f — this row crossed the threshold: flush all vectors up to
+                    // this threshold-crossing row, then pin the mean and re-quantize
+                    // every row written so far within the same tx.
                     if let Some(mean) = pin_mean {
+                        flush_pending_packed(
+                            &tx,
+                            &mut pending_packed_key,
+                            &mut pending_packed_items,
+                        )?;
                         let doc_count =
                             crate::packed_vector::PackedVectorStore::set_mean_and_requantize_on_conn(
                                 &tx,
@@ -610,6 +664,7 @@ pub(crate) fn commit_projection_outcomes(
                     }
                 }
                 ProjectionOutcome::Failure { cursor, failure_code, generation_id } => {
+                    flush_pending_packed(&tx, &mut pending_packed_key, &mut pending_packed_items)?;
                     if current_generation_id != *generation_id {
                         #[cfg(all(feature = "slice30-observer", feature = "test-hooks"))]
                         if let Some(counts) = observation_counts.as_mut() {
@@ -733,6 +788,7 @@ pub(crate) fn commit_projection_outcomes(
                 ProjectionOutcome::Deferred => {}
             }
         }
+        flush_pending_packed(&tx, &mut pending_packed_key, &mut pending_packed_items)?;
         // 0.7.2 PR-2bc S2 — the AUTOMATIC in-ingest drift detector (EWMA recent
         // mean + cos-threshold + debounce + 200k cap + `MeanRecomputeDeferred`)
         // was CARVED OUT and DEFERRED to 0.8.x; its recall premise was refuted

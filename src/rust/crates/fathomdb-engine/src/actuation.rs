@@ -3078,6 +3078,17 @@ enum RefusalOrInfrastructure {
     Infrastructure(EngineError),
 }
 
+enum ActuateTxError {
+    BeginBusy(rusqlite::Error),
+    Engine(EngineError),
+}
+
+impl From<EngineError> for ActuateTxError {
+    fn from(error: EngineError) -> Self {
+        Self::Engine(error)
+    }
+}
+
 enum ActuationAttempt {
     New(ActuationReceiptV1),
     Replay(ActuationReceiptV1),
@@ -3204,6 +3215,15 @@ impl Engine {
         }
     }
 
+    fn projection_runtime_has_busy_work(&self) -> bool {
+        self.projection_runtime
+            .shared
+            .state
+            .lock()
+            .map(|state| state.active_jobs > 0 || state.queued_jobs > 0)
+            .unwrap_or(false)
+    }
+
     fn actuate_new(
         &self,
         scope: &str,
@@ -3211,6 +3231,7 @@ impl Engine {
         digest: &str,
         admitted_started: &mut Option<Instant>,
     ) -> Result<ActuationAttempt, EngineError> {
+        const MAX_PROJECTION_BUSY_RETRIES: usize = 3;
         if request.operations.iter().any(|operation| {
             matches!(
                 operation,
@@ -3223,9 +3244,56 @@ impl Engine {
         let mut refs = collect_source_refs(request);
         let mut connection = self.connection.lock().map_err(|_| EngineError::Storage)?;
         let connection = connection.as_mut().ok_or(EngineError::Closing)?;
-        let tx = connection
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(|_| EngineError::Storage)?;
+        let mut attempt = 0usize;
+        loop {
+            match self.actuate_new_in_tx(
+                connection,
+                scope,
+                request,
+                digest,
+                &mut refs,
+                admitted_started,
+            ) {
+                Ok(outcome) => return Ok(outcome),
+                Err(ActuateTxError::BeginBusy(err)) => {
+                    let timeout_ms: i64 = connection
+                        .query_row("PRAGMA busy_timeout", [], |row| row.get(0))
+                        .unwrap_or(0);
+                    if attempt < MAX_PROJECTION_BUSY_RETRIES
+                        && timeout_ms > 0
+                        && self.projection_runtime_has_busy_work()
+                    {
+                        attempt += 1;
+                        continue;
+                    }
+                    self.emit_sqlite_internal_error(&err);
+                    return Err(EngineError::Storage);
+                }
+                Err(ActuateTxError::Engine(err)) => return Err(err),
+            }
+        }
+    }
+
+    fn actuate_new_in_tx(
+        &self,
+        connection: &mut Connection,
+        scope: &str,
+        request: &ActuationBatchV1,
+        digest: &str,
+        refs: &mut BTreeSet<(&'static str, String)>,
+        admitted_started: &mut Option<Instant>,
+    ) -> Result<ActuationAttempt, ActuateTxError> {
+        let tx =
+            match connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate) {
+                Ok(tx) => tx,
+                Err(err) if err.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy) => {
+                    return Err(ActuateTxError::BeginBusy(err));
+                }
+                Err(err) => {
+                    self.emit_sqlite_internal_error(&err);
+                    return Err(ActuateTxError::Engine(EngineError::Storage));
+                }
+            };
         crate::frozen_read::require_clean_visibility(&tx)?;
         dependency_closure::guard_no_pending_physical(&tx)?;
         if let Some(receipt) =
@@ -3273,13 +3341,13 @@ impl Engine {
                 &tx,
                 scope,
                 &request.operation_id,
-                &refs,
+                refs,
                 request.operations.len(),
                 receipt.affected_revision_ids.len(),
             )?;
             #[cfg(any(test, feature = "test-hooks"))]
             if self.force_next_commit_failure.swap(false, Ordering::SeqCst) {
-                return Err(EngineError::Storage);
+                return Err(ActuateTxError::Engine(EngineError::Storage));
             }
             self.projection_generation_status_cache.invalidate_provenance_watermark();
             tx.commit().map_err(|_| EngineError::Storage)?;
@@ -3319,13 +3387,13 @@ impl Engine {
                 &tx,
                 scope,
                 &request.operation_id,
-                &refs,
+                refs,
                 request.operations.len(),
                 receipt.affected_revision_ids.len(),
             )?;
             #[cfg(any(test, feature = "test-hooks"))]
             if self.force_next_commit_failure.swap(false, Ordering::SeqCst) {
-                return Err(EngineError::Storage);
+                return Err(ActuateTxError::Engine(EngineError::Storage));
             }
             self.projection_generation_status_cache.invalidate_provenance_watermark();
             tx.commit().map_err(|_| EngineError::Storage)?;
@@ -3368,13 +3436,13 @@ impl Engine {
                 &tx,
                 scope,
                 &request.operation_id,
-                &refs,
+                refs,
                 request.operations.len(),
                 receipt.affected_revision_ids.len(),
             )?;
             #[cfg(any(test, feature = "test-hooks"))]
             if self.force_next_commit_failure.swap(false, Ordering::SeqCst) {
-                return Err(EngineError::Storage);
+                return Err(ActuateTxError::Engine(EngineError::Storage));
             }
             self.projection_generation_status_cache.invalidate_provenance_watermark();
             tx.commit().map_err(|_| EngineError::Storage)?;
@@ -3897,13 +3965,15 @@ impl Engine {
                         refusal = Some(value);
                         break;
                     }
-                    RefusalOrInfrastructure::Infrastructure(error) => return Err(error),
+                    RefusalOrInfrastructure::Infrastructure(error) => {
+                        return Err(ActuateTxError::Engine(error));
+                    }
                 }
             }
             #[cfg(any(test, feature = "test-hooks"))]
             if self.actuation_failure_after_operation.load(Ordering::SeqCst) == index {
                 self.actuation_failure_after_operation.store(usize::MAX, Ordering::SeqCst);
-                return Err(EngineError::Storage);
+                return Err(ActuateTxError::Engine(EngineError::Storage));
             }
         }
 
@@ -3922,13 +3992,13 @@ impl Engine {
                 &tx,
                 scope,
                 &request.operation_id,
-                &refs,
+                refs,
                 request.operations.len(),
                 receipt.affected_revision_ids.len(),
             )?;
             #[cfg(any(test, feature = "test-hooks"))]
             if self.force_next_commit_failure.swap(false, Ordering::SeqCst) {
-                return Err(EngineError::Storage);
+                return Err(ActuateTxError::Engine(EngineError::Storage));
             }
             self.projection_generation_status_cache.invalidate_provenance_watermark();
             tx.commit().map_err(|_| EngineError::Storage)?;
@@ -3939,9 +4009,9 @@ impl Engine {
         }
         tx.execute_batch("RELEASE fathomdb_actuation_domain").map_err(|_| EngineError::Storage)?;
         if affected.len() > MAX_AFFECTED_REVISIONS {
-            return Err(EngineError::Storage);
+            return Err(ActuateTxError::Engine(EngineError::Storage));
         }
-        enrich_affected_refs(&tx, scope, &affected, &mut refs)?;
+        enrich_affected_refs(&tx, scope, &affected, refs)?;
         pending.sort_unstable();
         pending.dedup();
         let projection_generation_id = if pending.is_empty() {
@@ -3984,13 +4054,13 @@ impl Engine {
             &tx,
             scope,
             &request.operation_id,
-            &refs,
+            refs,
             request.operations.len(),
             receipt.affected_revision_ids.len(),
         )?;
         #[cfg(any(test, feature = "test-hooks"))]
         if self.force_next_commit_failure.swap(false, Ordering::SeqCst) {
-            return Err(EngineError::Storage);
+            return Err(ActuateTxError::Engine(EngineError::Storage));
         }
         if coalesce_visibility {
             visibility_delta.apply(&tx).map_err(|_| EngineError::Storage)?;
@@ -4009,7 +4079,10 @@ impl Engine {
             self.projection_generation_status_cache.invalidate_provenance_watermark();
             None
         };
-        tx.commit().map_err(|_| EngineError::Storage)?;
+        tx.commit().map_err(|err| {
+            self.emit_sqlite_internal_error(&err);
+            ActuateTxError::Engine(EngineError::Storage)
+        })?;
         if let (Some(token), Some(advance)) = (trusted_commit_token, prepared_advance) {
             self.projection_generation_status_cache.complete_trusted_commit(token, advance);
         }
@@ -4400,5 +4473,94 @@ mod tests {
             )
             .unwrap();
         assert_eq!(seeded_count, 3);
+    }
+
+    #[test]
+    fn actuate_retries_begin_immediate_while_projection_worker_holds_write_lock() {
+        struct BusyTestEmbedder;
+        impl fathomdb_embedder_api::Embedder for BusyTestEmbedder {
+            fn identity(&self) -> fathomdb_embedder_api::EmbedderIdentity {
+                fathomdb_embedder_api::EmbedderIdentity::new("actuate-busy-test", "v1", 8)
+            }
+            fn embed(
+                &self,
+                _text: &str,
+            ) -> Result<fathomdb_embedder_api::Vector, fathomdb_embedder_api::EmbedderError>
+            {
+                Ok(vec![1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("actuate-proj-busy.sqlite");
+        let opened =
+            Engine::open_with_embedder_for_test(&path, Arc::new(BusyTestEmbedder)).unwrap();
+        let engine = Arc::new(opened.engine);
+        engine.configure_vector_kind_for_test("doc").unwrap();
+
+        let make_batch = |op_id: &str, rev: &str| {
+            ActuationBatchV1::new(
+                op_id,
+                vec![ActuationOperationV1::PutCanonicalNode(ProvenancedNodeV1 {
+                    kind: "doc".into(),
+                    body: format!("body-{rev}"),
+                    source_id: SourceId::new("src-busy-test").unwrap(),
+                    logical_id: Some(format!("lid-{rev}")),
+                    state: InitialState::Active,
+                    reason: None,
+                    valid_from: None,
+                    valid_until: None,
+                    properties: None,
+                    provenance: WriteProvenanceV1::canonical(
+                        ArtifactRevisionId::new(rev).unwrap(),
+                        SourceVersionId::new(format!("ver-{rev}")).unwrap(),
+                    ),
+                })],
+            )
+            .unwrap()
+        };
+
+        // 1. Hold the WAL write lock in the projection worker longer than a single 100 ms
+        //    `busy_timeout` window (180 ms), while `busy_timeout = 100 > 0`.
+        let mut pause = engine.pause_projection_worker_after_wal_transaction_for_test();
+        engine.actuate(make_batch("op-seed-1", "rev-seed-1")).unwrap();
+        pause
+            .wait_ready(std::time::Duration::from_secs(10))
+            .expect("projection worker acquires WAL write lock");
+        {
+            let guard = engine.connection.lock().unwrap();
+            guard.as_ref().unwrap().busy_timeout(std::time::Duration::from_millis(100)).unwrap();
+        }
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(180));
+            drop(pause);
+        });
+        let receipt = engine
+            .actuate(make_batch("op-under-proj-busy", "rev-under-proj-busy"))
+            .expect("actuate must survive bounded SQLITE_BUSY from active projection worker");
+        assert_eq!(receipt.outcome, ActuationOutcomeV1::Committed);
+        releaser.join().unwrap();
+
+        // 2. Negative control: explicit `busy_timeout = 0` must still fail immediately with Storage.
+        engine.drain(10_000).unwrap();
+        let mut pause2 = engine.pause_projection_worker_after_wal_transaction_for_test();
+        engine.actuate(make_batch("op-seed-2", "rev-seed-2")).unwrap();
+        pause2
+            .wait_ready(std::time::Duration::from_secs(10))
+            .expect("projection worker acquires WAL write lock for zero-timeout check");
+        {
+            let guard = engine.connection.lock().unwrap();
+            guard.as_ref().unwrap().busy_timeout(std::time::Duration::ZERO).unwrap();
+        }
+        let zero_err = engine
+            .actuate(make_batch("op-zero-timeout", "rev-zero-timeout"))
+            .expect_err("explicit busy_timeout=0 must fail closed immediately");
+        assert!(matches!(zero_err, EngineError::Storage), "expected Storage, got {zero_err:?}");
+        drop(pause2);
+        {
+            let guard = engine.connection.lock().unwrap();
+            guard.as_ref().unwrap().busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+        }
+        engine.drain(10_000).unwrap();
+        engine.close().unwrap();
     }
 }

@@ -2035,10 +2035,133 @@ fn active_node_exists_in_scope(
 }
 
 #[cfg(any(feature = "operator", feature = "integrity-check"))]
+fn collect_operator_edge_endpoint_findings_unscoped(
+    connection: &Connection,
+    max_findings: Option<usize>,
+) -> rusqlite::Result<Vec<crate::Finding>> {
+    const BATCH_SIZE: usize = 4_096;
+    const SQL_FIRST: &str = "SELECT e.rowid, e.write_cursor, e.from_id, e.to_id, \
+         EXISTS(\
+             SELECT 1 FROM canonical_nodes n \
+             INDEXED BY canonical_nodes_logical_active_idx \
+             WHERE n.logical_id=e.from_id \
+               AND n.superseded_at IS NULL AND n.state='active'\
+         ) AS from_active, \
+         EXISTS(\
+             SELECT 1 FROM canonical_nodes n \
+             INDEXED BY canonical_nodes_logical_active_idx \
+             WHERE n.logical_id=e.to_id \
+               AND n.superseded_at IS NULL AND n.state='active'\
+         ) AS to_active \
+         FROM canonical_edges e \
+         INDEXED BY canonical_edges_write_cursor_idx \
+         WHERE e.superseded_at IS NULL \
+         ORDER BY e.write_cursor \
+         LIMIT 4096";
+    const SQL_NEXT: &str = "SELECT e.rowid, e.write_cursor, e.from_id, e.to_id, \
+         EXISTS(\
+             SELECT 1 FROM canonical_nodes n \
+             INDEXED BY canonical_nodes_logical_active_idx \
+             WHERE n.logical_id=e.from_id \
+               AND n.superseded_at IS NULL AND n.state='active'\
+         ) AS from_active, \
+         EXISTS(\
+             SELECT 1 FROM canonical_nodes n \
+             INDEXED BY canonical_nodes_logical_active_idx \
+             WHERE n.logical_id=e.to_id \
+               AND n.superseded_at IS NULL AND n.state='active'\
+         ) AS to_active \
+         FROM canonical_edges e \
+         INDEXED BY canonical_edges_write_cursor_idx \
+         WHERE e.superseded_at IS NULL AND e.write_cursor > ?1 \
+         ORDER BY e.write_cursor \
+         LIMIT 4096";
+
+    let mut findings = Vec::new();
+    let mut last_cursor: Option<i64> = None;
+
+    loop {
+        let map_row = |row: &rusqlite::Row<'_>| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, bool>(4)?,
+                row.get::<_, bool>(5)?,
+            ))
+        };
+        let rows: Vec<(i64, i64, String, String, bool, bool)> = match last_cursor {
+            None => connection
+                .prepare_cached(SQL_FIRST)?
+                .query_map([], map_row)?
+                .collect::<rusqlite::Result<Vec<_>>>()?,
+            Some(cursor) => connection
+                .prepare_cached(SQL_NEXT)?
+                .query_map([cursor], map_row)?
+                .collect::<rusqlite::Result<Vec<_>>>()?,
+        };
+        if rows.is_empty() {
+            break;
+        }
+        let batch_len = rows.len();
+        for (rowid, write_cursor, from_id, to_id, from_active, to_active) in rows {
+            last_cursor = Some(write_cursor);
+            for (endpoint_role, endpoint, is_active) in
+                [("from", from_id.as_str(), from_active), ("to", to_id.as_str(), to_active)]
+            {
+                if is_active {
+                    continue;
+                }
+                let present_historical: bool = connection
+                    .prepare_cached(
+                        "SELECT \
+                             NOT EXISTS(\
+                                 SELECT 1 FROM canonical_nodes \
+                                 WHERE logical_id=?1 AND superseded_at IS NULL\
+                             ) \
+                             AND EXISTS(\
+                                 SELECT 1 FROM canonical_nodes \
+                                 WHERE logical_id=?1 AND superseded_at IS NOT NULL AND state='active'\
+                             )",
+                    )?
+                    .query_row([endpoint], |row| row.get(0))?;
+                if present_historical {
+                    continue;
+                }
+                findings.push(crate::Finding {
+                    code: "E_DANGLING_EDGE_ENDPOINT",
+                    stage: "semantic",
+                    locator: crate::CorruptionLocator::TableRow {
+                        table: "canonical_edges",
+                        rowid,
+                    },
+                    doc_anchor: "design/recovery.md#e-dangling-edge-endpoint",
+                    detail: format!(
+                        "active edge at write_cursor {write_cursor} has unresolved {endpoint_role} endpoint"
+                    ),
+                });
+                if max_findings.is_some_and(|cap| findings.len() >= cap) {
+                    return Ok(findings);
+                }
+            }
+        }
+        if batch_len < BATCH_SIZE {
+            break;
+        }
+    }
+    Ok(findings)
+}
+
+#[cfg(any(feature = "operator", feature = "integrity-check"))]
 pub(crate) fn collect_operator_edge_endpoint_findings(
     connection: &Connection,
     max_findings: Option<usize>,
 ) -> rusqlite::Result<Vec<crate::Finding>> {
+    let user_version: u32 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    if user_version < 39 {
+        return collect_operator_edge_endpoint_findings_unscoped(connection, max_findings);
+    }
     const BATCH_SIZE: usize = 4_096;
     const SQL_FIRST: &str = "SELECT e.rowid, e.write_cursor, e.scope, e.from_id, e.to_id, \
          EXISTS(\
@@ -2218,11 +2341,13 @@ pub(crate) fn collect_operator_provenance_integrity_findings(
     max_findings: Option<usize>,
 ) -> rusqlite::Result<Vec<crate::operator::Finding>> {
     const BATCH_SIZE: usize = 4_096;
+    let user_version: u32 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    let scoped = user_version >= 39;
     let mut findings = Vec::new();
 
     // Arm 1: `_fathomdb_source_dependencies` (exact 6-predicate parity with `registered_provenance_integrity_sql`).
     {
-        const SQL_FIRST: &str = "SELECT d.rowid,
+        const SQL_FIRST_SCOPED: &str = "SELECT d.rowid,
                 COALESCE(derived.revision_id IS NULL
                  OR derived.artifact_role!='derived_semantic'
                  OR link.artifact_revision_id IS NULL
@@ -2242,7 +2367,7 @@ pub(crate) fn collect_operator_provenance_integrity_findings(
               AND version.source_version_id=link.source_version_id
               AND version.source_revision_id=link.source_revision_id
              ORDER BY d.rowid LIMIT 4096";
-        const SQL_NEXT: &str = "SELECT d.rowid,
+        const SQL_NEXT_SCOPED: &str = "SELECT d.rowid,
                 COALESCE(derived.revision_id IS NULL
                  OR derived.artifact_role!='derived_semantic'
                  OR link.artifact_revision_id IS NULL
@@ -2263,16 +2388,60 @@ pub(crate) fn collect_operator_provenance_integrity_findings(
               AND version.source_revision_id=link.source_revision_id
              WHERE d.rowid > ?1
              ORDER BY d.rowid LIMIT 4096";
+        const SQL_FIRST_UNSCOPED: &str = "SELECT d.rowid,
+                COALESCE(derived.revision_id IS NULL
+                 OR derived.artifact_role!='derived_semantic'
+                 OR link.artifact_revision_id IS NULL
+                 OR source.revision_id IS NULL
+                 OR source.artifact_role!='canonical_source'
+                 OR version.source_revision_id IS NULL, 1) AS is_corrupt
+             FROM _fathomdb_source_dependencies d
+             LEFT JOIN _fathomdb_artifact_revisions derived
+               ON derived.revision_id=d.derived_revision_id
+             LEFT JOIN _fathomdb_source_links link
+               ON link.artifact_revision_id=d.derived_revision_id
+             LEFT JOIN _fathomdb_artifact_revisions source
+               ON source.revision_id=link.source_revision_id
+             LEFT JOIN _fathomdb_source_versions version
+               ON version.source_id=link.source_id
+              AND version.source_version_id=link.source_version_id
+              AND version.source_revision_id=link.source_revision_id
+             ORDER BY d.rowid LIMIT 4096";
+        const SQL_NEXT_UNSCOPED: &str = "SELECT d.rowid,
+                COALESCE(derived.revision_id IS NULL
+                 OR derived.artifact_role!='derived_semantic'
+                 OR link.artifact_revision_id IS NULL
+                 OR source.revision_id IS NULL
+                 OR source.artifact_role!='canonical_source'
+                 OR version.source_revision_id IS NULL, 1) AS is_corrupt
+             FROM _fathomdb_source_dependencies d
+             LEFT JOIN _fathomdb_artifact_revisions derived
+               ON derived.revision_id=d.derived_revision_id
+             LEFT JOIN _fathomdb_source_links link
+               ON link.artifact_revision_id=d.derived_revision_id
+             LEFT JOIN _fathomdb_artifact_revisions source
+               ON source.revision_id=link.source_revision_id
+             LEFT JOIN _fathomdb_source_versions version
+               ON version.source_id=link.source_id
+              AND version.source_version_id=link.source_version_id
+              AND version.source_revision_id=link.source_revision_id
+             WHERE d.rowid > ?1
+             ORDER BY d.rowid LIMIT 4096";
+        let (sql_first, sql_next) = if scoped {
+            (SQL_FIRST_SCOPED, SQL_NEXT_SCOPED)
+        } else {
+            (SQL_FIRST_UNSCOPED, SQL_NEXT_UNSCOPED)
+        };
         let mut last_rowid: Option<i64> = None;
         loop {
             let batch: Vec<(i64, bool)> = if let Some(after) = last_rowid {
-                let mut stmt = connection.prepare_cached(SQL_NEXT)?;
+                let mut stmt = connection.prepare_cached(sql_next)?;
                 let rows = stmt.query_map([after], |row| {
                     Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)? != 0))
                 })?;
                 rows.collect::<rusqlite::Result<Vec<_>>>()?
             } else {
-                let mut stmt = connection.prepare_cached(SQL_FIRST)?;
+                let mut stmt = connection.prepare_cached(sql_first)?;
                 let rows = stmt
                     .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)? != 0)))?;
                 rows.collect::<rusqlite::Result<Vec<_>>>()?
@@ -2306,7 +2475,7 @@ pub(crate) fn collect_operator_provenance_integrity_findings(
 
     // Arm 2: `_fathomdb_source_links`
     {
-        const SQL_FIRST: &str = "SELECT link.rowid,
+        const SQL_FIRST_SCOPED: &str = "SELECT link.rowid,
                 (artifact.revision_id IS NULL OR source.revision_id IS NULL) AS is_corrupt
              FROM _fathomdb_source_links link
              LEFT JOIN _fathomdb_artifact_revisions artifact
@@ -2314,7 +2483,7 @@ pub(crate) fn collect_operator_provenance_integrity_findings(
              LEFT JOIN _fathomdb_artifact_revisions source
                ON source.scope=link.scope AND source.revision_id=link.source_revision_id
              ORDER BY link.rowid LIMIT 4096";
-        const SQL_NEXT: &str = "SELECT link.rowid,
+        const SQL_NEXT_SCOPED: &str = "SELECT link.rowid,
                 (artifact.revision_id IS NULL OR source.revision_id IS NULL) AS is_corrupt
              FROM _fathomdb_source_links link
              LEFT JOIN _fathomdb_artifact_revisions artifact
@@ -2323,16 +2492,38 @@ pub(crate) fn collect_operator_provenance_integrity_findings(
                ON source.scope=link.scope AND source.revision_id=link.source_revision_id
              WHERE link.rowid > ?1
              ORDER BY link.rowid LIMIT 4096";
+        const SQL_FIRST_UNSCOPED: &str = "SELECT link.rowid,
+                (artifact.revision_id IS NULL OR source.revision_id IS NULL) AS is_corrupt
+             FROM _fathomdb_source_links link
+             LEFT JOIN _fathomdb_artifact_revisions artifact
+               ON artifact.revision_id=link.artifact_revision_id
+             LEFT JOIN _fathomdb_artifact_revisions source
+               ON source.revision_id=link.source_revision_id
+             ORDER BY link.rowid LIMIT 4096";
+        const SQL_NEXT_UNSCOPED: &str = "SELECT link.rowid,
+                (artifact.revision_id IS NULL OR source.revision_id IS NULL) AS is_corrupt
+             FROM _fathomdb_source_links link
+             LEFT JOIN _fathomdb_artifact_revisions artifact
+               ON artifact.revision_id=link.artifact_revision_id
+             LEFT JOIN _fathomdb_artifact_revisions source
+               ON source.revision_id=link.source_revision_id
+             WHERE link.rowid > ?1
+             ORDER BY link.rowid LIMIT 4096";
+        let (sql_first, sql_next) = if scoped {
+            (SQL_FIRST_SCOPED, SQL_NEXT_SCOPED)
+        } else {
+            (SQL_FIRST_UNSCOPED, SQL_NEXT_UNSCOPED)
+        };
         let mut last_rowid: Option<i64> = None;
         loop {
             let batch: Vec<(i64, bool)> = if let Some(after) = last_rowid {
-                let mut stmt = connection.prepare_cached(SQL_NEXT)?;
+                let mut stmt = connection.prepare_cached(sql_next)?;
                 let rows = stmt.query_map([after], |row| {
                     Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)? != 0))
                 })?;
                 rows.collect::<rusqlite::Result<Vec<_>>>()?
             } else {
-                let mut stmt = connection.prepare_cached(SQL_FIRST)?;
+                let mut stmt = connection.prepare_cached(sql_first)?;
                 let rows = stmt
                     .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)? != 0)))?;
                 rows.collect::<rusqlite::Result<Vec<_>>>()?
@@ -2366,7 +2557,7 @@ pub(crate) fn collect_operator_provenance_integrity_findings(
 
     // Arm 3: `_fathomdb_artifact_revisions`
     {
-        const SQL_FIRST: &str = "SELECT artifact.rowid,
+        const SQL_FIRST_SCOPED: &str = "SELECT artifact.rowid,
                 ((artifact.artifact_class='node' AND node.write_cursor IS NULL)
                  OR (artifact.artifact_class='edge' AND edge.write_cursor IS NULL)
                  OR (artifact.artifact_class NOT IN ('node', 'edge') OR artifact.artifact_class IS NULL)) AS is_corrupt
@@ -2380,7 +2571,7 @@ pub(crate) fn collect_operator_provenance_integrity_findings(
               AND edge.scope=artifact.scope
               AND edge.write_cursor=artifact.write_cursor
              ORDER BY artifact.rowid LIMIT 4096";
-        const SQL_NEXT: &str = "SELECT artifact.rowid,
+        const SQL_NEXT_SCOPED: &str = "SELECT artifact.rowid,
                 ((artifact.artifact_class='node' AND node.write_cursor IS NULL)
                  OR (artifact.artifact_class='edge' AND edge.write_cursor IS NULL)
                  OR (artifact.artifact_class NOT IN ('node', 'edge') OR artifact.artifact_class IS NULL)) AS is_corrupt
@@ -2395,16 +2586,46 @@ pub(crate) fn collect_operator_provenance_integrity_findings(
               AND edge.write_cursor=artifact.write_cursor
              WHERE artifact.rowid > ?1
              ORDER BY artifact.rowid LIMIT 4096";
+        const SQL_FIRST_UNSCOPED: &str = "SELECT artifact.rowid,
+                ((artifact.artifact_class='node' AND node.write_cursor IS NULL)
+                 OR (artifact.artifact_class='edge' AND edge.write_cursor IS NULL)
+                 OR (artifact.artifact_class NOT IN ('node', 'edge') OR artifact.artifact_class IS NULL)) AS is_corrupt
+             FROM _fathomdb_artifact_revisions artifact
+             LEFT JOIN canonical_nodes node
+               ON artifact.artifact_class='node'
+              AND node.write_cursor=artifact.write_cursor
+             LEFT JOIN canonical_edges edge
+               ON artifact.artifact_class='edge'
+              AND edge.write_cursor=artifact.write_cursor
+             ORDER BY artifact.rowid LIMIT 4096";
+        const SQL_NEXT_UNSCOPED: &str = "SELECT artifact.rowid,
+                ((artifact.artifact_class='node' AND node.write_cursor IS NULL)
+                 OR (artifact.artifact_class='edge' AND edge.write_cursor IS NULL)
+                 OR (artifact.artifact_class NOT IN ('node', 'edge') OR artifact.artifact_class IS NULL)) AS is_corrupt
+             FROM _fathomdb_artifact_revisions artifact
+             LEFT JOIN canonical_nodes node
+               ON artifact.artifact_class='node'
+              AND node.write_cursor=artifact.write_cursor
+             LEFT JOIN canonical_edges edge
+               ON artifact.artifact_class='edge'
+              AND edge.write_cursor=artifact.write_cursor
+             WHERE artifact.rowid > ?1
+             ORDER BY artifact.rowid LIMIT 4096";
+        let (sql_first, sql_next) = if scoped {
+            (SQL_FIRST_SCOPED, SQL_NEXT_SCOPED)
+        } else {
+            (SQL_FIRST_UNSCOPED, SQL_NEXT_UNSCOPED)
+        };
         let mut last_rowid: Option<i64> = None;
         loop {
             let batch: Vec<(i64, bool)> = if let Some(after) = last_rowid {
-                let mut stmt = connection.prepare_cached(SQL_NEXT)?;
+                let mut stmt = connection.prepare_cached(sql_next)?;
                 let rows = stmt.query_map([after], |row| {
                     Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)? != 0))
                 })?;
                 rows.collect::<rusqlite::Result<Vec<_>>>()?
             } else {
-                let mut stmt = connection.prepare_cached(SQL_FIRST)?;
+                let mut stmt = connection.prepare_cached(sql_first)?;
                 let rows = stmt
                     .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)? != 0)))?;
                 rows.collect::<rusqlite::Result<Vec<_>>>()?

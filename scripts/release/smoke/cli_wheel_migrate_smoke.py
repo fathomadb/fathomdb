@@ -63,9 +63,13 @@ def check_fixture_and_read_history(db: Path, expected_version: int) -> tuple[lis
         assert uv == expected_version, f"{db.name}: expected user_version={expected_version}, got {uv}"
         nodes = conn.execute("SELECT count(*) FROM canonical_nodes").fetchone()[0]
         assert nodes > 0, f"{db.name}: precondition failed — canonical_nodes == 0"
-        rowids = {row[0] for row in conn.execute("SELECT rowid FROM vector_default_rowids")}
-        if expected_version >= 38:
-            assert rowids, f"{db.name}: precondition failed — vector_default_rowids == 0"
+        if expected_version >= 41:
+            rowids = {row[0] for row in conn.execute("SELECT rowid FROM _fathomdb_vector_row_loc")}
+            assert rowids, f"{db.name}: precondition failed — _fathomdb_vector_row_loc == 0"
+        else:
+            rowids = {row[0] for row in conn.execute("SELECT rowid FROM vector_default_rowids")}
+            if expected_version >= 38:
+                assert rowids, f"{db.name}: precondition failed — vector_default_rowids == 0"
         if expected_version < 40:
             return [], rowids
         conn.row_factory = sqlite3.Row
@@ -89,7 +93,7 @@ def check_path_a_vector_layout(db: Path, *, expected_rowids: set[int]) -> None:
             ).fetchall()
         ]
         assert not legacy_tables, (
-            f"{db.name}: upgraded Schema 41 DB still contains legacy vec0 tables: {legacy_tables}"
+            f"{db.name}: upgraded Schema 42 DB still contains legacy vec0 tables: {legacy_tables}"
         )
         required_path_a = {
             "_fathomdb_vector_chunks",
@@ -257,7 +261,7 @@ def main() -> int:
 
             upgraded[src_ver] = (db, backup_path, orig_sha)
 
-        # 7. Upgraded v39 -> 41: --restore negative & positive, HITL-3 queued export refusal, compact, safe-export/verify-export.
+        # 7. Upgraded v39 -> 42: --restore negative & positive, HITL-3 queued export refusal, compact, safe-export/verify-export.
         v39_db, v39_backup, v39_orig_sha = upgraded[39]
         live_sha_before_bad_restore = sha256_file(v39_db)
 
@@ -274,7 +278,7 @@ def main() -> int:
         run_cli_json(cli, ["migrate", "--restore", str(v39_backup), "--json", str(v39_db)], expect_code=0)
         assert sha256_file(v39_db) == v39_orig_sha, "--restore must restore exact original golden v39 bytes"
 
-        # Re-migrate v39 -> 41 for remaining checks.
+        # Re-migrate v39 -> 42 for remaining checks.
         run_cli_json(
             cli,
             ["migrate", "--backup-dir", str(work / "backups-v39-remig"), "--json", str(v39_db)],
@@ -339,7 +343,7 @@ def main() -> int:
             expect_code=65,
         )
 
-        # 8. Upgraded v38 -> 41: export/import v2 (dir + .tar + pre-existing <out>.part preservation).
+        # 8. Upgraded v38 -> 42: export/import v2 (dir + .tar + pre-existing <out>.part preservation).
         v38_db, _, _ = upgraded[38]
         def canonical_contents(db_file: Path) -> dict[str, list[tuple]]:
             conn = sqlite3.connect(f"{db_file.as_uri()}?mode=ro", uri=True)

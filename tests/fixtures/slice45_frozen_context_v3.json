@@ -4,7 +4,7 @@
   "read_context_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
   "state_nonce": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
   "generation_id": "pgen1:000102030405060708090a0b0c0d0e0f",
-  "declaration_sha256": "07471d9a1c9de95a3df8f62f16237470fb4287eb696f203fb8e1e043d6fef966",
+  "declaration_sha256": "21e880e84bc86fee31ae5cc79a65b607b43c1848ad73fbc1fc59eab7b846a1dd",
   "context": {
     "schema_version": 1,
     "include_superseded": false,

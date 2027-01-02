@@ -399,6 +399,7 @@ fn is40_01_workspace_validate_schema_db_mismatch_and_saved_query_validators() {
 
 #[test]
 fn is40_01_workspace_validate_drift_and_oracle_free_d01_and_100_bookmarks_budget() {
+    fathomdb_engine::configure_runtime(fathomdb_engine::RuntimeSqliteMode::Diagnostics).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("drift-d01.sqlite");
     {

@@ -36,8 +36,8 @@ use fathomdb_engine::{
     MigrateErrorCode, PhysicalErasureSelector, PreparedWrite, ProjectionRole, ProjectionSpec,
     PropertyComparisonOp, PropertyEntityClass, PropertyMap, PropertyPredicate, PropertyValue,
     ProvenancedNodeV1, QueueResult, ReadContextV1, ReadView, RuntimeSqliteMode, ScopePolicy,
-    SearchFilter, Section, SoftFallbackBranch, SourceId, SourceVersionId, TestEmbedderChoice,
-    TraversalDirection, WriteProvenanceV1,
+    SearchFilter, Section, SourceId, SourceVersionId, TestEmbedderChoice, TraversalDirection,
+    WriteProvenanceV1,
 };
 use fathomdb_schema::SCHEMA_VERSION;
 use rusqlite::{params, Connection};
@@ -2288,9 +2288,11 @@ fn verify_upgraded_rich_store(db: &Path, exp: &EnrichedExpectations, use_custom_
         "soft-deleted node must be absent from default read_get"
     );
 
-    // Vector-only search for v3 returns live tip (except on golden-39 default scope, which
-    // intentionally carries a superseded derived source dependency `dep-alpha-beta` causing
-    // fail-closed `SoftFallback { branch: Vector }`, and golden-40 when opened with EmbedderChoice::None).
+    // Vector-only search for v3 returns live tip with zero soft-fallback (including on
+    // golden-39 default scope, which carries a superseded derived source dependency
+    // `dep-alpha-beta`: under ratified 0.8.40 ADR #118 W40-1, default active-only vector
+    // search succeeds without `SoftFallback { branch: Vector }` and without retired/superseded
+    // leakage, and `include_superseded = true` retrieves preserved historical vectors).
     let default_scope_has_superseded_dep = exp.schema_version == 39;
     let big_val = big_attr_value();
     let mut filter_14th_and_big = SearchFilter::default();
@@ -2314,48 +2316,65 @@ fn verify_upgraded_rich_store(db: &Path, exp: &EnrichedExpectations, use_custom_
     if !has_pinned_bge_mean {
         engine.set_vector_stage_only_for_test(true);
         let vec_v3 = engine.search_with_limit(TOPIC_CHAIN_V3, 5).unwrap();
+        assert!(
+            vec_v3.soft_fallback.is_none(),
+            "schema {}->42: default active-only vector search must not soft-fallback (vec_v3={vec_v3:?})",
+            exp.schema_version
+        );
+        assert_eq!(
+            vec_v3.results.first().map(|h| h.id.value.as_str()),
+            Some("chain:doc-1"),
+            "schema {}->42: vector search for TOPIC_CHAIN_V3 must rank chain:doc-1 #1 (vec_v3={vec_v3:?})",
+            exp.schema_version
+        );
+        assert!(
+            vec_v3.results.iter().all(|h| {
+                h.write_cursor != exp.expected_chain_v1_cursor as u64
+                    && h.write_cursor != exp.expected_chain_v2_cursor as u64
+                    && h.id.value != "erased:soft-1"
+                    && h.id.value != "beta:a"
+            }),
+            "vector search must exclude superseded v1/v2, soft-deleted, and out-of-scope tenant-beta rows"
+        );
+        let vec_v1_probe = engine.search_with_limit(TOPIC_CHAIN_V1, 5).unwrap();
+        assert!(
+            vec_v1_probe
+                .results
+                .iter()
+                .all(|h| h.write_cursor != exp.expected_chain_v1_cursor as u64),
+            "superseded v1 vector must never leak into live vector search"
+        );
+
+        // 3. Vector-only filtered search on > 8th Filterable attribute (`p11_label`, `p12_flag_hi`)
+        //    and > 64 KiB attribute (`p14_big_payload`).
+        let vec_big_hits = engine
+            .search_filtered_with_limit(TOPIC_RICH_14ATTR, Some(filter_14th_and_big.clone()), 5)
+            .unwrap();
+        assert_eq!(
+            vec_big_hits.results.len(),
+            1,
+            "vector-only filter on 11th/12th/14th(>64KiB) attrs must hit rich:14attr"
+        );
+        assert_eq!(vec_big_hits.results[0].id.value, "rich:14attr");
+
         if default_scope_has_superseded_dep {
-            assert_eq!(
-                vec_v3.soft_fallback.as_ref().map(|sf| sf.branch),
-                Some(SoftFallbackBranch::Vector),
-                "golden-39 migrated superseded source dependency must preserve Vector soft-fallback in default scope"
-            );
-        } else {
-            assert_eq!(
-                vec_v3.results.first().map(|h| h.id.value.as_str()),
-                Some("chain:doc-1"),
-                "schema {}->41: vector search for TOPIC_CHAIN_V3 must rank chain:doc-1 #1 (vec_v3={vec_v3:?})",
-                exp.schema_version
+            let hist_view = ReadView {
+                include_superseded: true,
+                include_out_of_window: true,
+                ..ReadView::default()
+            };
+            let vec_hist = engine.search_view_with_limit(TOPIC_CHAIN_V1, &hist_view, 5).unwrap();
+            assert!(
+                vec_hist.soft_fallback.is_none(),
+                "golden-39 migrated historical vector search must succeed without soft-fallback (vec_hist={vec_hist:?})"
             );
             assert!(
-                vec_v3.results.iter().all(|h| {
-                    h.write_cursor != exp.expected_chain_v1_cursor as u64
-                        && h.write_cursor != exp.expected_chain_v2_cursor as u64
-                        && h.id.value != "erased:soft-1"
-                        && h.id.value != "beta:a"
-                }),
-                "vector search must exclude superseded v1/v2, soft-deleted, and out-of-scope tenant-beta rows"
-            );
-            let vec_v1_probe = engine.search_with_limit(TOPIC_CHAIN_V1, 5).unwrap();
-            assert!(
-                vec_v1_probe
+                vec_hist
                     .results
                     .iter()
-                    .all(|h| h.write_cursor != exp.expected_chain_v1_cursor as u64),
-                "superseded v1 vector must never leak into live vector search"
+                    .any(|h| h.write_cursor == exp.expected_chain_v1_cursor as u64),
+                "golden-39 include_superseded=true vector search must retrieve preserved historical v1 cursor (vec_hist={vec_hist:?})"
             );
-
-            // 3. Vector-only filtered search on > 8th Filterable attribute (`p11_label`, `p12_flag_hi`)
-            //    and > 64 KiB attribute (`p14_big_payload`).
-            let vec_big_hits = engine
-                .search_filtered_with_limit(TOPIC_RICH_14ATTR, Some(filter_14th_and_big.clone()), 5)
-                .unwrap();
-            assert_eq!(
-                vec_big_hits.results.len(),
-                1,
-                "vector-only filter on 11th/12th/14th(>64KiB) attrs must hit rich:14attr"
-            );
-            assert_eq!(vec_big_hits.results[0].id.value, "rich:14attr");
         }
         engine.set_vector_stage_only_for_test(false);
     }

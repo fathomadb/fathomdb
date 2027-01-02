@@ -600,3 +600,93 @@ fn golden_schema_37_upgrade_end_to_end() {
 
     opened.engine.close().unwrap();
 }
+
+#[test]
+fn schema_38_check_integrity_catches_dangling_edge_and_corrupt_provenance() {
+    let dir = TempDir::new().unwrap();
+    let db = copy_golden(&dir, "s38_corrupt_probe.sqlite");
+    let backup_dir = dir.path().join("backups");
+
+    let report = migrate_37_to_38(&db, &backup_dir).expect("37->38 upgrade must succeed");
+    assert!(report.integrity_clean(), "baseline Schema 38 must be clean: {:?}", report.integrity);
+
+    let conn = Connection::open(&db).unwrap();
+    let clean = fathomdb_engine::check_integrity_bounded_on_connection(
+        &conn,
+        fathomdb_engine::CheckIntegrityOpts { full: true },
+        64,
+    )
+    .unwrap();
+    assert_eq!(clean.semantic, fathomdb_engine::Section::Clean);
+
+    // 1. Corrupt edge endpoint (dangling `to_id`) must emit E_DANGLING_EDGE_ENDPOINT on Schema 38.
+    conn.execute(
+        "INSERT INTO canonical_edges(write_cursor, kind, from_id, to_id, source_id)
+         VALUES (901, 'relates', 'ver:1', 'missing:s38-node', 'src-keep-1')",
+        [],
+    )
+    .unwrap();
+    // 2. Corrupt `_fathomdb_source_dependencies` row (missing derived revision).
+    conn.execute(
+        "INSERT INTO _fathomdb_source_dependencies(
+            schema_version, dependency_id, derived_revision_id, registered_dependency_generation
+         ) VALUES (1, 'dep-corrupt-s38', 'rev-missing-derived', 1)",
+        [],
+    )
+    .unwrap();
+    // 3. Corrupt `_fathomdb_source_links` row (missing artifact & source revisions).
+    conn.execute(
+        "INSERT INTO _fathomdb_source_links(
+            schema_version, artifact_revision_id, source_id, source_version_id, source_revision_id,
+            locator_kind, start_byte, end_byte, hash_algorithm, hash_digest
+         ) VALUES (1, 'rev-missing-link-art', 'src-keep-1', 'v1', 'rev-missing-src',
+                   'whole_body', NULL, NULL, 'sha256',
+                   '0000000000000000000000000000000000000000000000000000000000000000')",
+        [],
+    )
+    .unwrap();
+    // 4. Corrupt `_fathomdb_artifact_revisions` row (points to non-existent node write_cursor).
+    conn.execute(
+        "INSERT INTO _fathomdb_artifact_revisions(
+            schema_version, revision_id, artifact_class, write_cursor, artifact_role, completeness
+         ) VALUES (1, 'rev-orphan-s38', 'node', 999999, 'canonical_source', 'complete')",
+        [],
+    )
+    .unwrap();
+
+    let corrupt = fathomdb_engine::check_integrity_bounded_on_connection(
+        &conn,
+        fathomdb_engine::CheckIntegrityOpts { full: true },
+        64,
+    )
+    .unwrap();
+    let findings = match corrupt.semantic {
+        fathomdb_engine::Section::Findings(f) => f,
+        fathomdb_engine::Section::Clean => {
+            panic!("Schema 38 check_integrity(full=true) must catch dangling edge + corrupt provenance")
+        }
+    };
+    assert!(
+        findings.iter().all(|f| f.code != "E_CORRUPT_SCHEMA"),
+        "Schema 38 probe must not emit E_CORRUPT_SCHEMA: {findings:?}"
+    );
+    assert!(
+        findings.iter().any(|f| f.code == "E_DANGLING_EDGE_ENDPOINT"),
+        "expected E_DANGLING_EDGE_ENDPOINT on Schema 38: {findings:?}"
+    );
+    for expected_table in
+        ["_fathomdb_source_dependencies", "_fathomdb_source_links", "_fathomdb_artifact_revisions"]
+    {
+        assert!(
+            findings.iter().any(|f| {
+                f.code == "E_CORRUPT_PROVENANCE_INTEGRITY"
+                    && matches!(
+                        f.locator,
+                        fathomdb_engine::CorruptionLocator::TableRow { table, .. }
+                            if table == expected_table
+                    )
+            }),
+            "expected E_CORRUPT_PROVENANCE_INTEGRITY for {expected_table} on Schema 38: {findings:?}"
+        );
+    }
+}

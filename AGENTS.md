@@ -193,7 +193,7 @@ If the agent needs an op outside this model, surface it to the user; do not look
 
 ## Large local data on the owner's workstation
 
-Some large data folders are bind mounts or symlinks to slower hard drives, at their usual paths.
+Some large data folders are on slower hard drives, at their usual paths.
 Before you move, delete, clean up, benchmark or write large local data there, read
-`~/projects/local/tank-migration/locations/fathomdb.md`.
-If that file doesn't exist, you are on another computer and this section doesn't apply.
+`local/tank/README.txt`. If this worktree doesn't have it, look in the main checkout.
+If that doesn't either, you are on another computer and this section doesn't apply.

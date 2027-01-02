@@ -28,7 +28,7 @@ Operational constraints for release hosts and self-hosted runners.
 
 ## Large local data on the owner's workstation
 
-- Some large local data folders on the owner's workstation are bind mounts or
-  symlinks to slower hard drives at their usual paths. Before moving, deleting,
-  cleaning up, benchmarking, or writing large local data there, read
-  `~/projects/local/tank-migration/locations/fathomdb.md` (if present).
+- Some large local data folders on the owner's workstation are on slower
+  hard drives, at their usual paths. Before moving, deleting, cleaning up,
+  benchmarking, or writing large local data there, read `local/tank/README.txt`
+  in the worktree or the main checkout (if present).

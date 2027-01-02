@@ -249,6 +249,7 @@ run_tier_suite fast test-check-architecture-authority bash scripts/tests/test_ch
 run_tier_suite fast test-check-c1-conformance bash scripts/tests/test_check_c1_conformance.sh
 run_tier_suite fast test-check-transcript-hygiene bash scripts/tests/test_check_transcript_hygiene.sh
 run_tier_suite fast test-ci-skip-message-warning bash scripts/tests/test_ci_skip_message_warning.sh
+run_tier_suite fast test-private-pre-push-hook bash scripts/tests/test_private_pre_push_hook.sh
 run_tier_suite fast test-staged-ledger-sidecar bash scripts/tests/test_staged_ledger_sidecar.sh
 run_tier_suite fast test-slice73-windows-napi-ci python3 scripts/tests/test_slice73_windows_napi_ci.py
 run_tier_suite fast check-test-target-coverage python3 scripts/check-test-target-coverage.py

@@ -15,6 +15,20 @@ set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
 
+# Optional per-clone check, never tracked. Git's ref lines arrive once on stdin,
+# so they are saved and replayed for the scan below.
+push_refs="$(cat)"
+if [ -n "$push_refs" ]; then
+  private_hook="$(git rev-parse --git-common-dir)/hooks/pre-push.private"
+  if [ -x "$private_hook" ]; then
+    "$private_hook" "$@" <<<"$push_refs" || exit 1
+  elif [ -e "$private_hook" ] || [ -L "$private_hook" ]; then
+    echo "[pre-push] cannot run $private_hook: it is not executable, or its target is missing" >&2
+    exit 1
+  fi
+  exec <<<"$push_refs"
+fi
+
 push_url="${2:-}"
 check_release_tag_route=0
 if [[ "$push_url" =~ github\.com[:/]fathomadb/fathomdb(\.git)?$ ]]; then
